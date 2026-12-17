@@ -104,9 +104,15 @@ Stop the current app, select a launch configuration if needed and expand **Local
 Run reads the selected package's `.vscode/launch.json` and
 `.vscode/tasks.json`, like Dart-Code:
 
-- The **Configuration** section at the top of the panel lists every `dart`/`flutter` entry. Click one to
+- The **Configuration** selector on the **Run** tab lists every `dart`/`flutter` entry. Pick one to
   select it. Device and configuration choices are stored per workspace and resolved again on each run.
-- Run, Profile, Release and Attach append that entry's `args` (`--flavor uat --no-dds` …) and run its
+- The pencil next to it opens an editor for the selected entry (name, entry point, mode, launch or attach,
+  device, working directory, pre-launch task, Flutter and app arguments one per line, `KEY=value`
+  environment); the plus adds one, and an existing entry can be duplicated or removed. **Show changes**
+  returns the whole `launch.json` as it will be written; **Write file** is enabled only after that. A file
+  edited on disk meanwhile is never overwritten. Rewriting drops comments and trailing commas, which the
+  preview says; other entries and fields the editor does not show are kept. `env` values are stored in
+  plain text, as in VS Code.- Run, Profile, Release and Attach append that entry's `args` (`--flavor uat --no-dds` …) and run its
   `preLaunchTask` command separately before starting Flutter. A nonzero task exit cancels the launch.
 - `preLaunchTask` matches a `label` in `.vscode/tasks.json`; a task with no `command` is skipped.
 - No entry selected: `flutter run --machine` with the selected mode and device.

@@ -223,3 +223,82 @@ test('changing the panel language redraws the panel and persists the setting', a
     assert.deepEqual(ui.errors, [])
   } finally { ui.unmount() }
 })
+
+test('the configuration editor previews the resulting launch.json and writes only after that', async () => {
+  const entry = { name: 'Development', program: 'lib/main.dart', preCommand: null, deviceId: null, flutterMode: 'debug', request: 'launch', cwd: null, preLaunchTask: null, toolArgs: [], args: [], env: {} }
+  const text = '{\n  // envs\n  "configurations": [{ "type": "dart", "name": "Development", "flutterMode": "debug", "program": "lib/main.dart" }]\n}'
+  const written = '{\n  "configurations": [{ "type": "dart", "name": "Staging", "flutterMode": "debug", "program": "lib/main.dart", "toolArgs": ["--flavor", "staging"] }]\n}'
+  const { host, calls } = hostWith({
+    // The worker's snapshot agrees with the listing about the selected configuration.
+    'flutter.devices': () => ({ ...snapshot, configuration: 'Development', devices: [] }),
+    'flutter.launchConfigurations': { workspaceId: 'app', configurations: [entry], selected: 'Development', text },
+    'flutter.writeLaunchConfiguration': (input: { dryRun?: boolean }) => (input.dryRun
+      ? { text: written, jsonc: true, created: false, count: 1 }
+      : { message: 'Saved Staging to launch.json', workspaceId: 'app', configurations: [{ ...entry, name: 'Staging', toolArgs: ['--flavor', 'staging'] }], selected: 'Staging', text: written })
+  })
+  const writes = () => calls.filter((call) => call.name === 'flutter.writeLaunchConfiguration')
+  const ui = await mount(panel, { host })
+  try {
+    await ui.emit('workspace.changed', { context })
+    assert.equal(ui.find({ type: 'Input', label: 'Name' }), null)
+    await ui.press({ type: 'IconButton', label: 'Edit configurations' })
+    assert.equal(ui.find({ type: 'Input', label: 'Name' })?.props.value, 'Development')
+    await ui.type({ type: 'Input', label: 'Name' }, 'Staging', { replace: true })
+    await ui.type({ type: 'Textarea', label: 'Flutter arguments' }, '--flavor\nstaging', { replace: true })
+    assert.equal(ui.find({ type: 'Button', text: 'Write file' })?.props.disabled, true)
+    await ui.press({ type: 'Button', text: 'Show changes' })
+    assert.deepEqual(writes()[0], {
+      name: 'flutter.writeLaunchConfiguration',
+      input: {
+        workspaceId: 'app', expected: text, originalName: 'Development', dryRun: true, acceptReformat: false,
+        configuration: { name: 'Staging', request: 'launch', program: 'lib/main.dart', flutterMode: 'debug', toolArgs: ['--flavor', 'staging'] }
+      }
+    })
+    assert.ok(ui.find({ text: 'Comments and trailing commas in launch.json will be removed.' }))
+    assert.ok(ui.find({ text: '1 configurations will remain in the file.' }))
+    assert.equal(ui.find({ type: 'Button', text: 'Write file' })?.props.disabled, false)
+    await ui.press({ type: 'Button', text: 'Write file' })
+    assert.equal(writes()[1].input.dryRun, false)
+    assert.equal(writes()[1].input.acceptReformat, true)
+    assert.equal(ui.find({ type: 'Input', label: 'Name' }), null)
+    assert.equal(ui.find({ type: 'Select', label: 'Configuration' })?.props.value, 'Staging')
+    assert.ok(ui.find({ text: 'Saved Staging to launch.json' }))
+    assert.deepEqual(ui.errors, [])
+    assert.deepEqual(ui.warnings, [])
+  } finally { ui.unmount() }
+})
+
+test('a new configuration starts empty, a removal needs its preview, and Cancel closes the editor', async () => {
+  const entry = { name: 'Development', program: null, preCommand: null, deviceId: null, flutterMode: null, request: 'launch', cwd: null, preLaunchTask: null, toolArgs: [], args: [], env: {} }
+  const text = '{ "configurations": [{ "type": "dart", "name": "Development" }] }'
+  const { host, calls } = hostWith({
+    'flutter.devices': () => ({ ...snapshot, configuration: 'Development', devices: [] }),
+    'flutter.launchConfigurations': { workspaceId: 'app', configurations: [entry], selected: 'Development', text },
+    'flutter.writeLaunchConfiguration': (input: { remove?: boolean }) => (input.remove
+      ? { message: 'Removed Development from launch.json', workspaceId: 'app', configurations: [], selected: null, text: '{ "configurations": [] }' }
+      : { text: '{}', jsonc: false, created: false, count: 1 })
+  })
+  const ui = await mount(panel, { host })
+  try {
+    await ui.emit('workspace.changed', { context })
+    await ui.press({ type: 'IconButton', label: 'New configuration' })
+    assert.equal(ui.find({ type: 'Input', label: 'Name' })?.props.invalid, true)
+    assert.equal(ui.find({ type: 'Button', text: 'Remove' }), null)
+    await ui.press({ type: 'IconButton', label: 'Cancel' })
+    assert.equal(ui.find({ type: 'Input', label: 'Name' }), null)
+    await ui.press({ type: 'IconButton', label: 'Edit configurations' })
+    await ui.press({ type: 'Button', text: 'Remove' })
+    assert.ok(ui.find({ text: 'Remove "Development" from launch.json. Show the changes, then write.' }))
+    assert.equal(ui.find({ type: 'Input', label: 'Name' }), null)
+    assert.equal(ui.find({ type: 'Button', text: 'Write file' })?.props.disabled, true)
+    await ui.press({ type: 'Button', text: 'Show changes' })
+    await ui.press({ type: 'Button', text: 'Write file' })
+    assert.deepEqual(calls.filter((call) => call.name === 'flutter.writeLaunchConfiguration').map((call) => ({ remove: call.input.remove, originalName: call.input.originalName, dryRun: call.input.dryRun })), [
+      { remove: true, originalName: 'Development', dryRun: true },
+      { remove: true, originalName: 'Development', dryRun: false }
+    ])
+    assert.equal(ui.find({ type: 'Select', label: 'Configuration' })?.props.disabled, true)
+    assert.equal(ui.find({ type: 'IconButton', label: 'Edit configurations' })?.props.disabled, true)
+    assert.deepEqual(ui.errors, [])
+  } finally { ui.unmount() }
+})

@@ -3,6 +3,8 @@ import {
   atom,
   Badge,
   Button,
+  CodeView,
+  Input,
   Select,
   shell,
   Collapsible,
@@ -17,6 +19,7 @@ import {
   Tab,
   Tabs,
   Text,
+  Textarea,
   env,
   host,
   plugin,
@@ -26,6 +29,7 @@ import {
   type OrcaNode
 } from 'orca'
 import { resolveLanguage, translate, type Language } from './i18n'
+import { configurationFromForm, emptyForm, formFromEntry, type ConfigForm } from './config-form'
 
 type Device = { id: string; name: string; platform: string; platformType?: string | null; emulatorId?: string | null }
 type Emulator = { id: string; name: string; platform: string; platformType?: string | null }
@@ -44,7 +48,28 @@ type Snapshot = {
   canRerun?: boolean
   session: { title: string; device: string | null; mode: string; canReload: boolean } | null
 }
-type LaunchConfiguration = { name: string; program?: string; deviceId?: string; flutterMode?: string; preCommand: string | null }
+type LaunchConfiguration = {
+  name: string
+  program?: string | null
+  deviceId?: string | null
+  flutterMode?: string | null
+  preCommand: string | null
+  request?: string | null
+  cwd?: string | null
+  preLaunchTask?: string | null
+  toolArgs?: string[]
+  args?: string[]
+  env?: Record<string, string>
+}
+type LaunchListing = { workspaceId?: string; configurations?: LaunchConfiguration[]; selected?: string | null; text?: string | null }
+// What the editor shows of the file it will change; `expected` goes back to the worker unchanged.
+type Editor = {
+  originalName: string | null
+  form: ConfigForm
+  expected: string | null
+  preview: { text: string; jsonc: boolean; created: boolean; count: number } | null
+  removing: boolean
+}
 type Project = { platforms: string[]; extensions: string[] }
 type Problem = { severity: string; file: string; line: number; message: string; display: string }
 
@@ -72,6 +97,8 @@ const buildKind = atom('apk:debug')
 const building = () => ['building', 'cancelling'].includes(read(build)?.state ?? '')
 const pending = atom(false)
 const canRerun = atom(false)
+const launchText = atom<string | null>(null)
+const editing = atom<Editor | null>(null)
 const tab = atom('run')
 const lang = atom<Language>('en')
 const settings = atom<Record<string, unknown> | null>(null)
@@ -189,13 +216,19 @@ async function refreshEmulators(): Promise<void> {
 }
 
 // The Dart and Flutter entries of .vscode/launch.json, as the Dart-Code extension lists them.
+function applyLaunch(found: LaunchListing): void {
+  if (found.workspaceId && found.workspaceId !== workspaceId) return
+  set(configs, found.configurations ?? [])
+  set(configuration, found.selected ?? null)
+  set(launchText, found.text ?? null)
+}
+
 async function refreshConfigurations(): Promise<void> {
   const request = generation
   try {
     const found = await plugin.request('flutter.launchConfigurations', {}, { timeoutMs: 30000 })
-    if (request !== generation || found.workspaceId !== workspaceId) return
-    set(configs, found.configurations)
-    set(configuration, found.selected ?? null)
+    if (request !== generation) return
+    applyLaunch(found)
   } catch (error) {
     if (request === generation) fail(error)
   }
@@ -262,6 +295,8 @@ async function loadWorkspace(rescan = false, name?: string) {
   set(buildKind, 'apk:debug')
   set(build, null)
   set(pending, false)
+  set(editing, null)
+  set(launchText, null)
   set(packages, null)
   set(activePackage, null)
   set(configs, [])
@@ -370,7 +405,18 @@ function RunTab() {
   const logs = read(logLines)
   return (
     <Stack gap="sm">
-      <Select label={t('Configuration')} value={config?.name ?? '__default__'} disabled={busy || !configsList.length}
+      <ConfigEditor />
+      <Row justify="between" align="center">
+        <Text muted size="xs">{t('Configuration')}</Text>
+        <Row gap="none">
+          <IconButton size="sm" icon="add" label={t('New configuration')} tooltip={t('New configuration')} onPress={() => openEditor(null, null)} />
+          <IconButton size="sm" icon="edit" label={t('Edit configurations')} tooltip={t('Edit configurations')} disabled={!read(configs).length} onPress={() => {
+            const name = read(configuration)
+            openEditor(name, read(configs).find((c) => c.name === name) ?? null)
+          }} />
+        </Row>
+      </Row>
+      <Select label={t('Configuration')} labelHidden value={config?.name ?? '__default__'} disabled={busy || !configsList.length}
         options={[{ value: '__default__', label: t('Default') }, ...configsList.map((c) => ({ value: c.name, label: c.name }))]}
         onChange={(v) => { set(mode, ''); void selecting(() => pickConfiguration(v === '__default__' ? '' : v)) }} />
       {config?.preCommand ? <Text tone="warning" size="xs">{t('Before run: {command}', { command: config.preCommand })}</Text> : null}
@@ -383,6 +429,76 @@ function RunTab() {
       </Row>
       {logs.length ? <Collapsible title={t('Run output')} defaultOpen><Text size="xs">{logs.join('\n').slice(-10000)}</Text></Collapsible> : null}
       <Collapsible title={t('Emulators and platforms')}><Devices /></Collapsible>
+    </Stack>
+  )
+}
+
+function openEditor(originalName: string | null, entry: LaunchConfiguration | null): void {
+  set(editing, { originalName, form: formFromEntry(entry), expected: read(launchText), preview: null, removing: false })
+}
+
+// Edits .vscode/launch.json through the worker: the person sees the resulting file before it is written.
+function ConfigEditor() {
+  const t = useText()
+  const state = read(editing)
+  if (!state) return null
+  const { originalName, form, preview, removing } = state
+  const change = (patch: Partial<Editor>) => set(editing, { ...state, ...patch })
+  const field = (key: keyof ConfigForm) => (value: string) => change({ form: { ...form, [key]: value }, preview: null })
+  const request = (dryRun: boolean) => plugin.request('flutter.writeLaunchConfiguration', {
+    workspaceId, expected: state.expected, originalName,
+    ...(removing ? { remove: true } : { configuration: configurationFromForm(form) }),
+    dryRun, acceptReformat: !dryRun
+  }, { timeoutMs: 30000 })
+  const showChanges = () => void guarded(async () => {
+    const result = await request(true)
+    if (read(editing) === state) change({ preview: result })
+    return null
+  })
+  const write = () => void guarded(async () => {
+    const result = await request(false)
+    if (read(editing) !== state) return
+    set(editing, null)
+    applyLaunch(result)
+    return result.message
+  })
+  return (
+    <Stack gap="xs">
+      <Row justify="between" align="center">
+        <Heading level={3}>{removing ? t('Remove configuration') : originalName ? t('Edit configuration') : t('New configuration')}</Heading>
+        <IconButton size="sm" icon="close" label={t('Cancel')} onPress={() => set(editing, null)} />
+      </Row>
+      {removing ? <Text tone="warning">{t('Remove "{name}" from launch.json. Show the changes, then write.', { name: originalName })}</Text> : (
+        <Stack gap="xs">
+          <Input label={t('Name')} value={form.name} invalid={!form.name.trim()} onChange={field('name')} />
+          <Input label={t('Entry point')} placeholder="lib/main.dart" value={form.program} onChange={field('program')} />
+          <Select label={t('Mode')} value={form.flutterMode || 'default'} options={[{ value: 'default', label: t('Default') }, { value: 'debug', label: t('Debug') }, { value: 'profile', label: t('Profile') }, { value: 'release', label: t('Release') }]} onChange={(v) => field('flutterMode')(v === 'default' ? '' : v)} />
+          <Select label={t('Request')} value={form.request} options={[{ value: 'launch', label: t('Launch the app') }, { value: 'attach', label: t('Attach to a running app') }]} onChange={field('request')} />
+          <Input label={t('Device for this configuration')} placeholder={t('Any device id, or empty for the selected device')} value={form.deviceId} onChange={field('deviceId')} />
+          <Input label={t('Working directory')} placeholder="." value={form.cwd} onChange={field('cwd')} />
+          <Input label={t('Pre-launch task')} placeholder={t('Label of a task in tasks.json')} value={form.preLaunchTask} onChange={field('preLaunchTask')} />
+          <Textarea label={t('Flutter arguments')} rows={3} placeholder={t('One argument per line, for example --flavor')} value={form.toolArgs} onChange={field('toolArgs')} />
+          <Textarea label={t('App arguments')} rows={3} placeholder={t('One per line, for example --dart-define=KEY=value')} value={form.args} onChange={field('args')} />
+          <Textarea label={t('Environment')} rows={3} placeholder={t('KEY=value per line. Stored in plain text.')} value={form.env} onChange={field('env')} />
+          <Row gap="xs" wrap>
+            <Button size="sm" variant="outline" icon="add" onPress={() => openEditor(null, null)}>{t('New')}</Button>
+            <Button size="sm" variant="outline" icon="copy" onPress={() => change({ originalName: null, form: { ...form, name: `${form.name} ${t('copy')}` }, preview: null })}>{t('Duplicate')}</Button>
+            {originalName ? <Button size="sm" variant="outline" tone="danger" icon="delete" onPress={() => change({ removing: true, preview: null })}>{t('Remove')}</Button> : null}
+          </Row>
+        </Stack>
+      )}
+      <Row gap="xs">
+        <Button size="sm" variant="outline" icon="search" onPress={showChanges}>{t('Show changes')}</Button>
+        <Button size="sm" icon="check" disabled={!preview} onPress={write}>{t('Write file')}</Button>
+      </Row>
+      {preview ? (
+        <Stack gap="none">
+          {preview.created ? <Text tone="warning" size="xs">{t('The file will be created.')}</Text> : null}
+          {preview.jsonc ? <Text tone="warning" size="xs">{t('Comments and trailing commas in launch.json will be removed.')}</Text> : null}
+          <Text muted size="xs">{t('{count} configurations will remain in the file.', { count: preview.count })}</Text>
+          <CodeView code={preview.text} language="json" label={t('launch.json after the change')} maxHeight="lg" />
+        </Stack>
+      ) : <Text muted size="xs">{t('Show the changes before writing.')}</Text>}
     </Stack>
   )
 }

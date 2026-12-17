@@ -130,6 +130,7 @@ export default async function activate(orca) {
   orca.panels.handle('flutter.devices', async () => ({ devices: await session.devices(), ...session.snapshot() }))
   orca.panels.handle('flutter.launchConfigurations', () => session.launchConfigurations())
   orca.panels.handle('flutter.selectConfiguration', async ({ name, workspaceId }) => ({ message: await session.selectConfiguration(name, workspaceId) }))
+  orca.panels.handle('flutter.writeLaunchConfiguration', (input) => session.writeLaunchConfiguration(input))
   orca.panels.handle('flutter.selectDevice', async ({ id, workspaceId }) => ({ message: await session.selectDevice(id, workspaceId) }))
   orca.panels.handle('flutter.emulators', async () => ({ emulators: await session.emulators() }))
   orca.panels.handle('flutter.launchEmulator', async ({ id }) => ({ message: await session.launchEmulator(id) }))

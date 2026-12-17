@@ -1,5 +1,5 @@
 import { exec, execFile, spawn } from 'node:child_process'
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, relative } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
@@ -18,7 +18,7 @@ import {
 import { killStale, killTree, pageUrl, startTooling } from './dtd.mjs'
 import { callExtension, cancelInspect, toggle as toggleVm, vmWsUrl } from './vm.mjs'
 import { dartCommand, flutterCommand, SDK_MODES } from './sdk.mjs'
-import { configuredDevice, launchConfigurations as parseLaunchConfigurations, shellQuote } from './launch.mjs'
+import { configuredDevice, launchConfigurations as parseLaunchConfigurations, shellQuote, updateLaunchDocument } from './launch.mjs'
 import { FlutterMachine } from './machine.mjs'
 import { refreshMode } from './agent.mjs'
 import { launchPlan } from './launch-plan.mjs'
@@ -286,18 +286,67 @@ export function createSession(orca, onChange, spawnFlutter = spawn, onLaunch = n
     }
   }
 
+  const launchFile = (ws) => join(ws.path, '.vscode', 'launch.json')
+  const readLaunch = (ws) => {
+    try {
+      return readFileSync(launchFile(ws), 'utf8')
+    } catch (error) {
+      if (error.code === 'ENOENT') return null
+      throw error
+    }
+  }
+
   async function configurations() {
     const ws = await focusedWorkspace(orca)
-    const configurations = launchList(ws)
+    const list = launchList(ws)
     const selected = preferences.get(ws.id)?.configuration
+    const envOf = (value) => value && typeof value === 'object' && !Array.isArray(value)
+      ? Object.fromEntries(Object.entries(value).map(([key, item]) => [key, String(item)]))
+      : {}
     return {
       workspaceId: ws.id,
-      configurations: configurations.map((c) => ({
+      // Everything the editor shows, plus what Run needs to display and start the entry.
+      configurations: list.map((c) => ({
         name: c.name, program: c.program ?? null, preCommand: c.preCommand,
-        deviceId: configuredDevice(c) ?? null, flutterMode: c.flutterMode ?? null
+        deviceId: configuredDevice(c) ?? null, flutterMode: c.flutterMode ?? null,
+        request: c.request ?? null, cwd: c.cwd ?? null, preLaunchTask: c.preLaunchTask ?? null,
+        toolArgs: Array.isArray(c.toolArgs) ? c.toolArgs : [], args: c.args,
+        env: envOf(c.env)
       })),
-      selected: configurations.some((c) => c.name === selected) ? selected : null
+      selected: list.some((c) => c.name === selected) ? selected : null,
+      // The editor sends it back unchanged, so a file edited meanwhile is never overwritten.
+      text: readLaunch(ws)
     }
+  }
+
+  // Adds, replaces or removes one entry of the package's .vscode/launch.json. A dry run only returns the
+  // file the panel will show; the write follows once the person has seen it.
+  async function writeLaunchConfiguration(input) {
+    const ws = await focusedWorkspace(orca)
+    if (!ws.path) throw new Error('Select a local Flutter project first.')
+    if (input?.workspaceId !== ws.id) throw new Error('Workspace changed. Try again.')
+    const file = launchFile(ws)
+    const current = readLaunch(ws)
+    if ((input.expected ?? null) !== current) throw new Error('.vscode/launch.json changed on disk. Reopen the editor to see the current file.')
+    let result
+    try {
+      result = updateLaunchDocument(current, { originalName: input.originalName ?? null, configuration: input.configuration ?? null, remove: input.remove === true })
+    } catch (error) {
+      throw new Error(`Invalid launch configuration: ${error.message}`)
+    }
+    if (input.dryRun === true) return { text: result.text, jsonc: result.jsonc, created: result.created, count: result.count }
+    if (result.jsonc && input.acceptReformat !== true) throw new Error('launch.json has comments or trailing commas. Show the changes, then write to remove them.')
+    mkdirSync(dirname(file), { recursive: true })
+    const temporary = `${file}.${process.pid}.tmp`
+    writeFileSync(temporary, result.text, { mode: current === null ? 0o644 : statSync(file).mode & 0o777 })
+    renameSync(temporary, file)
+    if (input.remove === true) {
+      if (preferences.get(ws.id)?.configuration === input.originalName) await remember(ws.id, { configuration: null })
+      return { message: `Removed ${input.originalName} from launch.json`, ...await configurations() }
+    }
+    const name = input.configuration.name.trim()
+    await remember(ws.id, { configuration: name })
+    return { message: `Saved ${name} to launch.json`, ...await configurations() }
   }
 
   async function selectConfiguration(name, expectedId) {
@@ -839,6 +888,7 @@ export function createSession(orca, onChange, spawnFlutter = spawn, onLaunch = n
     startRun,
     startBuild,
     cancelBuild,
+    writeLaunchConfiguration,
     control,
     reloadForSave,
     analyze,
