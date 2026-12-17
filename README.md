@@ -1,8 +1,10 @@
-# Orca Flutter
+# Flutter Toolkit for Orca
 
-Flutter and Dart support for [Orca](https://orca.dev), modeled on the `Dart-Code.flutter` and `Dart-Code.dart-code` VS Code extensions. Orca plugins cannot load VS Code extensions, so this is a separate plugin that covers what Orca's plugin API allows.
+![Flutter Toolkit: run, reload and build in your workspace](assets/cover.webp)
 
-Status: early. The pure logic is tested against the real `flutter` and `dart` CLIs. The sidebar, the DevTools pages and the widget preview were checked inside a running Orca. A full run on a device (debug session events in the sidebar, the VM service toggles through the panel) was only checked in parts: the toggles against a real VM service, the sidebar without a session.
+Run Flutter apps in separate [Orca](https://orca.dev) workspaces, switch between them without losing a debug session, and see whether Flutter confirmed a reload or restart. Inspect apps with DevTools, [build locally](#local-build), or let a [local coding agent](#local-agents-macos-and-linux) request a refresh. No VS Code or AI account required.
+
+**Development preview.** Tested on macOS with two simultaneous `flutter-tester` sessions and local Android APK and App Bundle builds. Physical devices and signed IPA export still need verification.
 
 ## What it does
 
@@ -26,12 +28,15 @@ Every command runs through `fvm flutter` and `fvm dart` when the project pins a 
 
 ## Install
 
-The plugin runs code in a worker, so Orca asks for approval. From the plugin folder:
+Install Orca 1.4.259 or newer and put Flutter or FVM on PATH. If switching from Orca Flutter, stop all managed apps and builds and unload the old plugin first. The plugins share command names, but their settings are separate.
 
-```
+```sh
+git clone https://github.com/Sergionius/orca-flutter-toolkit.git
+cd orca-flutter-toolkit
 orca plugin dev load .
-orca plugin dev load . --approve <fingerprint>
 ```
+
+This trusted worker can execute local tools and project tasks. Only use trusted workspaces. Review the requested access, then run `orca plugin dev load . --approve <fingerprint>` with the fingerprint Orca returned.
 
 Orca prints the fingerprint on the first call. After a change that adds access, reload with `orca plugin dev reload . --approve <fingerprint>`.
 
@@ -128,10 +133,13 @@ orca plugin validate .
 
 The tests check the parsers against real CLI output, `dart format` through the real `dart`, and that the manifest, the worker and the panel agree on command and request names.
 
-`submodules/Dart-Code` and `submodules/Flutter` are the upstream extensions, kept as reference. The plugin never reads from them directly. `scripts/sync.sh` updates them, copies the Dart grammar and license into `syntaxes/`, regenerates `templates/` from the Dart-Code snippets and validates the manifest.
-
-Orca's Git tree reader rejects submodules in an installed plugin. Publish from a branch or tag that does not contain `submodules/`.
+Run `node --test src/*.test.mjs` for the worker tests without Orca. Use `orca plugin release-entry .` to check the committed install tree without publishing a release. The repository includes the required grammar and templates directly.
 
 ## Credits and license
 
-MIT, see `LICENSE`. The Dart grammar in `syntaxes/dart.tmLanguage.json` comes from `dart-lang/dart-syntax-highlight` (BSD-3, see `syntaxes/dart-LICENSE.txt`). The file templates are built from the Dart-Code snippets. The icon is the Flutter logo, a Google trademark.
+Flutter Toolkit is independently maintained by [Sergionius](https://github.com/Sergionius). It is based on [Orca Flutter by Tiago Danin and contributors](https://github.com/TiagoDanin/Orca-Flutter), with the original history and [MIT license](LICENSE) preserved.
+
+- Dart grammar: [dart-lang/dart-syntax-highlight](https://github.com/dart-lang/dart-syntax-highlight), [BSD-3-Clause](syntaxes/dart-LICENSE.txt).
+- Widget templates: adapted from [Dart-Code snippets](https://github.com/Dart-Code/Dart-Code/blob/edbd25c36330a69c5f15b4631364208d2c69d7d0/snippets/flutter.json), [MIT](templates/dart-code-LICENSE.txt).
+
+Flutter is a trademark of Google LLC. This community plugin is not affiliated with or endorsed by Google or Orca.

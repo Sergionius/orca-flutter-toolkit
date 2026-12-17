@@ -2,18 +2,18 @@
   "$schema": "https://raw.githubusercontent.com/stablyai/orca/main/docs/schemas/plugins/orca-plugin.v2.schema.json",
   "manifestVersion": 2,
   "execution": "trusted-worker",
-  "id": "flutter",
-  "name": "Flutter",
-  "version": "1.1.0",
-  "description": "Flutter and Dart support for Orca",
+  "id": "flutter-toolkit",
+  "name": "Flutter Toolkit",
+  "version": "1.0.0",
+  "description": "Run Flutter apps per workspace, hot reload or restart, inspect with DevTools, build locally and connect coding agents.",
   "author": {
-    "name": "Tiago Danin"
+    "name": "Sergio Malkin (Sergionius)"
   },
   "license": "MIT",
   "icon": "assets/icon.png",
   "cover": {
     "path": "assets/cover.webp",
-    "alt": "Flutter for Orca: the Orca window with code, the Flutter panel buttons Run, Hot Reload, Devices and Analyze, and a phone preview"
+    "alt": "Flutter Toolkit for Orca with an illustration of the run controls and device selector"
   },
   "engines": {
     "orca": ">=1.4.259"

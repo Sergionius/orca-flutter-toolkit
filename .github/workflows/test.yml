@@ -1,0 +1,26 @@
+name: Plugin tests
+on:
+  push:
+    branches: [main, development]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  worker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: dart-lang/setup-dart@v1
+      - name: Check install tree
+        run: |
+          if git ls-files --stage | grep -E '^(120000|160000) '; then
+            echo 'Orca cannot install symlinks or submodules.' >&2
+            exit 1
+          fi
+      - run: node --test src/*.test.mjs
