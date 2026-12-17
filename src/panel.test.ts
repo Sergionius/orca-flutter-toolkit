@@ -2,37 +2,44 @@ import assert from 'node:assert/strict'
 import { mockHost, mount, test } from 'orca/testing'
 import * as panel from './panel'
 
-test('panel renders a Flutter workspace, enables only confirmed controls and clears them on focus change', async () => {
-  const snapshot = { workspaceId: 'app', projects: ['.'], packageName: '.', state: 'idle', session: null, device: null, configuration: null }
-  let current = snapshot
-  let scans = 0
-  const requests: unknown[] = []
-  const host = mockHost({ capabilities: ['workspace:read'], requests: {
-    'flutter.context': () => current,
-    'flutter.build': (input: unknown) => { requests.push(input); return {} },
-    'flutter.cancelBuild': (input: unknown) => { requests.push(input); return {} },
-    'flutter.devices': () => { scans++; return { ...snapshot, devices: [{ id: 'ios', name: 'iPhone' }] } },
+const snapshot = { workspaceId: 'app', projects: ['.'], packageName: '.', state: 'idle', session: null, device: null, configuration: null }
+const context = { workspaceId: 'app', branch: 'main', displayName: 'App', terminals: [] }
+
+function hostWith(requests: Record<string, unknown>, settings?: Record<string, unknown>) {
+  const calls: { name: string; input: unknown }[] = []
+  const defaults: Record<string, unknown> = {
+    'flutter.context': snapshot,
+    'flutter.cancelBuild': {},
+    'flutter.devices': { ...snapshot, devices: [{ id: 'ios', name: 'iPhone' }] },
     'flutter.launchConfigurations': { workspaceId: 'app', configurations: [] },
     'flutter.emulators': { emulators: [] },
     'flutter.project': { extensions: [], platforms: [] }
-  } })
+  }
+  // A function reply is recorded and answers with what it returns; any other reply is returned as is.
+  const replies = Object.fromEntries(Object.entries({ ...defaults, ...requests }).map(([name, reply]) => [name, typeof reply !== 'function' ? reply : (input: unknown) => {
+    calls.push({ name, input })
+    return reply(input)
+  }]))
+  return { host: mockHost({ settings, requests: replies }), calls }
+}
+
+test('panel keeps the run controls above tabs and only draws the selected tab', async () => {
+  let current = snapshot
+  let scans = 0
+  const { host } = hostWith({
+    'flutter.context': () => current,
+    'flutter.devices': () => { scans++; return { ...snapshot, devices: [{ id: 'ios', name: 'iPhone' }] } }
+  })
   const ui = await mount(panel, { host })
   try {
-    const context = { workspaceId: 'app', branch: 'main', displayName: 'App', terminals: [] }
     await ui.emit('workspace.changed', { context })
     assert.deepEqual(ui.errors, [])
     assert.deepEqual(ui.warnings, [])
+    assert.deepEqual(ui.refusals, [])
     assert.ok(ui.find({ type: 'Button', text: 'Run' }))
     assert.equal(ui.find({ type: 'Button', text: 'Reload' })?.props.disabled, true)
-    await ui.toggle({ type: 'Collapsible', label: 'Local build' })
-    await ui.select({ label: 'Artifact' }, 'aab:release')
-    await ui.press({ type: 'Button', text: 'Build' })
-    assert.deepEqual(requests[0], { workspaceId: 'app', packageName: '.', configuration: null, target: 'aab', mode: 'release' })
-    await ui.post('flutter.state', { ...snapshot, build: { state: 'building', target: 'aab', mode: 'release', logs: ['Running Gradle'] } })
-    assert.equal(ui.find({ type: 'Button', text: 'Run' })?.props.disabled, true)
-    await ui.press({ type: 'Button', text: 'Cancel' })
-    assert.deepEqual(requests[1], { workspaceId: 'app' })
-    assert.deepEqual(ui.warnings, [])
+    assert.equal(ui.find({ type: 'Button', text: 'Start build' }), null, 'the Build tab is not drawn yet')
+    assert.ok(ui.find({ type: 'Select', label: 'Device' })?.props.options?.some((o: { value: string }) => o.value === 'ios'))
     await ui.post('flutter.state', { ...snapshot, state: 'running', session: { title: 'Run', device: 'iPhone', mode: 'debug', canReload: true } })
     assert.equal(ui.find({ type: 'Button', text: 'Reload' })?.props.disabled, false)
     assert.equal(ui.find({ type: 'Button', text: 'Run' })?.props.disabled, true)
@@ -43,4 +50,96 @@ test('panel renders a Flutter workspace, enables only confirmed controls and cle
     assert.equal(scans, 1)
     assert.deepEqual(ui.errors, [])
   } finally { ui.unmount() }
+})
+
+test('build tab sends the chosen artifact and cancels; other tabs stay reachable while it runs', async () => {
+  const { host, calls } = hostWith({
+    'flutter.build': (input: { target: string }) => ({ state: 'building', target: input.target, mode: 'release', logs: [] }),
+    'flutter.cancelBuild': () => ({ state: 'cancelling' })
+  })
+  const ui = await mount(panel, { host })
+  try {
+    await ui.emit('workspace.changed', { context })
+    await ui.select({ type: 'Tabs' }, 'build')
+    await ui.select({ label: 'Artifact' }, 'aab:release')
+    await ui.press({ type: 'Button', text: 'Start build' })
+    assert.deepEqual(calls[0], { name: 'flutter.build', input: { workspaceId: 'app', packageName: '.', configuration: null, target: 'aab', mode: 'release' } })
+    await ui.post('flutter.state', { ...snapshot, build: { state: 'building', target: 'aab', mode: 'release', logs: ['Running Gradle'], directory: null } })
+    assert.equal(ui.find({ type: 'Button', text: 'Run' })?.props.disabled, true)
+    assert.ok(ui.find({ text: 'Running Gradle' }))
+    await ui.press({ type: 'Button', text: 'Cancel' })
+    assert.deepEqual(calls[1], { name: 'flutter.cancelBuild', input: { workspaceId: 'app' } }, JSON.stringify({ calls, summary: ui.summary(), tree: ui.tree() }))
+    await ui.select({ type: 'Tabs' }, 'devtools')
+    assert.equal(ui.find({ text: 'Running Gradle' }), null)
+    assert.ok(ui.find({ type: 'ListItem', label: 'Flutter Inspector' })?.props.disabled)
+    await ui.select({ type: 'Tabs' }, 'tools')
+    assert.equal(ui.find({ type: 'ListItem', label: 'Flutter Doctor' }), null, 'the SDK group starts collapsed')
+    await ui.toggle({ type: 'Collapsible', label: 'SDK' })
+    assert.ok(ui.find({ type: 'ListItem', label: 'Flutter Doctor' }))
+    assert.deepEqual(ui.errors, [])
+    assert.deepEqual(ui.warnings, [])
+  } finally { ui.unmount() }
+})
+
+test('problems tab filters the analyzer output by level', async () => {
+  const problems = [
+    { severity: 'error', file: '/app/lib/a.dart', line: 3, message: 'Missing semicolon', display: 'lib/a.dart' },
+    { severity: 'warning', file: '/app/lib/b.dart', line: 7, message: 'Unused import', display: 'lib/b.dart' },
+    { severity: 'info', file: '/app/lib/c.dart', line: 1, message: 'Prefer const', display: 'lib/c.dart' }
+  ]
+  const { host } = hostWith({ 'flutter.analyze': { problems } })
+  const ui = await mount(panel, { host })
+  try {
+    await ui.emit('workspace.changed', { context })
+    await ui.select({ type: 'Tabs' }, 'problems')
+    assert.ok(ui.find({ text: /Run Analyze to list problems/ }))
+    await ui.press({ type: 'ListItem', text: 'Analyze' })
+    await ui.settled()
+    assert.ok(ui.find({ type: 'ListItem', label: 'Missing semicolon' }))
+    assert.ok(ui.find({ type: 'ListItem', label: 'Prefer const' }))
+    await ui.select({ label: 'Show' }, 'warning')
+    assert.ok(ui.find({ type: 'ListItem', label: 'Unused import' }))
+    assert.equal(ui.find({ type: 'ListItem', label: 'Missing semicolon' }), null)
+    await ui.select({ label: 'Show' }, 'error')
+    assert.equal(ui.find({ type: 'ListItem', label: 'Unused import' }), null)
+    assert.deepEqual(ui.errors, [])
+  } finally { ui.unmount() }
+})
+
+test('settings tab shows and changes the plugin settings', async () => {
+  const { host } = hostWith({}, { formatOnSave: true, sdkMode: 'fvm' })
+  const ui = await mount(panel, { host })
+  try {
+    await ui.emit('workspace.changed', { context })
+    await ui.select({ type: 'Tabs' }, 'settings')
+    assert.equal(ui.find({ type: 'Switch', label: 'Format Dart on save' })?.props.checked, true)
+    assert.equal(ui.find({ type: 'Switch', label: 'Hot reload on save' })?.props.checked, true)
+    assert.equal(ui.find({ type: 'Select', label: 'SDK command' })?.props.value, 'fvm')
+    await ui.toggle({ type: 'Switch', label: 'Format Dart on save' })
+    await ui.select({ type: 'Select', label: 'SDK command' }, 'flutter')
+    await ui.settled()
+    assert.equal(host.data().settings.formatOnSave, false)
+    assert.equal(host.data().settings.sdkMode, 'flutter')
+    assert.equal(ui.find({ type: 'Switch', label: 'Format Dart on save' })?.props.checked, false)
+    assert.deepEqual(ui.errors, [])
+    assert.deepEqual(ui.refusals, [])
+  } finally { ui.unmount() }
+})
+
+test('the panel language follows Orca unless the setting forces one', async () => {
+  const { host } = hostWith({})
+  const ru = await mount(panel, { host, locale: 'ru-RU' })
+  try {
+    await ru.emit('workspace.changed', { context })
+    assert.ok(ru.find({ type: 'Button', text: 'Запустить' }))
+    assert.ok(ru.find({ type: 'Tabs', label: 'Разделы Flutter' }))
+    assert.ok(ru.find({ type: 'Select', label: 'Устройство' }))
+    assert.deepEqual(ru.errors, [])
+  } finally { ru.unmount() }
+  const english = hostWith({}, { panelLanguage: 'en' })
+  const forced = await mount(panel, { host: english.host, locale: 'ru-RU' })
+  try {
+    await forced.emit('workspace.changed', { context })
+    assert.ok(forced.find({ type: 'Button', text: 'Run' }))
+  } finally { forced.unmount() }
 })

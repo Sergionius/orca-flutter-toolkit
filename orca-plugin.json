@@ -377,6 +377,23 @@
           "Never FVM"
         ],
         "default": "auto"
+      },
+      {
+        "key": "panelLanguage",
+        "title": "Panel language",
+        "description": "Language of the Flutter panel. Auto follows the Orca interface language.",
+        "type": "string",
+        "enum": [
+          "auto",
+          "en",
+          "ru"
+        ],
+        "enumLabels": [
+          "Auto",
+          "English",
+          "Русский"
+        ],
+        "default": "auto"
       }
     ],
     "statusBarItems": [

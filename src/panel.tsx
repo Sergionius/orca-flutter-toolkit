@@ -13,12 +13,19 @@ import {
   ListItem,
   Row,
   Stack,
+  Switch,
+  Tab,
+  Tabs,
   Text,
+  env,
+  host,
   plugin,
   on,
   read,
-  set
+  set,
+  type OrcaNode
 } from 'orca'
+import { resolveLanguage, translate, type Language } from './i18n'
 
 type Device = { id: string; name: string; platform: string; platformType?: string | null; emulatorId?: string | null }
 type Emulator = { id: string; name: string; platform: string; platformType?: string | null }
@@ -63,6 +70,10 @@ const build = atom<Build | null>(null)
 const buildKind = atom('apk:debug')
 const building = () => ['building', 'cancelling'].includes(read(build)?.state ?? '')
 const pending = atom(false)
+const tab = atom('run')
+const lang = atom<Language>('en')
+const settings = atom<Record<string, unknown> | null>(null)
+const problemLevel = atom('all')
 
 let workspaceId: string | null = null
 let generation = 0
@@ -77,6 +88,13 @@ const problems = atom<Problem[] | null>(null)
 const configs = atom<LaunchConfiguration[]>([])
 const configuration = atom<string | null>(null)
 const result = atom<{ tone: 'success' | 'danger'; text: string } | null>(null)
+
+// Every component reads the language it renders in, so a change redraws the whole panel.
+// Outside a render it only reads the current value.
+function useText() {
+  const language = read(lang)
+  return (text: string, vars?: Record<string, string | number>) => translate(text, language, vars)
+}
 
 function fail(error: unknown): void {
   const text = error instanceof Error ? error.message : String(error)
@@ -209,14 +227,28 @@ const openDevTools = (page: string) => panelAction('flutter.openDevToolsPage', {
 
 const analyze = () =>
   guarded(async () => {
+    const t = useText()
     set(problems, null)
     const found = await plugin.request('flutter.analyze', {}, { timeoutMs: 120000 })
     set(problems, found.problems)
-    return found.problems.length === 0 ? 'No problems found.' : `${found.problems.length} problems.`
+    const count = found.problems.length
+    return count === 0 ? t('No problems found.') : t('{count} problems.', { count })
   })
 
 const openProblem = (file: string) =>
   guarded(async () => (await plugin.request('flutter.openFile', { path: file })).message)
+
+async function loadSettings() {
+  try {
+    const { settings: values } = await host.call('settings.get', {})
+    set(settings, values)
+    set(lang, resolveLanguage(env.locale, values.panelLanguage))
+  } catch (error) {
+    set(settings, {})
+    set(lang, resolveLanguage(env.locale, null))
+    fail(error)
+  }
+}
 
 async function loadWorkspace(rescan = false, name?: string) {
   const request = ++generation
@@ -251,6 +283,7 @@ export function setup(ctx: { subscriptions: unknown[] }): void {
   // A components panel can remount in the same JS module after the sidebar is hidden.
   workspaceId = null
   generation++
+  void loadSettings()
   ctx.subscriptions.push(plugin.on('flutter.state', apply))
   ctx.subscriptions.push(on('workspace.changed', ({ context }) => {
     const id = context?.workspaceId ?? null
@@ -272,79 +305,106 @@ export function setup(ctx: { subscriptions: unknown[] }): void {
   }))
 }
 
-function Controls() {
+// What Run starts: the session's mode while it runs, else the chosen mode, the configuration's, or debug.
+function runTarget() {
+  const t = useText()
+  const configsList = read(configs)
+  const config = configsList.find((c) => c.name === read(configuration))
+  const list = read(devices)
+  const current = read(session)
+  const target = config?.deviceId ?? read(selected)
+  const runMode = current?.mode || read(mode) || config?.flutterMode || 'debug'
+  const choices = list.map((d) => ({ value: d.id, label: d.name }))
+  if (target && !list.some((d) => d.id === target)) choices.unshift({ value: target, label: t('{id} · unavailable', { id: target }) })
+  const needsDevice = !target && list.length > 1 && !current
+  const start = () => void act(runMode === 'profile' ? 'runProfile' : runMode === 'release' ? 'runRelease' : read(mode) ? 'runDebug' : 'run')
+  return { config, configsList, choices, target, runMode, needsDevice, start }
+}
+
+// Stays above the tabs: the state, the run controls and the last message or error of the current workspace.
+function Header() {
+  const t = useText()
   const current = read(session)
   const state = read(status)
   const busy = !!current || read(pending) || building()
+  const { needsDevice, start } = runTarget()
   const canReload = state === 'running' && current?.mode === 'debug' && current.canReload
-  const configsList = read(configs)
-  const config = configsList.find((c) => c.name === read(configuration))
-  const runMode = current?.mode || read(mode) || config?.flutterMode || 'debug'
-  const target = config?.deviceId ?? read(selected)
-  const list = read(devices)
-  const choices = list.map((d) => ({ value: d.id, label: d.name }))
-  if (target && !list.some((d) => d.id === target)) choices.unshift({ value: target, label: `${target} · unavailable` })
-  const logs = read(logLines)
   const message = read(result)
   const error = message?.tone === 'danger' ? message.text : read(runError)
-  const needsDevice = !target && list.length > 1 && !current
   return (
-    <Stack gap="sm">
+    <Stack gap="xs">
       <Row justify="between" align="center">
         <Heading>Flutter</Heading>
-        <Badge tone={error ? 'danger' : state === 'running' ? 'success' : current ? 'warning' : 'neutral'}>{error ? 'Error' : state.charAt(0).toUpperCase() + state.slice(1)}</Badge>
-        <IconButton icon="refresh" tooltip="Refresh devices and configurations" label="Refresh" disabled={busy} onPress={() => void loadWorkspace(true)} />
+        <Badge tone={error ? 'danger' : state === 'running' ? 'success' : current ? 'warning' : 'neutral'}>{error ? t('Error') : t(state.charAt(0).toUpperCase() + state.slice(1))}</Badge>
+        <IconButton icon="refresh" tooltip={t('Refresh devices and configurations')} label={t('Refresh')} disabled={busy} onPress={() => void loadWorkspace(true)} />
       </Row>
       <Row gap="xs" wrap>
-        <Button size="sm" icon="play" disabled={busy || needsDevice} onPress={() => void act(runMode === 'profile' ? 'runProfile' : runMode === 'release' ? 'runRelease' : read(mode) ? 'runDebug' : 'run')}>Run</Button>
-        <Button size="sm" variant="outline" icon="zap" disabled={!canReload} onPress={() => void act('hotReload')}>Reload</Button>
-        <Button size="sm" variant="outline" icon="refresh" disabled={!canReload} onPress={() => void act('hotRestart')}>Restart</Button>
-        <IconButton size="sm" tone="danger" icon="stop" label="Stop" tooltip="Stop" disabled={!current || state === 'stopping'} onPress={() => void act('stop')} />
+        <Button size="sm" icon="play" disabled={busy || needsDevice} onPress={start}>{t('Run')}</Button>
+        <Button size="sm" variant="outline" icon="zap" disabled={!canReload} onPress={() => void act('hotReload')}>{t('Reload')}</Button>
+        <Button size="sm" variant="outline" icon="refresh" disabled={!canReload} onPress={() => void act('hotRestart')}>{t('Restart')}</Button>
+        <IconButton size="sm" tone="danger" icon="stop" label={t('Stop')} tooltip={t('Stop')} disabled={!current || state === 'stopping'} onPress={() => void act('stop')} />
       </Row>
-      {read(pending) ? <Text muted>Updating selection…</Text> : needsDevice ? <Text muted>Select a device to run.</Text> : null}
+      {read(pending) ? <Text muted>{t('Updating selection…')}</Text> : needsDevice ? <Text muted>{t('Select a device to run.')}</Text> : null}
       {current ? <Text muted truncate>{[current.device, current.mode, read(progress)].filter(Boolean).join(' · ')}</Text> : null}
       {error ? <Text tone="danger">{error.split('\n')[0].slice(0, 180)}</Text> : message ? <Text muted size="xs" truncate>{message.text}</Text> : null}
-      {error.length > 180 || error.includes('\n') ? <Collapsible title="Error details"><Text size="xs">{error}</Text></Collapsible> : null}
-      {logs.length ? <Collapsible title="Run output"><Text size="xs">{logs.join('\n').slice(-10000)}</Text></Collapsible> : null}
-      <Select label="Configuration" value={config?.name ?? '__default__'} disabled={busy || !configsList.length}
-        options={[{ value: '__default__', label: 'Default' }, ...configsList.map((c) => ({ value: c.name, label: c.name }))]}
-        onChange={(v) => { set(mode, ''); void selecting(() => pickConfiguration(v === '__default__' ? '' : v)) }} />
-      {config?.preCommand ? <Text tone="warning" size="xs">{`Before run: ${config.preCommand}`}</Text> : null}
-      <Select label="Device" value={target ?? ''} disabled={busy || !!config?.deviceId || !choices.length} placeholder="Select device"
-        options={choices.length ? choices : [{ value: 'none', label: 'No device', disabled: true }]} onChange={(v) => void selecting(() => pick(v))} />
-      <Select label="Mode" value={runMode} disabled={busy} options={['debug', 'profile', 'release'].map((v) => ({ value: v, label: v.charAt(0).toUpperCase() + v.slice(1) }))} onChange={(v) => set(mode, v)} />
+      {error.length > 180 || error.includes('\n') ? <Collapsible title={t('Error details')}><Text size="xs">{error}</Text></Collapsible> : null}
     </Stack>
   )
 }
 
-function LocalBuild() {
+function RunTab() {
+  const t = useText()
+  const current = read(session)
+  const busy = !!current || read(pending) || building()
+  const { config, configsList, choices, target, runMode, needsDevice } = runTarget()
+  const logs = read(logLines)
+  return (
+    <Stack gap="sm">
+      <Select label={t('Configuration')} value={config?.name ?? '__default__'} disabled={busy || !configsList.length}
+        options={[{ value: '__default__', label: t('Default') }, ...configsList.map((c) => ({ value: c.name, label: c.name }))]}
+        onChange={(v) => { set(mode, ''); void selecting(() => pickConfiguration(v === '__default__' ? '' : v)) }} />
+      {config?.preCommand ? <Text tone="warning" size="xs">{t('Before run: {command}', { command: config.preCommand })}</Text> : null}
+      <Select label={t('Device')} value={target ?? ''} disabled={busy || !!config?.deviceId || !choices.length} placeholder={t('Select device')}
+        options={choices.length ? choices : [{ value: 'none', label: t('No device'), disabled: true }]} onChange={(v) => void selecting(() => pick(v))} />
+      <Select label={t('Mode')} value={runMode} disabled={busy} options={['debug', 'profile', 'release'].map((v) => ({ value: v, label: t(v.charAt(0).toUpperCase() + v.slice(1)) }))} onChange={(v) => set(mode, v)} />
+      {needsDevice ? null : <Row gap="xs" wrap>
+        <Button size="sm" variant="outline" icon="link" disabled={busy} onPress={() => void act('attach')}>{t('Attach')}</Button>
+        <Button size="sm" variant="outline" icon="refresh" disabled={busy} onPress={() => void act('rerun')}>{t('Rerun')}</Button>
+      </Row>}
+      {logs.length ? <Collapsible title={t('Run output')} defaultOpen><Text size="xs">{logs.join('\n').slice(-10000)}</Text></Collapsible> : null}
+      <Collapsible title={t('Emulators and platforms')}><Devices /></Collapsible>
+    </Stack>
+  )
+}
+
+function BuildTab() {
+  const t = useText()
   const job = read(build)
   const locked = building() || !!read(session) || read(pending)
   const [target, buildMode] = read(buildKind).split(':')
   return (
-    <Collapsible title="Local build" description={job ? `${job.target.toUpperCase()} · ${job.mode} · ${job.state}` : 'APK, AAB, IPA'}>
-      <Stack gap="sm">
-        <Select label="Artifact" disabled={locked} value={read(buildKind)} onChange={(v) => set(buildKind, v)} options={[
-          { value: 'apk:debug', label: 'APK · Debug' }, { value: 'apk:release', label: 'APK · Release' },
-          { value: 'aab:release', label: 'Android App Bundle · Release' }, { value: 'ipa:release', label: 'iOS IPA · Release' }
-        ]} />
-        <Text muted size="xs">{read(session) ? 'Stop the running app to build.' : 'Uses the selected configuration. Local only, no upload.'}</Text>
-        <Row gap="xs">
-          <Button icon="hammer" disabled={locked} onPress={() => void guarded(async () => {
-            await plugin.request('flutter.build', { workspaceId, packageName: read(activePackage), configuration: read(configuration), target, mode: buildMode })
-          })}>Build</Button>
-          {building() ? <Button variant="outline" disabled={job?.state === 'cancelling'} onPress={() => void guarded(async () => {
-            await plugin.request('flutter.cancelBuild', { workspaceId })
-          })}>Cancel</Button> : null}
-        </Row>
-        {job?.directory ? <Text tone="success">{job.directory}</Text> : null}
-        {job?.logs.length ? <Text size="xs" tone={job.state === 'failed' ? 'danger' : 'neutral'}>{job.logs.join('\n').slice(-6500)}</Text> : null}
-      </Stack>
-    </Collapsible>
+    <Stack gap="sm">
+      <Select label={t('Artifact')} disabled={locked} value={read(buildKind)} onChange={(v) => set(buildKind, v)} options={[
+        { value: 'apk:debug', label: t('APK · Debug') }, { value: 'apk:release', label: t('APK · Release') },
+        { value: 'aab:release', label: t('Android App Bundle · Release') }, { value: 'ipa:release', label: t('iOS IPA · Release') }
+      ]} />
+      <Text muted size="xs">{read(session) ? t('Stop the running app.') : t('Uses the selected configuration. Local only, no upload.')}</Text>
+      <Row gap="xs">
+        <Button icon="hammer" disabled={locked} onPress={() => void guarded(async () => {
+          await plugin.request('flutter.build', { workspaceId, packageName: read(activePackage), configuration: read(configuration), target, mode: buildMode })
+        })}>{t('Start build')}</Button>
+        {building() ? <Button variant="outline" disabled={job?.state === 'cancelling'} onPress={() => void guarded(async () => {
+          await plugin.request('flutter.cancelBuild', { workspaceId })
+        })}>{t('Cancel')}</Button> : null}
+      </Row>
+      {job?.directory ? <Text tone="success">{job.directory}</Text> : null}
+      {job?.logs.length ? <Text size="xs" tone={job.state === 'failed' ? 'danger' : 'neutral'}>{job.logs.join('\n').slice(-6500)}</Text> : null}
+    </Stack>
   )
 }
 
 function Devices() {
+  const t = useText()
   const list = read(devices)
   const { platforms } = read(project)
   // As in the Dart-Code device picker: emulators that are not already running, as "Offline Emulators".
@@ -352,16 +412,16 @@ function Devices() {
   const offline = read(emulators).filter((e) => !running.has(e.id))
   return (
     <Stack gap="xs">
-      {!offline.length && !platforms.length ? <Text muted>No additional devices</Text> : null}
-      <List label="Platforms">
+      {!offline.length && !platforms.length ? <Text muted>{t('No additional devices')}</Text> : null}
+      <List label={t('Platforms')}>
         {platforms.map((p) => (
-          <ListItem key={p} title={`Enable ${p} for this project`} onPress={() => void enablePlatform(p)} />
+          <ListItem key={p} title={t('Enable {platform} for this project', { platform: p })} onPress={() => void enablePlatform(p)} />
         ))}
       </List>
       {offline.length > 0 ? (
         <>
-          <Text muted size="xs">Offline Emulators</Text>
-          <List label="Offline emulators">
+          <Text muted size="xs">{t('Offline Emulators')}</Text>
+          <List label={t('Offline Emulators')}>
             {offline.map((e) => (
               <ListItem key={e.id} icon="play" title={e.name} description={e.platform} onPress={() => void launchEmulator(e.id)} />
             ))}
@@ -372,7 +432,8 @@ function Devices() {
   )
 }
 
-function DevTools() {
+function DevToolsTab() {
+  const t = useText()
   const link = read(fallback)
   const running = read(session) !== null
   const { extensions } = read(project)
@@ -380,7 +441,7 @@ function DevTools() {
     <Stack gap="xs">
       <Row justify="between">
         <Heading>DevTools</Heading>
-        <IconButton icon="open-external" label="Open DevTools in the browser" onPress={() => void act('openDevTools')} />
+        <IconButton icon="open-external" label={t('Open DevTools in the browser')} onPress={() => void act('openDevTools')} />
       </Row>
       {link ? (
         <Stack gap="xs">
@@ -388,12 +449,12 @@ function DevTools() {
           <Button icon="open-external" onPress={() => void guarded(async () => {
             const { opened } = await shell.openExternal(link.externalUrl)
             if (opened && read(fallback)?.externalUrl === link.externalUrl) set(fallback, null)
-          })}>Open in browser</Button>
+          })}>{t('Open in browser')}</Button>
         </Stack>
       ) : null}
       <Grid columns={2} gap="xs">
         {[0, 1].map((column) => (
-          <List key={column} label={column === 0 ? 'DevTools pages' : 'More DevTools pages'}>
+          <List key={column} label={column === 0 ? t('DevTools pages') : t('More DevTools pages')}>
             {DEVTOOLS_PAGES.filter((_, i) => i % 2 === column).map((p) => (
               <ListItem
                 key={p.id}
@@ -408,8 +469,8 @@ function DevTools() {
       </Grid>
       {extensions.length > 0 ? (
         <>
-          <Heading>DevTools Extensions</Heading>
-          <List label="DevTools extensions">
+          <Heading>{t('DevTools Extensions')}</Heading>
+          <List label={t('DevTools Extensions')}>
             {extensions.map((name) => (
               <ListItem key={name} icon="puzzle" title={name} disabled={!running} onPress={() => void openDevTools(`${name}_ext`)} />
             ))}
@@ -423,15 +484,8 @@ function DevTools() {
 type Tool = { id: string; title: string; icon: string }
 
 // What the Dart-Code extension spreads over the debug toolbar, the palette and the Problems, Testing and
-// Dependencies views. Orca has none of those, so they are grouped here, collapsed, under one heading.
+// Dependencies views. Orca has none of those, so they are grouped here, collapsed, under the Tools tab.
 const TOOL_GROUPS: { title: string; tools: Tool[] }[] = [
-  {
-    title: 'Session',
-    tools: [
-      { id: 'attach', title: 'Attach', icon: 'link' },
-      { id: 'rerun', title: 'Rerun', icon: 'refresh' }
-    ]
-  },
   {
     title: 'Debug',
     tools: [
@@ -490,14 +544,15 @@ const TOOL_GROUPS: { title: string; tools: Tool[] }[] = [
 
 // Two columns, like the DevTools pages above.
 function ToolList({ tools }: { tools: Tool[] }) {
+  const t = useText()
   return (
     <Grid columns={2} gap="xs">
       {[0, 1].map((column) => (
-        <List key={column} label={column === 0 ? 'Tools' : 'More tools'}>
+        <List key={column} label={column === 0 ? t('Tools') : t('More tools')}>
           {tools
             .filter((_, i) => i % 2 === column)
-            .map((t) => (
-              <ListItem key={t.id} icon={t.icon} title={t.title} onPress={() => void act(t.id)} />
+            .map((tool) => (
+              <ListItem key={tool.id} icon={tool.icon} title={t(tool.title)} onPress={() => void act(tool.id)} />
             ))}
         </List>
       ))}
@@ -505,66 +560,153 @@ function ToolList({ tools }: { tools: Tool[] }) {
   )
 }
 
-function Problems() {
-  const list = read(problems)
-  if (list === null) return null
-  return (
-    <List label="Problems">
-      {list.slice(0, 50).map((p, i) => (
-        <ListItem
-          key={`${p.file}:${p.line}:${i}`}
-          icon={p.severity === 'error' ? 'error' : p.severity === 'warning' ? 'warning' : 'info'}
-          title={p.message}
-          description={`${p.display}:${p.line}`}
-          onPress={() => void openProblem(p.file)}
-        />
-      ))}
-    </List>
-  )
-}
-
-function FlutterTools() {
+function ToolsTab() {
+  const t = useText()
   return (
     <Stack gap="xs">
       {TOOL_GROUPS.map((group) => (
-        <Collapsible key={group.title} title={group.title}>
+        <Collapsible key={group.title} title={t(group.title)}>
           <ToolList tools={group.tools} />
         </Collapsible>
       ))}
-      <Collapsible title="Problems">
-        <Stack gap="xs">
-          <List label="Problem tools">
-            <ListItem icon="search" title="Analyze" onPress={() => void analyze()} />
-            <ListItem icon="wrench" title="Dart Fix" onPress={() => void act('fixApply')} />
-            <ListItem icon="code" title="Dart Format" onPress={() => void act('format')} />
-          </List>
-          <Problems />
-        </Stack>
-      </Collapsible>
     </Stack>
   )
 }
 
+function ProblemsTab() {
+  const t = useText()
+  const list = read(problems)
+  const level = read(problemLevel)
+  const counts = { error: 0, warning: 0, info: 0 }
+  for (const problem of list ?? []) if (problem.severity in counts) counts[problem.severity as keyof typeof counts]++
+  const shown = (list ?? []).filter((problem) => level === 'all' || problem.severity === level)
+  return (
+    <Stack gap="sm">
+      <List label={t('Problem tools')}>
+        <ListItem icon="search" title={t('Analyze')} onPress={() => void analyze()} />
+        <ListItem icon="wrench" title="Dart Fix" onPress={() => void act('fixApply')} />
+        <ListItem icon="code" title="Dart Format" onPress={() => void act('format')} />
+      </List>
+      {list === null ? <Text muted>{t('Run Analyze to list problems.')}</Text> : (
+        <Stack gap="xs">
+          <Select label={t('Show')} value={level} onChange={(v) => set(problemLevel, v)} options={[
+            { value: 'all', label: `${t('All')} (${list.length})` },
+            { value: 'error', label: `${t('Errors')} (${counts.error})` },
+            { value: 'warning', label: `${t('Warnings')} (${counts.warning})` },
+            { value: 'info', label: `${t('Info')} (${counts.info})` }
+          ]} />
+          {shown.length === 0 ? <Text muted>{t('Nothing to show.')}</Text> : null}
+          <List label={t('Problems')}>
+            {shown.slice(0, 50).map((p, i) => (
+              <ListItem
+                key={`${p.file}:${p.line}:${i}`}
+                icon={p.severity === 'error' ? 'error' : p.severity === 'warning' ? 'warning' : 'info'}
+                title={p.message}
+                description={`${p.display}:${p.line}`}
+                onPress={() => void openProblem(p.file)}
+              />
+            ))}
+          </List>
+        </Stack>
+      )}
+    </Stack>
+  )
+}
+
+// The plugin settings the manifest declares. Booleans default to true unless listed in `off`.
+const BOOLEAN_SETTINGS = ['hotReloadOnSave', 'formatOnSave', 'agentBridge', 'agentRefresh']
+const OFF_BY_DEFAULT = new Set(['formatOnSave'])
+const SDK_MODES = ['auto', 'fvm', 'flutter']
+const LANGUAGES = ['auto', 'en', 'ru']
+
+function Setting({ description, children }: { description: string; children?: OrcaNode }) {
+  const t = useText()
+  return (
+    <Stack gap="none">
+      {children}
+      <Text muted size="xs">{t(description)}</Text>
+    </Stack>
+  )
+}
+
+function SettingsTab() {
+  const t = useText()
+  const values = read(settings)
+  if (!values) return <Text muted>{t('Loading settings…')}</Text>
+  const change = (key: string, value: boolean | string) => {
+    set(settings, { ...values, [key]: value })
+    if (key === 'panelLanguage') set(lang, resolveLanguage(env.locale, value))
+    void guarded(async () => {
+      await host.call('settings.set', { key, value })
+      return null
+    })
+  }
+  const mode = typeof values.sdkMode === 'string' && SDK_MODES.includes(values.sdkMode) ? values.sdkMode : 'auto'
+  const language = typeof values.panelLanguage === 'string' && LANGUAGES.includes(values.panelLanguage) ? values.panelLanguage : 'auto'
+  return (
+    <Stack gap="sm">
+      <Text muted size="xs">{t('Changes apply immediately. The agent bridge and agent refresh apply the next time an app starts.')}</Text>
+      {BOOLEAN_SETTINGS.map((key) => (
+        <Setting key={key} description={SETTING_DESCRIPTIONS[key]}>
+          <Switch label={t(SETTING_TITLES[key])} checked={OFF_BY_DEFAULT.has(key) ? values[key] === true : values[key] !== false} onChange={(v) => change(key, v)} />
+        </Setting>
+      ))}
+      <Setting description={SETTING_DESCRIPTIONS.sdkMode}>
+        <Select label={t(SETTING_TITLES.sdkMode)} value={mode} options={[
+          { value: 'auto', label: t('Auto (FVM when pinned)') }, { value: 'fvm', label: t('Always FVM') }, { value: 'flutter', label: t('Never FVM') }
+        ]} onChange={(v) => change('sdkMode', v)} />
+      </Setting>
+      <Setting description={SETTING_DESCRIPTIONS.panelLanguage}>
+        <Select label={t(SETTING_TITLES.panelLanguage)} value={language} options={[
+          { value: 'auto', label: t('Auto') }, { value: 'en', label: t('English') }, { value: 'ru', label: t('Русский') }
+        ]} onChange={(v) => change('panelLanguage', v)} />
+      </Setting>
+    </Stack>
+  )
+}
+
+// Declared after the functions above that read them, as the manifest is the source of these texts.
+const SETTING_TITLES: Record<string, string> = {
+  hotReloadOnSave: 'Hot reload on save',
+  formatOnSave: 'Format Dart on save',
+  sdkMode: 'SDK command',
+  agentBridge: 'Local agent bridge',
+  agentRefresh: 'Agent refresh requests',
+  panelLanguage: 'Panel language'
+}
+
+const SETTING_DESCRIPTIONS: Record<string, string> = {
+  hotReloadOnSave: 'Requests a confirmed hot reload in the matching debug workspace after an explicit Dart file save. Autosave does not trigger it.',
+  formatOnSave: 'Runs dart format on a Dart file before an explicit save.',
+  sdkMode: 'Auto uses fvm when the project pins a version (.fvmrc), fvm always uses it, flutter never does.',
+  agentBridge: 'Allow local clients running as your user to read status and recent logs and request reload or restart. Applies on next launch.',
+  agentRefresh: 'Respond to local .dart_tool/pi_flutter_refresh requests from Pi, Claude Code or Codex in managed debug sessions. Disable if VS Code handles this package. Requires the agent bridge.',
+  panelLanguage: 'Auto follows the Orca interface language.'
+}
+
 export default function Panel() {
+  const t = useText()
   const last = read(result)
   const roots = read(packages)
-  if (!roots) return <Text muted>Checking for Flutter projects…</Text>
+  if (!roots) return <Text muted>{t('Checking for Flutter projects…')}</Text>
   if (!roots.length) return (
     <Stack gap="sm">
-      <Text muted>{last?.text ?? 'No Flutter project in this workspace.'}</Text>
-      <Button icon="refresh" onPress={() => void loadWorkspace(true)}>Check again</Button>
+      <Text muted>{last?.text ?? t('No Flutter project in this workspace.')}</Text>
+      <Button icon="refresh" onPress={() => void loadWorkspace(true)}>{t('Check again')}</Button>
     </Stack>
   )
   return (
     <Stack gap="md">
-      {roots.length > 1 ? <Select label="Package" value={read(activePackage) ?? ''} options={roots.map((v) => ({ value: v, label: v }))} disabled={!!read(session) || building()} onChange={(v) => void loadWorkspace(false, v)} /> : null}
-      <Controls />
-      <Stack gap="xs">
-        <LocalBuild />
-        <Collapsible title="Emulators and platforms"><Devices /></Collapsible>
-        <Collapsible title="DevTools"><DevTools /></Collapsible>
-        <FlutterTools />
-      </Stack>
+      {roots.length > 1 ? <Select label={t('Package')} value={read(activePackage) ?? ''} options={roots.map((v) => ({ value: v, label: v }))} disabled={!!read(session) || building()} onChange={(v) => void loadWorkspace(false, v)} /> : null}
+      <Header />
+      <Tabs label={t('Flutter areas')} value={read(tab)} onChange={(v) => set(tab, v)}>
+        <Tab value="run" label={t('Run')} icon="play"><RunTab /></Tab>
+        <Tab value="build" label={t('Build')} icon="hammer"><BuildTab /></Tab>
+        <Tab value="devtools" label="DevTools" icon="search"><DevToolsTab /></Tab>
+        <Tab value="tools" label={t('Tools')} icon="wrench"><ToolsTab /></Tab>
+        <Tab value="problems" label={t('Problems')} icon="warning"><ProblemsTab /></Tab>
+        <Tab value="settings" label={t('Settings')} icon="settings"><SettingsTab /></Tab>
+      </Tabs>
     </Stack>
   )
 }

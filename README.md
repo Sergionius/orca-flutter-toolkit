@@ -42,7 +42,16 @@ Orca prints the fingerprint on the first call. After a change that adds access, 
 
 ## Use
 
-Select a local Flutter workspace. Choose the package (in a monorepo), configuration, device and mode, then press **Run**. Use **Run output** for recent logs. The managed processes belong to the plugin worker, not a terminal: stop them before reloading the plugin. Sessions are not restored across worker restarts.
+Select a local Flutter workspace. The state and the **Run**, **Reload**, **Restart** and **Stop** controls stay at the top of the panel; everything else is in tabs:
+
+- **Run**: package (in a monorepo), configuration, device and mode, Attach and Rerun, recent output in **Run output**, emulators and platforms.
+- **Build**: local APK, App Bundle and IPA builds.
+- **DevTools**: DevTools pages and the DevTools extensions of your packages.
+- **Tools**: debug, project, test and SDK actions.
+- **Problems**: analyzer results with a filter for errors, warnings and info.
+- **Settings**: the plugin settings below, applied immediately.
+
+The panel follows the Orca interface language (English or Russian); `panelLanguage` forces one. The managed processes belong to the plugin worker, not a terminal: stop them before reloading the plugin. Sessions are not restored across worker restarts.
 
 The sidebar icon is global. In workspaces without a Flutter SDK dependency the plugin hides the status items and skips device discovery. **Check again** rescans after creating a project. Discovery checks up to 500 directories, four levels deep, skipping hidden, generated and symlinked directories.
 
@@ -52,7 +61,7 @@ Controls:
 - The command palette (`Ctrl+Shift+J`): type `Flutter`.
 - Shortcuts: Run `Ctrl+Shift+X`, Hot Reload `Ctrl+Shift+L`, Hot Restart `Ctrl+Shift+K`, Doctor `Ctrl+Shift+S`, Run Tests `Ctrl+Shift+U`, Create Project `Ctrl+Shift+P`. They are Cmd on macOS.
 
-Settings, under the plugin in Orca's Settings:
+Settings, in the panel's **Settings** tab or under the plugin in Orca's Settings:
 
 | Setting | Default | Effect |
 | --- | --- | --- |
@@ -61,6 +70,7 @@ Settings, under the plugin in Orca's Settings:
 | `hotReloadOnSave` | on | Reloads or restarts the matching debug app after an explicit save of a Dart file within its root. Autosave does not trigger it. |
 | `formatOnSave` | off | Runs `dart format` on a Dart file before an explicit save. |
 | `sdkMode` | auto | `auto` follows the FVM pin, `fvm` always uses FVM, `flutter` never does. |
+| `panelLanguage` | auto | Panel language: `auto` follows the Orca interface, `en` or `ru` forces one. |
 
 ## Local agents (macOS and Linux)
 
