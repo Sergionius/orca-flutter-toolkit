@@ -20,6 +20,7 @@ import { callExtension, cancelInspect, toggle as toggleVm, vmWsUrl } from './vm.
 import { dartCommand, flutterCommand, SDK_MODES } from './sdk.mjs'
 import { configuredDevice, launchConfigurations as parseLaunchConfigurations, shellQuote, updateLaunchDocument } from './launch.mjs'
 import { FlutterMachine } from './machine.mjs'
+import { releaseChecks as signingChecks } from './signing.mjs'
 import { refreshMode } from './agent.mjs'
 import { launchPlan } from './launch-plan.mjs'
 import { buildPlan, LocalBuild } from './build.mjs'
@@ -401,6 +402,13 @@ export function createSession(orca, onChange, spawnFlutter = spawn, onLaunch = n
   async function launchEmulator(id) {
     if (!validDeviceId(id)) throw new Error(`Invalid emulator id: ${id}`)
     return runCommand({ tool: 'flutter', title: 'Flutter: Launch Emulator', args: `emulators --launch ${id}` })
+  }
+
+  // Read-only signing checks for a store release target; a warning, not a certificate.
+  async function releaseChecks(target, expectedId) {
+    const ws = await focusedWorkspace(orca)
+    if (expectedId && expectedId !== ws.id) throw new Error('Workspace changed. Check again.')
+    return { workspaceId: ws.id, target, checks: ws.path ? signingChecks(ws.path, target) : [] }
   }
 
   async function startBuild(input) {
@@ -896,6 +904,7 @@ export function createSession(orca, onChange, spawnFlutter = spawn, onLaunch = n
     startRun,
     startBuild,
     cancelBuild,
+    releaseChecks,
     writeLaunchConfiguration,
     control,
     reloadForSave,

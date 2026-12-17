@@ -55,15 +55,21 @@ test('panel keeps the run controls above tabs and only draws the selected tab', 
 test('build tab sends the chosen artifact and cancels; other tabs stay reachable while it runs', async () => {
   const { host, calls } = hostWith({
     'flutter.build': (input: { target: string }) => ({ state: 'building', target: input.target, mode: 'release', logs: [] }),
-    'flutter.cancelBuild': () => ({ state: 'cancelling' })
+    'flutter.cancelBuild': () => ({ state: 'cancelling' }),
+    'flutter.releaseChecks': (input: { target: string }) => ({ workspaceId: 'app', target: input.target, checks: [{ platform: 'android', level: 'error', messages: ['The release build type is signed with the debug keystore.'] }] })
   })
   const ui = await mount(panel, { host })
   try {
     await ui.emit('workspace.changed', { context })
     await ui.select({ type: 'Tabs' }, 'build')
+    assert.equal(calls.some((call) => call.name === 'flutter.releaseChecks'), false, 'a debug APK has no signing checks')
     await ui.select({ label: 'Artifact' }, 'aab:release')
+    assert.deepEqual(calls.find((call) => call.name === 'flutter.releaseChecks')?.input, { target: 'aab', workspaceId: 'app' })
+    assert.ok(ui.find({ type: 'Callout', label: 'Android release signing' }))
+    assert.ok(ui.find({ text: 'The release build type is signed with the debug keystore.' }))
+    assert.ok(ui.find({ text: /do not prove that the artifact can be published/ }))
     await ui.press({ type: 'Button', text: 'Start build' })
-    assert.deepEqual(calls[0], { name: 'flutter.build', input: { workspaceId: 'app', packageName: '.', configuration: null, target: 'aab', mode: 'release' } })
+    assert.deepEqual(calls.find((call) => call.name === 'flutter.build'), { name: 'flutter.build', input: { workspaceId: 'app', packageName: '.', configuration: null, target: 'aab', mode: 'release' } })
     await ui.post('flutter.state', { ...snapshot, build: { state: 'building', target: 'aab', mode: 'release', logs: ['Running Gradle'], directory: null } })
     assert.equal(ui.find({ type: 'Button', text: 'Run' })?.props.disabled, true)
     assert.ok(ui.find({ text: 'Running Gradle' }))
@@ -71,7 +77,7 @@ test('build tab sends the chosen artifact and cancels; other tabs stay reachable
     await ui.press({ type: 'Button', text: 'Cancel' })
     await ui.post('flutter.state', { ...snapshot, build: { state: 'cancelling', target: 'aab', mode: 'release', logs: ['Running Gradle'], directory: null } })
     assert.ok(ui.find({ type: 'Badge', text: 'Cancelling' }))
-    assert.deepEqual(calls[1], { name: 'flutter.cancelBuild', input: { workspaceId: 'app' } }, JSON.stringify({ calls, summary: ui.summary(), tree: ui.tree() }))
+    assert.deepEqual(calls.find((call) => call.name === 'flutter.cancelBuild'), { name: 'flutter.cancelBuild', input: { workspaceId: 'app' } }, JSON.stringify({ calls, summary: ui.summary(), tree: ui.tree() }))
     await ui.select({ type: 'Tabs' }, 'devtools')
     assert.equal(ui.find({ text: 'Running Gradle' }), null)
     assert.ok(ui.find({ type: 'ListItem', label: 'Flutter Inspector' })?.props.disabled)

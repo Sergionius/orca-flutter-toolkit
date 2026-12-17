@@ -43,6 +43,25 @@ test('signal bridge matches package, validates input and acknowledges once after
   assert.deepEqual(calls, [false, true])
 })
 
+test('a request whose change event never arrives is still answered by the periodic sweep', async (t) => {
+  const root = project(t)
+  const dir = join(root, '.dart_tool/pi_flutter_refresh')
+  const calls = []
+  const run = { root, closed: new Promise(() => {}), started: true, mode: 'debug', restart: async () => { calls.push('reload'); return 'confirmed' } }
+  const blind = () => ({ on() {}, close() {} })
+  const stop = watchRefreshRequests(run, assert.fail, blind)
+  t.after(stop)
+  const requestId = randomUUID()
+  const started = Date.now()
+  writeFileSync(join(dir, 'request.json'), JSON.stringify({ protocolVersion: 1, cwd: root, createdAt: Date.now(), mode: 'reload', requestId }))
+  const reply = join(dir, 'responses', `${requestId}.json`)
+  for (let i = 0; i < 100 && !existsSync(reply); i++) await sleep(20)
+  assert.ok(existsSync(reply), 'the sweep answers within the test budget')
+  assert.equal(JSON.parse(readFileSync(reply, 'utf8')).status, 'ok')
+  assert.ok(Date.now() - started < 1500, `answered after ${Date.now() - started} ms`)
+  assert.deepEqual(calls, ['reload'])
+})
+
 test('never follow a linked .dart_tool directory', (t) => {
   const root = project(t)
   symlinkSync(tmpdir(), join(root, '.dart_tool'), 'junction')

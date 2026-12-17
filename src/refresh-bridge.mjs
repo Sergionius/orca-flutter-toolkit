@@ -3,7 +3,8 @@ import { join } from 'node:path'
 import { agentCommand } from './agent.mjs'
 
 // Compatible with Flutter Agent Refresh v1. Only the signal directory is watched, not source files.
-export function watchRefreshRequests(run, report) {
+// `watchImpl` exists for the tests: a stand-in that reports nothing proves the sweep alone answers.
+export function watchRefreshRequests(run, report, watchImpl = watch) {
   const root = realpathSync(run.root)
   const tool = join(root, '.dart_tool')
   const dir = join(tool, 'pi_flutter_refresh')
@@ -44,11 +45,16 @@ export function watchRefreshRequests(run, report) {
     catch (error) { return reply('command_failed', error.message) }
     reply('ok', result.message, result.performedMode)
   }
-  const watcher = watch(dir, { persistent: false }, (_, file) => {
+  // fs.watch on macOS (FSEvents) can drop a change that lands while the watcher is still starting, which
+  // under load was the first request of a session. The sweep is the safety net: one lstat a second.
+  const sweep = setInterval(() => void receive().catch(report), 1000)
+  sweep.unref()
+  const watcher = watchImpl(dir, { persistent: false }, (_, file) => {
     if (!file || file === 'request.json') void receive().catch(report)
   })
   watcher.on('error', report)
-  const stop = () => { closed = true; watcher.close() }
+  void receive().catch(report)
+  const stop = () => { closed = true; clearInterval(sweep); watcher.close() }
   run.closed.then(stop)
   return stop
 }

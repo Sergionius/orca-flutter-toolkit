@@ -89,3 +89,15 @@ test('a symbolic link keeps pointing at its target, which is the file that chang
   assert.deepEqual(readdirSync(join(root, 'shared')), ['launch.json'])
   assert.deepEqual(readdirSync(join(root, '.vscode')), ['launch.json'])
 })
+
+test('release checks read the focused package and refuse another workspace', async (t) => {
+  const { session, root } = await fixture(t)
+  mkdirSync(join(root, 'android', 'app'), { recursive: true })
+  writeFileSync(join(root, 'android', 'app', 'build.gradle.kts'), 'buildTypes { release { signingConfig = signingConfigs.getByName("debug") } }')
+  const checks = await session.releaseChecks('aab')
+  assert.equal(checks.workspaceId, 'A')
+  assert.deepEqual([checks.checks[0].platform, checks.checks[0].level], ['android', 'error'])
+  assert.deepEqual((await session.releaseChecks('apk')).checks[0].level, 'error')
+  assert.deepEqual((await session.releaseChecks('web')).checks, [])
+  await assert.rejects(session.releaseChecks('aab', 'B'), /Workspace changed/)
+})

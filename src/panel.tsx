@@ -3,6 +3,7 @@ import {
   atom,
   Badge,
   Button,
+  Callout,
   CodeView,
   Input,
   Select,
@@ -71,6 +72,7 @@ type Editor = {
   removing: boolean
 }
 type Project = { platforms: string[]; extensions: string[] }
+type SigningCheck = { platform: string; level: 'ok' | 'warning' | 'error' | 'unknown'; messages: string[] }
 type Problem = { severity: string; file: string; line: number; message: string; display: string }
 
 // DevTools routes in the order of the Dart-Code sidebar (mirrored in run.mjs DEVTOOLS_PAGES).
@@ -94,6 +96,9 @@ const logLines = atom<string[]>([])
 const mode = atom('')
 const build = atom<Build | null>(null)
 const buildKind = atom('apk:debug')
+// Signing checks by release target; a debug artifact has none.
+const signing = atom<Record<string, { workspaceId: string | null; checks: SigningCheck[] }>>({})
+const releaseTarget = (kind: string) => (kind.endsWith(':release') ? kind.split(':')[0] : '')
 const building = () => ['building', 'cancelling'].includes(read(build)?.state ?? '')
 const pending = atom(false)
 const canRerun = atom(false)
@@ -274,6 +279,20 @@ const analyze = () =>
     return count === 0 ? t('No problems found.') : t('{count} problems.', { count })
   })
 
+// Warns before a store release build. Read-only on the worker; the result is kept per workspace and target.
+async function loadSigning(kind: string): Promise<void> {
+  const target = releaseTarget(kind)
+  if (!target || read(signing)[target]) return
+  const request = generation
+  try {
+    const found = await plugin.request('flutter.releaseChecks', { target, workspaceId }, { timeoutMs: 30000 })
+    if (request !== generation || found.workspaceId !== workspaceId) return
+    set(signing, { ...read(signing), [target]: found })
+  } catch (error) {
+    if (request === generation) fail(error)
+  }
+}
+
 const openProblem = (file: string) =>
   guarded(async () => (await plugin.request('flutter.openFile', { path: file })).message)
 
@@ -297,6 +316,7 @@ async function loadWorkspace(rescan = false, name?: string) {
   set(pending, false)
   set(editing, null)
   set(launchText, null)
+  set(signing, {})
   set(packages, null)
   set(activePackage, null)
   set(configs, [])
@@ -511,11 +531,20 @@ function BuildTab() {
   const [target, buildMode] = read(buildKind).split(':')
   return (
     <Stack gap="sm">
-      <Select label={t('Artifact')} disabled={locked} value={read(buildKind)} onChange={(v) => set(buildKind, v)} options={[
+      <Select label={t('Artifact')} disabled={locked} value={read(buildKind)} onChange={(v) => { set(buildKind, v); void loadSigning(v) }} options={[
         { value: 'apk:debug', label: t('APK · Debug') }, { value: 'apk:release', label: t('APK · Release') },
         { value: 'aab:release', label: t('Android App Bundle · Release') }, { value: 'ipa:release', label: t('iOS IPA · Release') }
       ]} />
       <Text muted size="xs">{read(session) ? t('Stop the running app.') : t('Uses the selected configuration. Local only, no upload.')}</Text>
+      {(read(signing)[releaseTarget(read(buildKind))]?.checks ?? []).map((check) => (
+        <Callout key={check.platform} tone={check.level === 'ok' ? 'success' : check.level === 'error' ? 'danger' : 'warning'} icon={check.level === 'ok' ? 'check' : 'warning'}
+          title={check.platform === 'ios' ? t('iOS signing') : t('Android release signing')}>
+          <Stack gap="none">
+            {check.messages.map((message) => <Text key={message} size="xs">{message}</Text>)}
+          </Stack>
+        </Callout>
+      ))}
+      {releaseTarget(read(buildKind)) ? <Text muted size="xs">{t('These checks warn before a store release; they do not prove that the artifact can be published.')}</Text> : null}
       <Row gap="xs">
         <Button icon="hammer" disabled={locked} onPress={() => void guarded(async () => {
           await plugin.request('flutter.build', { workspaceId, packageName: read(activePackage), configuration: read(configuration), target, mode: buildMode })
@@ -836,7 +865,7 @@ export default function Panel() {
     <Stack gap="md">
       {roots.length > 1 ? <Select label={t('Package')} value={read(activePackage) ?? ''} options={roots.map((v) => ({ value: v, label: v }))} disabled={!!read(session) || building()} onChange={(v) => void loadWorkspace(false, v)} /> : null}
       <Header />
-      <Tabs label={t('Flutter areas')} value={read(tab)} onChange={(v) => set(tab, v)}>
+      <Tabs label={t('Flutter areas')} value={read(tab)} onChange={(v) => { set(tab, v); if (v === 'build') void loadSigning(read(buildKind)) }}>
         <Tab value="run" label={t('Run')} icon="play"><RunTab /></Tab>
         <Tab value="build" label={t('Build')} icon="hammer"><BuildTab /></Tab>
         <Tab value="devtools" label="DevTools" icon="search"><DevToolsTab /></Tab>
