@@ -327,7 +327,10 @@ async function loadWorkspace(rescan = false, name?: string) {
   set(fallback, null)
   try {
     const data = name ? await plugin.request('flutter.selectPackage', { name, workspaceId }) : await plugin.request('flutter.context', { rescan })
-    if (request !== generation || data.workspaceId !== workspaceId) return
+    if (request !== generation) return
+    // The worker's id is the one its snapshots and checks use; a folder workspace may not have given
+    // the panel one, so it is taken from this fresh answer rather than from the event alone.
+    workspaceId = data.workspaceId ?? null
     apply(data)
     if (!data.packageName) return
     void refreshConfigurations()
@@ -349,15 +352,16 @@ export function setup(ctx: { subscriptions: unknown[] }): void {
   ctx.subscriptions.push(plugin.on('flutter.state', apply))
   ctx.subscriptions.push(on('workspace.changed', ({ context }) => {
     const id = context?.workspaceId ?? null
-    if (!id) {
-      generation++
-      workspaceId = null
-      set(packages, [])
-      set(result, null)
-      return
-    }
-    if (id === workspaceId) return
+    if (id === workspaceId && id !== null) return
+    // With no id (a folder workspace, or no workspace focused) the worker says which one it acts on.
     workspaceId = id
+    set(configuration, null)
+    set(devices, [])
+    set(emulators, [])
+    set(selected, null)
+    set(session, null)
+    set(result, null)
+    void loadWorkspace()
     set(configuration, null)
     set(devices, [])
     set(emulators, [])
@@ -400,7 +404,12 @@ function Header() {
       <Row justify="between" align="center">
         <Heading>Flutter</Heading>
         <Badge tone={error ? 'danger' : building() ? 'warning' : state === 'running' ? 'success' : current ? 'warning' : 'neutral'}>{error ? t('Error') : t(stateLabel)}</Badge>
-        <IconButton icon="refresh" tooltip={t('Refresh devices and configurations')} label={t('Refresh')} disabled={busy} onPress={() => void loadWorkspace(true)} />
+        <Row gap="none">
+          {/* Two areas that are used less often live here: six tabs do not fit a narrow sidebar. */}
+          <IconButton size="sm" icon="warning" label={t('Problems')} tooltip={t('Problems')} variant={read(tab) === 'problems' ? 'solid' : 'ghost'} tone={read(tab) === 'problems' ? 'accent' : 'neutral'} onPress={() => set(tab, 'problems')} />
+          <IconButton size="sm" icon="settings" label={t('Settings')} tooltip={t('Settings')} variant={read(tab) === 'settings' ? 'solid' : 'ghost'} tone={read(tab) === 'settings' ? 'accent' : 'neutral'} onPress={() => set(tab, 'settings')} />
+          <IconButton size="sm" icon="refresh" tooltip={t('Refresh devices and configurations')} label={t('Refresh')} disabled={busy} onPress={() => void loadWorkspace(true)} />
+        </Row>
       </Row>
       <Row gap="xs" wrap>
         <Button size="sm" icon="play" disabled={busy || needsDevice} onPress={start}>{t('Run')}</Button>
@@ -856,6 +865,8 @@ export default function Panel() {
   const t = useText()
   const last = read(result)
   const roots = read(packages)
+  const area = read(tab)
+  const side = area === 'problems' || area === 'settings' ? area : null
   if (!roots) return <Text muted>{t('Checking for Flutter projects…')}</Text>
   if (!roots.length) return (
     <Stack gap="sm">
@@ -867,14 +878,20 @@ export default function Panel() {
     <Stack gap="md">
       {roots.length > 1 ? <Select label={t('Package')} value={read(activePackage) ?? ''} options={roots.map((v) => ({ value: v, label: v }))} disabled={!!read(session) || building()} onChange={(v) => void loadWorkspace(false, v)} /> : null}
       <Header />
-      <Tabs label={t('Flutter areas')} value={read(tab)} onChange={(v) => { set(tab, v); if (v === 'build') void loadSigning(read(buildKind)) }}>
-        <Tab value="run" label={t('Run')} icon="play"><RunTab /></Tab>
-        <Tab value="build" label={t('Build')} icon="hammer"><BuildTab /></Tab>
-        <Tab value="devtools" label="DevTools" icon="search"><DevToolsTab /></Tab>
-        <Tab value="tools" label={t('Tools')} icon="wrench"><ToolsTab /></Tab>
-        <Tab value="problems" label={t('Problems')} icon="warning"><ProblemsTab /></Tab>
-        <Tab value="settings" label={t('Settings')} icon="settings"><SettingsTab /></Tab>
-      </Tabs>
+      {side ? (
+        <Row justify="between" align="center">
+          <Heading level={3}>{t(side === 'problems' ? 'Problems' : 'Settings')}</Heading>
+          <IconButton size="sm" icon="close" label={t('Back to the tabs')} tooltip={t('Back to the tabs')} onPress={() => set(tab, 'run')} />
+        </Row>
+      ) : null}
+      {side === 'problems' ? <ProblemsTab /> : side === 'settings' ? <SettingsTab /> : (
+        <Tabs label={t('Flutter areas')} value={read(tab)} onChange={(v) => { set(tab, v); if (v === 'build') void loadSigning(read(buildKind)) }}>
+          <Tab value="run" label={t('Run')}><RunTab /></Tab>
+          <Tab value="build" label={t('Build')}><BuildTab /></Tab>
+          <Tab value="devtools" label="DevTools"><DevToolsTab /></Tab>
+          <Tab value="tools" label={t('Tools')}><ToolsTab /></Tab>
+        </Tabs>
+      )}
     </Stack>
   )
 }

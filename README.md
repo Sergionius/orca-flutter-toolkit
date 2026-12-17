@@ -2,9 +2,11 @@
 
 ![Flutter Toolkit: run, reload and build in your workspace](assets/cover.webp)
 
+![The Flutter panel in Orca: a debug session running on an iOS simulator](docs/media/panel-run.png)
+
 Run Flutter apps in separate [Orca](https://orca.dev) workspaces, switch between them without losing a debug session, and see whether Flutter confirmed a reload or restart. Inspect apps with DevTools, [build locally](#local-build), or let a [local coding agent](#local-agents-macos-and-linux) request a refresh. No VS Code or AI account required.
 
-**Development preview.** Tested on macOS with two simultaneous `flutter-tester` sessions and local Android APK and App Bundle builds. Physical devices and signed IPA export still need verification.
+**Development preview.** Tested on macOS: two simultaneous `flutter-tester` sessions, an iOS Simulator and an Android emulator through the machine protocol (confirmed reload and restart), the agent CLI on a simulator, and local Android APK and App Bundle builds. A physical iPhone build succeeded; its launch was not verified from a terminal without Local Network permission. Signed IPA export is not verified.
 
 ## What it does
 
@@ -42,14 +44,14 @@ Orca prints the fingerprint on the first call. After a change that adds access, 
 
 ## Use
 
-Select a local Flutter workspace. The state and the **Run**, **Reload**, **Restart** and **Stop** controls stay at the top of the panel; everything else is in tabs:
+Select a local Flutter workspace, a Git worktree or a plain folder. The state and the **Run**, **Reload**, **Restart** and **Stop** controls stay at the top of the panel; everything else is in tabs:
 
 - **Run**: package (in a monorepo), configuration, device and mode, Attach and Rerun, recent output in **Run output**, emulators and platforms.
 - **Build**: local APK, App Bundle and IPA builds.
 - **DevTools**: DevTools pages and the DevTools extensions of your packages.
 - **Tools**: debug, project, test and SDK actions.
-- **Problems**: analyzer results with a filter for errors, warnings and info.
-- **Settings**: the plugin settings below, applied immediately.
+
+**Problems** (analyzer results with a filter for errors, warnings and info) and **Settings** (the plugin settings below, applied immediately) open from the icons in the header.
 
 The panel follows the Orca interface language (English or Russian); `panelLanguage` forces one. The managed processes belong to the plugin worker, not a terminal: stop them before reloading the plugin. Sessions are not restored across worker restarts.
 

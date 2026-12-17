@@ -119,6 +119,7 @@ export const RU: Record<string, string> = {
   'Nothing to show.': 'Здесь ничего нет.',
   'Run Analyze to list problems.': 'Запустите «Анализ», чтобы увидеть проблемы.',
   'Settings': 'Настройки',
+  'Back to the tabs': 'Назад к вкладкам',
   'New configuration': 'Новая конфигурация',
   'Edit configurations': 'Редактировать конфигурации',
   'Edit configuration': 'Редактирование конфигурации',

@@ -100,7 +100,7 @@ test('problems tab filters the analyzer output by level', async () => {
   const ui = await mount(panel, { host })
   try {
     await ui.emit('workspace.changed', { context })
-    await ui.select({ type: 'Tabs' }, 'problems')
+    await ui.press({ type: 'IconButton', label: 'Problems' })
     assert.ok(ui.find({ text: /Run Analyze to list problems/ }))
     await ui.press({ type: 'ListItem', text: 'Analyze' })
     await ui.settled()
@@ -120,7 +120,7 @@ test('settings tab shows and changes the plugin settings', async () => {
   const ui = await mount(panel, { host })
   try {
     await ui.emit('workspace.changed', { context })
-    await ui.select({ type: 'Tabs' }, 'settings')
+    await ui.press({ type: 'IconButton', label: 'Settings' })
     assert.equal(ui.find({ type: 'Switch', label: 'Format Dart on save' })?.props.checked, true)
     assert.equal(ui.find({ type: 'Switch', label: 'Hot reload on save' })?.props.checked, true)
     assert.equal(ui.find({ type: 'Select', label: 'SDK command' })?.props.value, 'fvm')
@@ -167,14 +167,14 @@ test('a running build shows in the header, and stale analyzer results never reac
     assert.ok(ui.find({ type: 'Badge', text: 'Building' }))
     assert.ok(ui.find({ text: 'Building APK · debug' }))
     assert.equal(ui.find({ type: 'Button', text: 'Run' })?.props.disabled, true)
-    await ui.select({ type: 'Tabs' }, 'problems')
+    await ui.press({ type: 'IconButton', label: 'Problems' })
     const pressing = ui.press({ type: 'ListItem', label: 'Analyze' })
     await new Promise((resolve) => setTimeout(resolve, 10))
     current = { ...snapshot, workspaceId: 'other', projects: ['other'], packageName: 'other' }
     await ui.emit('workspace.changed', { context: { ...context, workspaceId: 'other' } })
     await pressing
     await ui.settled()
-    await ui.select({ type: 'Tabs' }, 'problems')
+    await ui.press({ type: 'IconButton', label: 'Problems' })
     assert.ok(ui.find({ text: /Run Analyze to list problems/ }))
     assert.equal(ui.find({ type: 'ListItem', label: 'From the old workspace' }), null)
     assert.deepEqual(ui.errors, [])
@@ -205,7 +205,7 @@ test('a refused setting change restores the shown value and reports the error', 
   const ui = await mount(panel, { host })
   try {
     await ui.emit('workspace.changed', { context })
-    await ui.select({ type: 'Tabs' }, 'settings')
+    await ui.press({ type: 'IconButton', label: 'Settings' })
     await ui.toggle({ type: 'Switch', label: 'Format Dart on save' })
     await ui.settled()
     assert.ok(ui.find({ type: 'Text', text: 'Settings are locked' }))
@@ -220,13 +220,17 @@ test('changing the panel language redraws the panel and persists the setting', a
   const ui = await mount(panel, { host })
   try {
     await ui.emit('workspace.changed', { context })
-    await ui.select({ type: 'Tabs' }, 'settings')
+    await ui.press({ type: 'IconButton', label: 'Settings' })
     await ui.select({ type: 'Select', label: 'Panel language' }, 'ru')
     await ui.settled()
     assert.equal(host.data().settings.panelLanguage, 'ru')
-    assert.ok(ui.find({ type: 'Tabs', label: 'Разделы Flutter' }))
     assert.ok(ui.find({ type: 'Select', label: 'Язык панели' }))
-    await ui.select({ type: 'Tabs', label: 'Разделы Flutter' }, 'problems')
+    assert.ok(ui.find({ type: 'IconButton', label: 'Назад к вкладкам' }))
+    await ui.press({ type: 'IconButton', label: 'Назад к вкладкам' })
+    assert.ok(ui.find({ type: 'Tabs', label: 'Разделы Flutter' }))
+    assert.ok(ui.find({ type: 'Button', text: 'Запустить' }))
+    await ui.press({ type: 'IconButton', label: 'Проблемы' })
+    assert.ok(ui.find({ type: 'Tabs', label: 'Разделы Flutter' }) === null)
     assert.ok(ui.find({ type: 'ListItem', label: 'Анализ' }))
     assert.ok(ui.find({ text: 'Запустите «Анализ», чтобы увидеть проблемы.' }))
     assert.deepEqual(ui.errors, [])
@@ -308,6 +312,29 @@ test('a new configuration starts empty, a removal needs its preview, and Cancel 
     ])
     assert.equal(ui.find({ type: 'Select', label: 'Configuration' })?.props.disabled, true)
     assert.equal(ui.find({ type: 'IconButton', label: 'Edit configurations' })?.props.disabled, true)
+    assert.deepEqual(ui.errors, [])
+  } finally { ui.unmount() }
+})
+
+test('a folder workspace whose change event carries no id still shows what the worker focuses', async () => {
+  let current: unknown = { ...snapshot, workspaceId: 'folder::/tmp/app' }
+  const { host, calls } = hostWith({
+    'flutter.context': () => current,
+    'flutter.devices': () => ({ ...snapshot, workspaceId: 'folder::/tmp/app', devices: [{ id: 'ios', name: 'iPhone' }] }),
+    'flutter.releaseChecks': (input: { target: string }) => ({ workspaceId: 'folder::/tmp/app', target: input.target, checks: [] })
+  })
+  const ui = await mount(panel, { host })
+  try {
+    await ui.emit('workspace.changed', { context: { branch: 'main', displayName: 'app', terminals: [] } })
+    assert.ok(ui.find({ type: 'Button', text: 'Run' }), 'the project of the workspace the worker focuses')
+    await ui.select({ type: 'Tabs' }, 'build')
+    await ui.select({ label: 'Artifact' }, 'aab:release')
+    assert.equal(calls.find((call) => call.name === 'flutter.releaseChecks')?.input.workspaceId, 'folder::/tmp/app')
+    await ui.post('flutter.state', { ...snapshot, workspaceId: 'folder::/tmp/app', state: 'running', session: { title: 'Run', device: 'iPhone', mode: 'debug', canReload: true } })
+    assert.equal(ui.find({ type: 'Button', text: 'Reload' })?.props.disabled, false, 'worker snapshots are applied under the adopted id')
+    current = { ...snapshot, workspaceId: null, projects: [], packageName: null }
+    await ui.emit('workspace.changed', { context: null })
+    assert.ok(ui.find({ text: /No Flutter project/ }))
     assert.deepEqual(ui.errors, [])
   } finally { ui.unmount() }
 })
