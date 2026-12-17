@@ -48,6 +48,23 @@ async function fixture(t) {
 
 const flush = () => new Promise((resolve) => setImmediate(resolve))
 
+test('rerun repeats the previous kind only after a run and stops the current one first', async (t) => {
+  const { session, children } = await fixture(t)
+  assert.equal(session.snapshot().canRerun, false)
+  await assert.rejects(session.rerun(), /Nothing to rerun/)
+  assert.equal(children.length, 0)
+  await session.startRun('attach')
+  assert.equal(session.snapshot().canRerun, true)
+  children[0].ready('first')
+  const rerun = session.rerun()
+  await flush()
+  assert.ok(children[0].sent.some((frame) => frame.method === 'app.stop' || frame.method === 'app.detach'))
+  children[0].close()
+  await rerun
+  assert.equal(children.length, 2)
+  assert.equal(session.snapshot().state, 'starting')
+})
+
 test('double Run is guarded and failed builds free the slot without parsing logs', async (t) => {
   const { session, children } = await fixture(t)
   const first = session.startRun()

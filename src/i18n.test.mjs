@@ -13,7 +13,9 @@ function panelTexts() {
   for (const m of groups.matchAll(/title: '([^']+)'/g)) texts.add(m[1])
   const settings = source.slice(source.indexOf('const SETTING_TITLES'))
   for (const m of settings.matchAll(/: '([^']+)'/g)) texts.add(m[1])
-  for (const name of ['idle', 'stopping', 'starting', 'running', 'reloading', 'restarting', 'debug', 'profile', 'release']) {
+  // A literal label, title or placeholder attribute bypasses `t`; it must still be translated.
+  for (const m of source.matchAll(/\b(?:title|label|placeholder)="([^"{}]+)"/g)) texts.add(m[1])
+  for (const name of ['building', 'idle', 'stopping', 'starting', 'running', 'reloading', 'restarting', 'debug', 'profile', 'release']) {
     texts.add(name.charAt(0).toUpperCase() + name.slice(1))
   }
   return [...texts]

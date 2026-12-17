@@ -41,6 +41,7 @@ type Snapshot = {
   progress?: string
   error?: string
   logs?: string[]
+  canRerun?: boolean
   session: { title: string; device: string | null; mode: string; canReload: boolean } | null
 }
 type LaunchConfiguration = { name: string; program?: string; deviceId?: string; flutterMode?: string; preCommand: string | null }
@@ -70,6 +71,7 @@ const build = atom<Build | null>(null)
 const buildKind = atom('apk:debug')
 const building = () => ['building', 'cancelling'].includes(read(build)?.state ?? '')
 const pending = atom(false)
+const canRerun = atom(false)
 const tab = atom('run')
 const lang = atom<Language>('en')
 const settings = atom<Record<string, unknown> | null>(null)
@@ -113,6 +115,7 @@ function apply(snapshot: Snapshot): void {
   set(progress, snapshot.progress ?? '')
   set(runError, snapshot.error ?? '')
   set(logLines, snapshot.logs ?? [])
+  set(canRerun, snapshot.canRerun === true)
 }
 
 async function guarded(work: () => Promise<string | void>): Promise<void> {
@@ -228,8 +231,11 @@ const openDevTools = (page: string) => panelAction('flutter.openDevToolsPage', {
 const analyze = () =>
   guarded(async () => {
     const t = useText()
+    const request = generation
     set(problems, null)
     const found = await plugin.request('flutter.analyze', {}, { timeoutMs: 120000 })
+    // The workspace or package changed meanwhile: its problems are not this panel's.
+    if (request !== generation) return
     set(problems, found.problems)
     const count = found.problems.length
     return count === 0 ? t('No problems found.') : t('{count} problems.', { count })
@@ -261,6 +267,7 @@ async function loadWorkspace(rescan = false, name?: string) {
   set(configs, [])
   set(project, { platforms: [], extensions: [] })
   set(problems, null)
+  set(problemLevel, 'all')
   set(result, null)
   set(fallback, null)
   try {
@@ -331,11 +338,13 @@ function Header() {
   const canReload = state === 'running' && current?.mode === 'debug' && current.canReload
   const message = read(result)
   const error = message?.tone === 'danger' ? message.text : read(runError)
+  const job = read(build)
+  const stateLabel = building() ? 'Building' : state.charAt(0).toUpperCase() + state.slice(1)
   return (
     <Stack gap="xs">
       <Row justify="between" align="center">
         <Heading>Flutter</Heading>
-        <Badge tone={error ? 'danger' : state === 'running' ? 'success' : current ? 'warning' : 'neutral'}>{error ? t('Error') : t(state.charAt(0).toUpperCase() + state.slice(1))}</Badge>
+        <Badge tone={error ? 'danger' : building() ? 'warning' : state === 'running' ? 'success' : current ? 'warning' : 'neutral'}>{error ? t('Error') : t(stateLabel)}</Badge>
         <IconButton icon="refresh" tooltip={t('Refresh devices and configurations')} label={t('Refresh')} disabled={busy} onPress={() => void loadWorkspace(true)} />
       </Row>
       <Row gap="xs" wrap>
@@ -346,6 +355,7 @@ function Header() {
       </Row>
       {read(pending) ? <Text muted>{t('Updating selection…')}</Text> : needsDevice ? <Text muted>{t('Select a device to run.')}</Text> : null}
       {current ? <Text muted truncate>{[current.device, current.mode, read(progress)].filter(Boolean).join(' · ')}</Text> : null}
+      {building() ? <Text muted truncate>{t('Building {target} · {mode}', { target: job?.target.toUpperCase(), mode: job?.mode })}</Text> : null}
       {error ? <Text tone="danger">{error.split('\n')[0].slice(0, 180)}</Text> : message ? <Text muted size="xs" truncate>{message.text}</Text> : null}
       {error.length > 180 || error.includes('\n') ? <Collapsible title={t('Error details')}><Text size="xs">{error}</Text></Collapsible> : null}
     </Stack>
@@ -356,7 +366,7 @@ function RunTab() {
   const t = useText()
   const current = read(session)
   const busy = !!current || read(pending) || building()
-  const { config, configsList, choices, target, runMode, needsDevice } = runTarget()
+  const { config, configsList, choices, target, runMode } = runTarget()
   const logs = read(logLines)
   return (
     <Stack gap="sm">
@@ -367,10 +377,10 @@ function RunTab() {
       <Select label={t('Device')} value={target ?? ''} disabled={busy || !!config?.deviceId || !choices.length} placeholder={t('Select device')}
         options={choices.length ? choices : [{ value: 'none', label: t('No device'), disabled: true }]} onChange={(v) => void selecting(() => pick(v))} />
       <Select label={t('Mode')} value={runMode} disabled={busy} options={['debug', 'profile', 'release'].map((v) => ({ value: v, label: t(v.charAt(0).toUpperCase() + v.slice(1)) }))} onChange={(v) => set(mode, v)} />
-      {needsDevice ? null : <Row gap="xs" wrap>
+      <Row gap="xs" wrap>
         <Button size="sm" variant="outline" icon="link" disabled={busy} onPress={() => void act('attach')}>{t('Attach')}</Button>
-        <Button size="sm" variant="outline" icon="refresh" disabled={busy} onPress={() => void act('rerun')}>{t('Rerun')}</Button>
-      </Row>}
+        <Button size="sm" variant="outline" icon="refresh" disabled={busy || !read(canRerun)} onPress={() => void act('rerun')}>{t('Rerun')}</Button>
+      </Row>
       {logs.length ? <Collapsible title={t('Run output')} defaultOpen><Text size="xs">{logs.join('\n').slice(-10000)}</Text></Collapsible> : null}
       <Collapsible title={t('Emulators and platforms')}><Devices /></Collapsible>
     </Stack>
@@ -584,8 +594,8 @@ function ProblemsTab() {
     <Stack gap="sm">
       <List label={t('Problem tools')}>
         <ListItem icon="search" title={t('Analyze')} onPress={() => void analyze()} />
-        <ListItem icon="wrench" title="Dart Fix" onPress={() => void act('fixApply')} />
-        <ListItem icon="code" title="Dart Format" onPress={() => void act('format')} />
+        <ListItem icon="wrench" title={t('Dart Fix')} onPress={() => void act('fixApply')} />
+        <ListItem icon="code" title={t('Dart Format')} onPress={() => void act('format')} />
       </List>
       {list === null ? <Text muted>{t('Run Analyze to list problems.')}</Text> : (
         <Stack gap="xs">
@@ -634,10 +644,20 @@ function SettingsTab() {
   const values = read(settings)
   if (!values) return <Text muted>{t('Loading settings…')}</Text>
   const change = (key: string, value: boolean | string) => {
+    const previous = values
     set(settings, { ...values, [key]: value })
     if (key === 'panelLanguage') set(lang, resolveLanguage(env.locale, value))
     void guarded(async () => {
-      await host.call('settings.set', { key, value })
+      try {
+        await host.call('settings.set', { key, value })
+      } catch (error) {
+        // Orca refused the change: show the previous value again unless a newer one replaced it.
+        if (read(settings)?.[key] === value) {
+          set(settings, previous)
+          if (key === 'panelLanguage') set(lang, resolveLanguage(env.locale, previous.panelLanguage))
+        }
+        throw error
+      }
       return null
     })
   }

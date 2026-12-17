@@ -190,6 +190,7 @@ export function createSession(orca, onChange, spawnFlutter = spawn, onLaunch = n
       workspaceId, projects, packageName: packageName() ?? null, device, configuration,
       build: builds.get(workspaceId)?.snapshot() ?? null,
       state: run?.state ?? 'idle', progress: run?.progress ?? '', error: output?.error ?? '',
+      canRerun: lastKind.has(workspaceId),
       logs: output?.logs.slice(-25).map((line) => line.slice(0, 400)) ?? [],
       session: run ? { title: run.title, device: run.device, mode: run.mode, canReload: run.supportsRestart !== false } : null
     }
@@ -727,9 +728,11 @@ export function createSession(orca, onChange, spawnFlutter = spawn, onLaunch = n
   // Dart-Code dart.rerunLastDebugSession: stop the run (if any) and start the same kind again.
   async function rerun() {
     const id = workspaceId
+    const kindId = lastKind.get(id)
+    if (!kindId) throw new Error('Nothing to rerun. Run the app first.')
     if (activeRun()) await control('stop', id)
     if (workspaceId !== id) throw new Error('Workspace changed during rerun.')
-    return startRun(lastKind.get(id))
+    return startRun(kindId)
   }
 
   async function copyUri(what) {

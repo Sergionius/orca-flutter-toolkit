@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mockHost, mount, test } from 'orca/testing'
+import { hostError, mockHost, mount, test } from 'orca/testing'
 import * as panel from './panel'
 
 const snapshot = { workspaceId: 'app', projects: ['.'], packageName: '.', state: 'idle', session: null, device: null, configuration: null }
@@ -142,4 +142,84 @@ test('the panel language follows Orca unless the setting forces one', async () =
     await forced.emit('workspace.changed', { context })
     assert.ok(forced.find({ type: 'Button', text: 'Run' }))
   } finally { forced.unmount() }
+})
+
+test('a running build shows in the header, and stale analyzer results never reach another workspace', async () => {
+  let current: unknown = snapshot
+  // The analyzer answers after the workspace has changed underneath it.
+  const { host } = hostWith({
+    'flutter.context': () => current,
+    'flutter.analyze': () => new Promise((resolve) => setTimeout(() => resolve({ problems: [{ severity: 'error', file: '/app/lib/a.dart', line: 3, message: 'From the old workspace', display: 'lib/a.dart' }] }), 40))
+  })
+  const ui = await mount(panel, { host })
+  try {
+    await ui.emit('workspace.changed', { context })
+    await ui.post('flutter.state', { ...snapshot, build: { state: 'building', target: 'apk', mode: 'debug', logs: [], directory: null } })
+    assert.ok(ui.find({ type: 'Badge', text: 'Building' }))
+    assert.ok(ui.find({ text: 'Building APK · debug' }))
+    assert.equal(ui.find({ type: 'Button', text: 'Run' })?.props.disabled, true)
+    await ui.select({ type: 'Tabs' }, 'problems')
+    const pressing = ui.press({ type: 'ListItem', label: 'Analyze' })
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    current = { ...snapshot, workspaceId: 'other', projects: ['other'], packageName: 'other' }
+    await ui.emit('workspace.changed', { context: { ...context, workspaceId: 'other' } })
+    await pressing
+    await ui.settled()
+    await ui.select({ type: 'Tabs' }, 'problems')
+    assert.ok(ui.find({ text: /Run Analyze to list problems/ }))
+    assert.equal(ui.find({ type: 'ListItem', label: 'From the old workspace' }), null)
+    assert.deepEqual(ui.errors, [])
+  } finally { ui.unmount() }
+})
+
+test('rerun needs a previous run; attach stays reachable while a device must be chosen', async () => {
+  const twoDevices = { ...snapshot, devices: [{ id: 'ios', name: 'iPhone' }, { id: 'android', name: 'Pixel' }] }
+  const { host } = hostWith({ 'flutter.devices': () => twoDevices })
+  const ui = await mount(panel, { host })
+  try {
+    await ui.emit('workspace.changed', { context })
+    assert.equal(ui.find({ type: 'Button', text: 'Run' })?.props.disabled, true)
+    assert.ok(ui.find({ text: 'Select a device to run.' }))
+    assert.equal(ui.find({ type: 'Button', text: 'Rerun' })?.props.disabled, true)
+    assert.equal(ui.find({ type: 'Button', text: 'Attach' })?.props.disabled, false)
+    await ui.post('flutter.state', { ...snapshot, canRerun: true })
+    assert.equal(ui.find({ type: 'Button', text: 'Rerun' })?.props.disabled, false)
+    await ui.post('flutter.state', { ...snapshot, canRerun: true, state: 'running', session: { title: 'Run', device: 'iPhone', mode: 'debug', canReload: true } })
+    assert.equal(ui.find({ type: 'Button', text: 'Rerun' })?.props.disabled, true)
+    assert.deepEqual(ui.errors, [])
+  } finally { ui.unmount() }
+})
+
+test('a refused setting change restores the shown value and reports the error', async () => {
+  const { host } = hostWith({}, { formatOnSave: false })
+  host.respond('settings.set', () => { throw hostError('not_permitted', 'Settings are locked') })
+  const ui = await mount(panel, { host })
+  try {
+    await ui.emit('workspace.changed', { context })
+    await ui.select({ type: 'Tabs' }, 'settings')
+    await ui.toggle({ type: 'Switch', label: 'Format Dart on save' })
+    await ui.settled()
+    assert.ok(ui.find({ type: 'Text', text: 'Settings are locked' }))
+    assert.equal(ui.find({ type: 'Switch', label: 'Format Dart on save' })?.props.checked, false)
+    assert.equal(host.data().settings.formatOnSave, false)
+    assert.deepEqual(ui.errors, [])
+  } finally { ui.unmount() }
+})
+
+test('changing the panel language redraws the panel and persists the setting', async () => {
+  const { host } = hostWith({})
+  const ui = await mount(panel, { host })
+  try {
+    await ui.emit('workspace.changed', { context })
+    await ui.select({ type: 'Tabs' }, 'settings')
+    await ui.select({ type: 'Select', label: 'Panel language' }, 'ru')
+    await ui.settled()
+    assert.equal(host.data().settings.panelLanguage, 'ru')
+    assert.ok(ui.find({ type: 'Tabs', label: 'Разделы Flutter' }))
+    assert.ok(ui.find({ type: 'Select', label: 'Язык панели' }))
+    await ui.select({ type: 'Tabs', label: 'Разделы Flutter' }, 'problems')
+    assert.ok(ui.find({ type: 'ListItem', label: 'Анализ' }))
+    assert.ok(ui.find({ text: 'Запустите «Анализ», чтобы увидеть проблемы.' }))
+    assert.deepEqual(ui.errors, [])
+  } finally { ui.unmount() }
 })
