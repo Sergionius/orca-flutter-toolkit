@@ -165,7 +165,22 @@ export default async function activate(orca) {
     return result
   })
 
-  process.on('exit', () => session.dispose())
+  // Orca stops the worker with a signal when the plugin reloads; `exit` does not fire then, and the
+  // managed processes must not outlive the worker that owned them.
+  let stopped = false
+  const stop = () => {
+    if (stopped) return
+    stopped = true
+    session.dispose()
+  }
+  process.once('exit', stop)
+  for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) {
+    process.on(signal, () => {
+      stop()
+      // Installing a handler removes the default action: end the process unless something else will.
+      if (process.listenerCount(signal) === 1) process.exit(128)
+    })
+  }
   await session.init()
   orca.events.on('workspace.changed', ({ context }) => session.focus(context?.workspaceId ?? null))
 }
