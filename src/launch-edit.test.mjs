@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -71,4 +71,21 @@ test('removing the selected entry clears the selection, and a removed file is tr
   await assert.rejects(session.writeLaunchConfiguration({ workspaceId: 'A', expected: afterRemoval, originalName: 'Dev', remove: true }), /not found/)
   rmSync(file)
   assert.equal((await session.launchConfigurations()).text, null)
+})
+
+test('a symbolic link keeps pointing at its target, which is the file that changes; no temporary file stays', async (t) => {
+  const { session, root } = await fixture(t)
+  mkdirSync(join(root, 'shared'))
+  mkdirSync(join(root, '.vscode'))
+  writeFileSync(join(root, 'shared', 'launch.json'), '{ "configurations": [{ "type": "dart", "name": "Dev" }] }')
+  symlinkSync('../shared/launch.json', join(root, '.vscode', 'launch.json'))
+  const listed = await session.launchConfigurations()
+  assert.equal(listed.configurations[0].name, 'Dev')
+  const saved = await session.writeLaunchConfiguration({ workspaceId: 'A', expected: listed.text, originalName: 'Dev', configuration: DEV })
+  assert.ok(lstatSync(join(root, '.vscode', 'launch.json')).isSymbolicLink())
+  const target = readFileSync(join(root, 'shared', 'launch.json'), 'utf8')
+  assert.match(target, /"name": "Dev"/)
+  assert.equal(saved.text, target)
+  assert.deepEqual(readdirSync(join(root, 'shared')), ['launch.json'])
+  assert.deepEqual(readdirSync(join(root, '.vscode')), ['launch.json'])
 })

@@ -1,5 +1,5 @@
 import { exec, execFile, spawn } from 'node:child_process'
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, relative } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
@@ -336,10 +336,18 @@ export function createSession(orca, onChange, spawnFlutter = spawn, onLaunch = n
     }
     if (input.dryRun === true) return { text: result.text, jsonc: result.jsonc, created: result.created, count: result.count }
     if (result.jsonc && input.acceptReformat !== true) throw new Error('launch.json has comments or trailing commas. Show the changes, then write to remove them.')
-    mkdirSync(dirname(file), { recursive: true })
-    const temporary = `${file}.${process.pid}.tmp`
-    writeFileSync(temporary, result.text, { mode: current === null ? 0o644 : statSync(file).mode & 0o777 })
-    renameSync(temporary, file)
+    // A symbolic link keeps pointing at its target: the target is the file that changes.
+    const target = current === null ? file : realpathSync(file)
+    mkdirSync(dirname(target), { recursive: true })
+    const temporary = `${target}.${process.pid}.tmp`
+    try {
+      writeFileSync(temporary, result.text, { mode: 0o644 })
+      if (current !== null) chmodSync(temporary, statSync(target).mode & 0o777)
+      renameSync(temporary, target)
+    } catch (error) {
+      rmSync(temporary, { force: true })
+      throw error
+    }
     if (input.remove === true) {
       if (preferences.get(ws.id)?.configuration === input.originalName) await remember(ws.id, { configuration: null })
       return { message: `Removed ${input.originalName} from launch.json`, ...await configurations() }

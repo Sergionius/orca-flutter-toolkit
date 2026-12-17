@@ -19,10 +19,12 @@ export function emptyForm(name = ''): ConfigForm {
 }
 
 const text = (value: unknown): string => (typeof value === 'string' ? value : '')
-const lines = (value: unknown): string => (Array.isArray(value) ? value.filter((item) => typeof item === 'string').join('\n') : '')
+// Nothing is hidden: an item that is not text is shown as JSON, so the person sees what the file holds.
+const shown = (item: unknown): string => (typeof item === 'string' ? item : JSON.stringify(item))
+const lines = (value: unknown): string => (Array.isArray(value) ? value.map(shown).join('\n') : '')
 const pairs = (value: unknown): string =>
   value && typeof value === 'object' && !Array.isArray(value)
-    ? Object.entries(value).map(([key, item]) => `${key}=${String(item)}`).join('\n')
+    ? Object.entries(value).map(([key, item]) => `${key}=${shown(item)}`).join('\n')
     : ''
 
 /** The form for an entry as the worker lists it; `null` for a new one. */

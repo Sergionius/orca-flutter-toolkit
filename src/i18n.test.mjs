@@ -16,7 +16,7 @@ function panelTexts() {
   // A literal label, title or placeholder attribute bypasses `t`; it must still be translated.
   // (a placeholder that is only a path, such as "lib/main.dart", needs no translation)
   for (const m of source.matchAll(/\b(?:title|label|placeholder)="([^"{}]+)"/g)) if (!/^[\w-]*[./][\w./-]*$/.test(m[1])) texts.add(m[1])
-  for (const name of ['building', 'idle', 'stopping', 'starting', 'running', 'reloading', 'restarting', 'debug', 'profile', 'release']) {
+  for (const name of ['building', 'cancelling', 'idle', 'stopping', 'starting', 'running', 'reloading', 'restarting', 'debug', 'profile', 'release']) {
     texts.add(name.charAt(0).toUpperCase() + name.slice(1))
   }
   return [...texts]

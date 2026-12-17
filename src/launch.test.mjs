@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { launchConfigurations, normalizeConfiguration, stripJsonc, updateLaunchDocument } from './launch.mjs'
+import { launchConfigurations, normalizeConfiguration, parseJsonc, stripJsonc, updateLaunchDocument } from './launch.mjs'
 
 const LAUNCH = `{
   // Per-environment entries, like mobile-indigo's .vscode/launch.json
@@ -112,6 +112,12 @@ test('normalizeConfiguration refuses what Run could not start', () => {
   assert.throws(() => normalizeConfiguration({ name: 'a', flutterMode: 'fast' }), /debug, profile or release/)
   assert.throws(() => normalizeConfiguration({ name: 'a', deviceId: 'two words' }), /invalid characters/)
   assert.throws(() => normalizeConfiguration({ name: 'a', toolArgs: '--flavor dev' }), /one item per line/)
+  assert.throws(() => normalizeConfiguration({ name: 'a', toolArgs: ['--no-machine'] }), /must not contain --machine/)
+  assert.throws(() => normalizeConfiguration({ name: 'a', args: ['--flavor', 'dev', '--machine=xyz'] }), /must not contain --machine/)
+  assert.throws(() => normalizeConfiguration({ name: 'a', args: ['ok', 3] }), /must contain text only/)
+  assert.throws(() => normalizeConfiguration({ name: 'a', env: { '1bad': 'x' } }), /Fix or remove the line/)
+  assert.deepEqual(parseJsonc('\uFEFF{ "a": 1, }'), { a: 1 })
+  assert.equal(updateLaunchDocument('\uFEFF{ "configurations": [] }', { configuration: { name: 'x' } }).text.startsWith('\uFEFF'), false)
   assert.throws(() => normalizeConfiguration({ name: 'a', args: ['ok', 'two\nlines'] }), /one line/)
   assert.throws(() => normalizeConfiguration({ name: 'a', env: { '1bad': 'x' } }), /variable name/)
   assert.throws(() => normalizeConfiguration({ name: 'a', env: ['A=1'] }), /KEY=value/)

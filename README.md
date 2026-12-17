@@ -112,7 +112,8 @@ Run reads the selected package's `.vscode/launch.json` and
   returns the whole `launch.json` as it will be written; **Write file** is enabled only after that. A file
   edited on disk meanwhile is never overwritten. Rewriting drops comments and trailing commas, which the
   preview says; other entries and fields the editor does not show are kept. `env` values are stored in
-  plain text, as in VS Code.- Run, Profile, Release and Attach append that entry's `args` (`--flavor uat --no-dds` …) and run its
+  plain text, as in VS Code.
+- Run, Profile, Release and Attach append that entry's `args` (`--flavor uat --no-dds` …) and run its
   `preLaunchTask` command separately before starting Flutter. A nonzero task exit cancels the launch.
 - `preLaunchTask` matches a `label` in `.vscode/tasks.json`; a task with no `command` is skipped.
 - No entry selected: `flutter run --machine` with the selected mode and device.

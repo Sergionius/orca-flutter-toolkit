@@ -9,12 +9,12 @@ test('the form shows an entry as editable lines and rebuilds it without the empt
   })
   assert.deepEqual(form, {
     name: 'Dev', program: 'lib/main_dev.dart', cwd: 'app', deviceId: 'iphone', flutterMode: 'profile', request: 'attach', preLaunchTask: 'gen',
-    toolArgs: '--flavor\ndev', args: '--dart-define=A=b c', env: 'STAGE=dev\nN=1'
+    toolArgs: '--flavor\ndev\n3', args: '--dart-define=A=b c', env: 'STAGE=dev\nN=1'
   })
   const rebuilt = configurationFromForm(form)
   assert.deepEqual(rebuilt, {
     name: 'Dev', request: 'attach', program: 'lib/main_dev.dart', cwd: 'app', deviceId: 'iphone', flutterMode: 'profile', preLaunchTask: 'gen',
-    toolArgs: ['--flavor', 'dev'], args: ['--dart-define=A=b c'], env: { STAGE: 'dev', N: '1' }
+    toolArgs: ['--flavor', 'dev', '3'], args: ['--dart-define=A=b c'], env: { STAGE: 'dev', N: '1' }
   })
   assert.deepEqual(configurationFromForm(emptyForm('  New  ')), { name: 'New', request: 'launch' })
   assert.deepEqual(formFromEntry(null), emptyForm())

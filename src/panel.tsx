@@ -374,7 +374,7 @@ function Header() {
   const message = read(result)
   const error = message?.tone === 'danger' ? message.text : read(runError)
   const job = read(build)
-  const stateLabel = building() ? 'Building' : state.charAt(0).toUpperCase() + state.slice(1)
+  const stateLabel = job?.state === 'cancelling' ? 'Cancelling' : building() ? 'Building' : state.charAt(0).toUpperCase() + state.slice(1)
   return (
     <Stack gap="xs">
       <Row justify="between" align="center">
@@ -457,9 +457,10 @@ function ConfigEditor() {
   })
   const write = () => void guarded(async () => {
     const result = await request(false)
+    // The file changed even if the editor closed meanwhile: the listing follows it either way.
+    applyLaunch(result)
     if (read(editing) !== state) return
     set(editing, null)
-    applyLaunch(result)
     return result.message
   })
   return (

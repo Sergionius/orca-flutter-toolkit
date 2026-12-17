@@ -9,6 +9,7 @@ export const RU: Record<string, string> = {
   'Package': 'Пакет',
   'Flutter areas': 'Разделы Flutter',
   'Building': 'Сборка',
+  'Cancelling': 'Отмена',
   'Building {target} · {mode}': 'Сборка {target} · {mode}',
   'Idle': 'Простой',
   'Stopping': 'Остановка',

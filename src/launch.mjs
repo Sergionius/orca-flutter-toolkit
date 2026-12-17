@@ -66,7 +66,8 @@ export function stripJsonc(text) {
 }
 
 export function parseJsonc(text) {
-  return JSON.parse(stripJsonc(text))
+  // Editors save JSON with a byte-order mark at times; JSON.parse does not accept it.
+  return JSON.parse(stripJsonc(text.replace(/^\uFEFF/, '')))
 }
 
 // The Dart and Flutter entries of launch.json, with the shell command of their preLaunchTask (a label in tasks.json).
@@ -133,9 +134,16 @@ const insideProject = (value, field) => {
 
 const listOf = (value, field) => {
   if (!Array.isArray(value)) throw new Error(`${field} must be a list, one item per line`)
-  const items = value.map((item) => singleLine(item, field)).filter(Boolean)
+  // Nothing is dropped silently: an item the form cannot show is refused, not removed.
+  const items = value.map((item) => {
+    if (typeof item !== 'string') throw new Error(`${field} must contain text only`)
+    return singleLine(item, field)
+  }).filter(Boolean)
   return items.length ? items : undefined
 }
+
+// The plugin speaks the machine protocol itself; a flag that switches it off would break every control.
+const MACHINE_FLAG = /^--(?:no-?)?machine(?:=|$)/
 
 /** The entry the panel may write: known fields only, empty ones dropped. Throws a message for the panel. */
 export function normalizeConfiguration(input) {
@@ -166,13 +174,14 @@ export function normalizeConfiguration(input) {
   if (task) entry.preLaunchTask = task
   for (const [value, field, key] of [[input.toolArgs, 'Flutter arguments', 'toolArgs'], [input.args, 'App arguments', 'args']]) {
     const items = value == null ? undefined : listOf(value, field)
+    if (items?.some((item) => MACHINE_FLAG.test(item))) throw new Error(`${field} must not contain --machine: the plugin manages it`)
     if (items) entry[key] = items
   }
   if (input.env != null) {
     if (typeof input.env !== 'object' || Array.isArray(input.env)) throw new Error('Environment must be KEY=value lines')
     const env = {}
     for (const [key, value] of Object.entries(input.env)) {
-      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) throw new Error(`Invalid environment variable name: ${key}`)
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) throw new Error(`Invalid environment variable name: ${key}. Fix or remove the line`)
       env[key] = singleLine(value, `Environment ${key}`)
     }
     if (Object.keys(env).length) entry.env = env
