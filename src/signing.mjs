@@ -31,8 +31,8 @@ function blockOf(text, opener) {
 const withoutComments = (text) => text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1')
 
 // `storeFile`, `storePassword`, `keyAlias`, `keyPassword`: names only, values stay in the file.
-function keyProperties(projectPath) {
-  const text = read(join(projectPath, 'android', 'key.properties'))
+function properties(path) {
+  const text = read(path)
   if (text === null) return null
   const entries = {}
   for (const line of text.split(/\r?\n/)) {
@@ -42,11 +42,29 @@ function keyProperties(projectPath) {
   return entries
 }
 
-function signingConfigUsed(text) {
+const DYNAMIC = /System\.getenv|providers\.environmentVariable|System\.getProperty|findProperty|hasProperty/
+const isDynamic = (block) => DYNAMIC.test(block ?? '')
+
+function signingConfigUsed(block) {
   // `signingConfig = signingConfigs.getByName("release")`, `signingConfig signingConfigs.release`,
   // `signingConfig = signingConfigs.release`, `signingConfig signingConfigs["release"]`.
-  const match = /signingConfig\s*=?\s*signingConfigs\s*(?:\.getByName\(\s*|\.|\[)["']?([A-Za-z0-9_]+)/.exec(text)
+  const match = /signingConfig\s*=?\s*signingConfigs\s*(?:\.getByName\(\s*|\.|\[)["']?([A-Za-z0-9_]+)/.exec(block ?? '')
   return match ? match[1] : null
+}
+
+// The properties files the Gradle file names, and whether each is in place. `rootProject.file("x")`
+// resolves under android/, `file("x")` in the app module under android/app/.
+function propertiesFiles(text, android) {
+  const names = [...new Set([...text.matchAll(/["']([A-Za-z0-9_.-]+\.properties)["']/g)].map((match) => match[1]))]
+  const files = names.map((name) => {
+    const candidates = [join(android, name), join(android, 'app', name)]
+    const path = candidates.find((candidate) => existsSync(candidate)) ?? null
+    return { name, path, entries: path ? properties(path) : null }
+  })
+  // Nothing named: the Flutter template's key.properties counts only when it is there.
+  if (files.length) return files
+  const conventional = join(android, 'key.properties')
+  return existsSync(conventional) ? [{ name: 'key.properties', path: conventional, entries: properties(conventional) }] : []
 }
 
 export function androidSigning(projectPath) {
@@ -55,18 +73,13 @@ export function androidSigning(projectPath) {
   const result = (level, ...messages) => ({ platform: 'android', level, messages })
   if (!gradle) return result('unknown', 'No android/app/build.gradle file found.')
   const text = withoutComments(gradle[1])
-  const dynamic = /System\.getenv|providers\.environmentVariable|System\.getProperty|findProperty|hasProperty/.test(text)
-  const properties = keyProperties(projectPath)
-  const references = /key\.properties/.test(text)
-
-  // Where the keystore that key.properties names would be: Gradle's file() resolves against the app module.
-  let keystore = null
-  if (properties?.storeFile) {
-    const candidates = [properties.storeFile, join(android, 'app', properties.storeFile), join(android, properties.storeFile)]
-    keystore = candidates.find((path) => existsSync(isAbsolute(path) ? path : resolve(projectPath, path))) ?? null
-  }
-  const release = blockOf(text, /\brelease\s*\{/)
-  const used = release ? signingConfigUsed(release) : null
+  const signingBlock = blockOf(text, /signingConfigs\s*\{/)
+  // The release build type, looked up inside buildTypes so a `release {` of signingConfigs is not mistaken for it.
+  const buildTypes = blockOf(text, /\bbuildTypes\s*\{/)
+  const release = buildTypes !== null ? blockOf(buildTypes, /\brelease\s*\{/) : blockOf(text, /\brelease\s*\{/)
+  const used = signingConfigUsed(release)
+  // Only signing code counts: an environment value elsewhere (versionCode, for example) says nothing about signing.
+  const dynamic = isDynamic(signingBlock) || isDynamic(release)
   const messages = []
 
   if (used === 'debug') {
@@ -76,27 +89,48 @@ export function androidSigning(projectPath) {
   if (!used) {
     messages.push(dynamic
       ? 'Signing comes from environment variables or Gradle properties; the result depends on this machine or CI.'
-      : 'No signing configuration was found for the release build type. A release APK or App Bundle would be signed with the debug key or fail.')
+      : 'No signing configuration was found for the release build type. A release APK or App Bundle would be unsigned or signed with the debug key.')
     return result('unknown', ...messages)
   }
   // `used` names a signing configuration other than debug.
-  {
-    if (references && properties === null) {
-      messages.push(`android/key.properties is missing, although build.gradle reads it for "${used}". The release build will fail until the file is in place.`)
-      return result('warning', ...messages)
-    }
-    if (properties && !properties.storeFile) {
-      messages.push('android/key.properties has no storeFile entry.')
-      return result('warning', ...messages)
-    }
-    if (properties?.storeFile && !keystore) {
-      messages.push('The keystore named in android/key.properties was not found. A fresh worktree or another machine may lack it.')
-      return result('warning', ...messages)
-    }
-    messages.push(`The release build type uses the "${used}" signing configuration${keystore ? ' and its keystore file is present' : ''}.`)
-    if (dynamic) messages.push('Some signing values come from environment variables or Gradle properties; check them before publishing.')
-    return result(dynamic ? 'unknown' : 'ok', ...messages)
+  const files = propertiesFiles(text, android)
+  const loaded = files.find((file) => file.entries?.storeFile)
+  const missing = files.filter((file) => file.path === null)
+  if (missing.length) {
+    messages.push(`android/${missing[0].name} is missing, although build.gradle reads it for "${used}". The release build will fail until the file is in place.`)
+    return result('warning', ...messages)
   }
+  if (!loaded) {
+    if (dynamic) {
+      messages.push('Signing comes from environment variables or Gradle properties; the result depends on this machine or CI.')
+      return result('unknown', ...messages)
+    }
+    const file = files[0]
+    messages.push(file
+      ? `android/${file.name} has no storeFile entry.`
+      : `No properties file names the keystore of "${used}"; check the signing configuration before publishing.`)
+    return result('warning', ...messages)
+  }
+  // Gradle's file() in the app module resolves against android/app; rootProject.file against android.
+  const candidates = [loaded.entries.storeFile, join(android, 'app', loaded.entries.storeFile), join(android, loaded.entries.storeFile)]
+  const keystore = candidates.find((path) => existsSync(isAbsolute(path) ? path : resolve(projectPath, path))) ?? null
+  if (!keystore) {
+    messages.push(`The keystore named in android/${loaded.name} was not found. A fresh worktree or another machine may lack it.`)
+    return result('warning', ...messages)
+  }
+  // A flavor may sign differently from the build type it is built with.
+  const flavors = blockOf(text, /productFlavors\s*\{/)
+  const debugFlavors = flavors === null ? [] : [...flavors.matchAll(/\b([A-Za-z0-9_]+)\s*\{[^{}]*\}/g)]
+    .map((match) => [match[1], signingConfigUsed(match[0])])
+    .filter(([, config]) => config === 'debug')
+    .map(([name]) => name)
+  messages.push(`The release build type uses the "${used}" signing configuration and its keystore file is present.`)
+  if (debugFlavors.length) {
+    messages.push(`The ${debugFlavors.map((name) => `"${name}"`).join(', ')} flavor${debugFlavors.length > 1 ? 's are' : ' is'} signed with the debug keystore.`)
+    return result('warning', ...messages)
+  }
+  if (dynamic) messages.push('Some signing values come from environment variables or Gradle properties; check them before publishing.')
+  return result(dynamic ? 'unknown' : 'ok', ...messages)
 }
 
 export function iosSigning(projectPath) {

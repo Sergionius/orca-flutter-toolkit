@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -81,6 +81,9 @@ test('a symbolic link keeps pointing at its target, which is the file that chang
   symlinkSync('../shared/launch.json', join(root, '.vscode', 'launch.json'))
   const listed = await session.launchConfigurations()
   assert.equal(listed.configurations[0].name, 'Dev')
+  const preview = await session.writeLaunchConfiguration({ workspaceId: 'A', expected: listed.text, originalName: 'Dev', configuration: DEV, dryRun: true })
+  assert.equal(preview.linked, true)
+  assert.equal(preview.linkTarget, realpathSync(join(root, 'shared', 'launch.json')))
   const saved = await session.writeLaunchConfiguration({ workspaceId: 'A', expected: listed.text, originalName: 'Dev', configuration: DEV })
   assert.ok(lstatSync(join(root, '.vscode', 'launch.json')).isSymbolicLink())
   const target = readFileSync(join(root, 'shared', 'launch.json'), 'utf8')

@@ -1,5 +1,5 @@
 import { exec, execFile, spawn } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, relative } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
@@ -335,7 +335,11 @@ export function createSession(orca, onChange, spawnFlutter = spawn, onLaunch = n
     } catch (error) {
       throw new Error(`Invalid launch configuration: ${error.message}`)
     }
-    if (input.dryRun === true) return { text: result.text, jsonc: result.jsonc, created: result.created, count: result.count }
+    // A link is followed: the person should know that the file that changes may sit outside the package.
+    if (input.dryRun === true) {
+      const linked = current !== null && lstatSync(file).isSymbolicLink()
+      return { text: result.text, jsonc: result.jsonc, created: result.created, count: result.count, linked, linkTarget: linked ? realpathSync(file) : null }
+    }
     if (result.jsonc && input.acceptReformat !== true) throw new Error('launch.json has comments or trailing commas. Show the changes, then write to remove them.')
     // A symbolic link keeps pointing at its target: the target is the file that changes.
     const target = current === null ? file : realpathSync(file)

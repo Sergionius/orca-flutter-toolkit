@@ -150,6 +150,8 @@ export const RU: Record<string, string> = {
   'Comments and trailing commas in launch.json will be removed.': 'Комментарии и висячие запятые в launch.json будут удалены.',
   '{count} configurations will remain in the file.': 'Конфигураций в файле останется: {count}.',
   'launch.json after the change': 'launch.json после изменения',
+  'launch.json is a symbolic link; its target is the file that changes: {path}': 'launch.json — символическая ссылка; изменится её цель: {path}',
+  'Before build: {command}': 'Перед сборкой: {command}',
   'Show the changes before writing.': 'Покажите изменения перед записью.',
   'Loading settings…': 'Загрузка настроек…',
   'Changes apply immediately. The agent bridge and agent refresh apply the next time an app starts.': 'Изменения применяются сразу. Мост агентов и автообновление от агентов — при следующем запуске приложения.',

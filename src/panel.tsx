@@ -68,7 +68,7 @@ type Editor = {
   originalName: string | null
   form: ConfigForm
   expected: string | null
-  preview: { text: string; jsonc: boolean; created: boolean; count: number } | null
+  preview: { text: string; jsonc: boolean; created: boolean; count: number; linked?: boolean; linkTarget?: string | null } | null
   removing: boolean
 }
 type Project = { platforms: string[]; extensions: string[] }
@@ -516,6 +516,7 @@ function ConfigEditor() {
         <Stack gap="none">
           {preview.created ? <Text tone="warning" size="xs">{t('The file will be created.')}</Text> : null}
           {preview.jsonc ? <Text tone="warning" size="xs">{t('Comments and trailing commas in launch.json will be removed.')}</Text> : null}
+          {preview.linked ? <Text tone="warning" size="xs">{t('launch.json is a symbolic link; its target is the file that changes: {path}', { path: preview.linkTarget ?? '' })}</Text> : null}
           <Text muted size="xs">{t('{count} configurations will remain in the file.', { count: preview.count })}</Text>
           <CodeView code={preview.text} language="json" label={t('launch.json after the change')} maxHeight="lg" />
         </Stack>
@@ -536,6 +537,7 @@ function BuildTab() {
         { value: 'aab:release', label: t('Android App Bundle · Release') }, { value: 'ipa:release', label: t('iOS IPA · Release') }
       ]} />
       <Text muted size="xs">{read(session) ? t('Stop the running app.') : t('Uses the selected configuration. Local only, no upload.')}</Text>
+      {read(configs).find((c) => c.name === read(configuration))?.preCommand ? <Text tone="warning" size="xs">{t('Before build: {command}', { command: read(configs).find((c) => c.name === read(configuration))?.preCommand })}</Text> : null}
       {(read(signing)[releaseTarget(read(buildKind))]?.checks ?? []).map((check) => (
         <Callout key={check.platform} tone={check.level === 'ok' ? 'success' : check.level === 'error' ? 'danger' : 'warning'} icon={check.level === 'ok' ? 'check' : 'warning'}
           title={check.platform === 'ios' ? t('iOS signing') : t('Android release signing')}>
