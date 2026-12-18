@@ -30,7 +30,15 @@ Every command runs through `fvm flutter` and `fvm dart` when the project pins a 
 
 ## Install
 
-Install Orca 1.4.259 or newer and put Flutter or FVM on PATH. If switching from Orca Flutter, stop all managed apps and builds and unload the old plugin first. The plugins share command names, but their settings are separate.
+Install Orca 1.4.259 or newer and put Flutter or FVM on PATH. If switching from Orca Flutter, stop all managed apps and builds and unload the old plugin first: the plugins share command names, while their settings are separate.
+
+```sh
+orca plugin install Sergionius/orca-flutter-toolkit
+```
+
+Or find **Flutter Toolkit** in Settings → Plugins, or on its [directory page](https://www.onorca.dev/plugins/Sergionius/orca-flutter-toolkit). Review the access Orca lists and approve it: the plugin runs its worker under your account to start Flutter, read your project and write `.vscode/launch.json` from the configuration editor. Only use it in trusted workspaces.
+
+To run a development checkout instead:
 
 ```sh
 git clone https://github.com/Sergionius/orca-flutter-toolkit.git
@@ -38,9 +46,7 @@ cd orca-flutter-toolkit
 orca plugin dev load .
 ```
 
-This trusted worker can execute local tools and project tasks. Only use trusted workspaces. Review the requested access, then run `orca plugin dev load . --approve <fingerprint>` with the fingerprint Orca returned.
-
-Orca prints the fingerprint on the first call. After a change that adds access, reload with `orca plugin dev reload . --approve <fingerprint>`.
+Orca prints an approval fingerprint on the first call; after a change that adds access, reload with `orca plugin dev reload . --approve <fingerprint>`.
 
 ## Use
 
