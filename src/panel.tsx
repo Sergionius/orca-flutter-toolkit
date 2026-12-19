@@ -115,6 +115,26 @@ const buildKind = atom('apk:debug')
 // Signing checks by release target; a debug artifact has none.
 const signing = atom<Record<string, { workspaceId: string | null; checks: SigningCheck[] }>>({})
 const releaseTarget = (kind: string) => (kind.endsWith(':release') ? kind.split(':')[0] : '')
+type BuildOption = { target: string; modes: string[] }
+type BuildHistory = { target: string; mode: string; at: number; state: string }[]
+const targetLabel = (target: string, t: (text: string) => string): string => {
+  switch (target) {
+    case 'aab': return t('Android App Bundle')
+    case 'ipa': return t('iOS IPA')
+    case 'ios': return t('iOS app')
+    case 'linux': return t('Linux')
+    case 'windows': return t('Windows')
+    default: return target === 'macos' ? 'macOS' : target
+  }
+}
+const buildOptions = atom<BuildOption[] | null>(null)
+const buildHistory = atom<BuildHistory>([])
+const buildKindLabel = (kind: string, t: (text: string) => string) => {
+  const [target, mode] = kind.split(':')
+  return `${targetLabel(target, t)} · ${t(mode.charAt(0).toUpperCase() + mode.slice(1))}`
+}
+// Targets this host cannot build are not offered; the chosen kind falls back to the first one.
+const availableKinds = (targets: BuildOption[]) => targets.flatMap((option) => option.modes.map((mode) => `${option.target}:${mode}`))
 const building = () => ['building', 'cancelling'].includes(read(build)?.state ?? '')
 const pending = atom(false)
 const canRerun = atom(false)
@@ -361,6 +381,21 @@ const pubAction = (action: 'add' | 'remove' | 'upgrade' | 'major', names: string
     return message
   })
 
+// The targets of this host and the remembered builds, loaded with the Build tab.
+async function loadBuildOptions(): Promise<void> {
+  const request = generation
+  try {
+    const found = await plugin.request('flutter.buildOptions', {}, { timeoutMs: 30000 })
+    if (request !== generation || found.workspaceId !== workspaceId) return
+    set(buildOptions, found.targets)
+    set(buildHistory, found.history)
+    const kinds = availableKinds(found.targets)
+    if (!kinds.includes(read(buildKind))) set(buildKind, kinds[0] ?? 'apk:debug')
+  } catch (error) {
+    if (request === generation) fail(error)
+  }
+}
+
 // Warns before a store release build. Read-only on the worker; the result is kept per workspace and target.
 async function loadSigning(kind: string): Promise<void> {
   const target = releaseTarget(kind)
@@ -399,6 +434,8 @@ async function loadWorkspace(rescan = false, name?: string) {
   set(editing, null)
   set(launchText, null)
   set(signing, {})
+  set(buildOptions, null)
+  set(buildHistory, [])
   set(tests, null)
   set(testFiles, [])
   set(testSelected, null)
@@ -782,12 +819,12 @@ function BuildTab() {
   const job = read(build)
   const locked = building() || !!read(session) || read(pending)
   const [target, buildMode] = read(buildKind).split(':')
+  const kinds = availableKinds(read(buildOptions) ?? [{ target: 'apk', modes: ['debug', 'release'] }])
+  const history = read(buildHistory)
   return (
     <Stack gap="sm">
-      <Select label={t('Artifact')} disabled={locked} value={read(buildKind)} onChange={(v) => { set(buildKind, v); void loadSigning(v) }} options={[
-        { value: 'apk:debug', label: t('APK · Debug') }, { value: 'apk:release', label: t('APK · Release') },
-        { value: 'aab:release', label: t('Android App Bundle · Release') }, { value: 'ipa:release', label: t('iOS IPA · Release') }
-      ]} />
+      <Select label={t('Artifact')} disabled={locked || !read(buildOptions)} value={kinds.includes(read(buildKind)) ? read(buildKind) : kinds[0]}
+        onChange={(v) => { set(buildKind, v); void loadSigning(v) }} options={kinds.map((kind) => ({ value: kind, label: buildKindLabel(kind, t) }))} />
       <Text muted size="xs">{read(session) ? t('Stop the running app.') : t('Uses the selected configuration. Local only, no upload.')}</Text>
       {read(configs).find((c) => c.name === read(configuration))?.preCommand ? <Text tone="warning" size="xs">{t('Before build: {command}', { command: read(configs).find((c) => c.name === read(configuration))?.preCommand })}</Text> : null}
       {(read(signing)[releaseTarget(read(buildKind))]?.checks ?? []).map((check) => (
@@ -809,6 +846,20 @@ function BuildTab() {
       </Row>
       {job?.directory ? <Text tone="success">{job.directory}</Text> : null}
       {job?.logs.length ? <Text size="xs" tone={job.state === 'failed' ? 'danger' : 'neutral'}>{job.logs.join('\n').slice(-6500)}</Text> : null}
+      {history.length ? (
+        <Collapsible title={t('Recent builds')}>
+          <List label={t('Recent builds')}>
+            {history.map((item) => (
+              <ListItem key={`${item.target}:${item.mode}`} icon={item.state === 'success' ? 'check' : item.state === 'failed' ? 'error' : 'info'}
+                title={buildKindLabel(`${item.target}:${item.mode}`, t)}
+                description={`${t(item.state)} · ${new Date(item.at).toLocaleString()}`}
+                onPress={() => { set(buildKind, `${item.target}:${item.mode}`); void loadSigning(`${item.target}:${item.mode}`); void guarded(async () => {
+                  await plugin.request('flutter.build', { workspaceId, packageName: read(activePackage), configuration: read(configuration), target: item.target, mode: item.mode })
+                }) }} />
+            ))}
+          </List>
+        </Collapsible>
+      ) : null}
     </Stack>
   )
 }
@@ -1110,7 +1161,7 @@ export default function Panel() {
   const roots = read(packages)
   const area = read(tab)
   const side = area === 'problems' || area === 'settings' || area === 'packages' ? area : null
-  const changeTab = (v: string) => { set(tab, v); if (v === 'build') void loadSigning(read(buildKind)) }
+  const changeTab = (v: string) => { set(tab, v); if (v === 'build') { void loadSigning(read(buildKind)); void loadBuildOptions() } }
   if (!roots) return <Text muted>{t('Checking for Flutter projects…')}</Text>
   if (!roots.length) return (
     <Stack gap="sm">

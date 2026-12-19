@@ -3,3 +3,7 @@
 .flutter_tool_state
 .orca/
 .DS_Store
+
+/AGENTS.md
+/docs/backlog/
+/docs/plans/

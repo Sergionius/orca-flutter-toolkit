@@ -24,6 +24,7 @@ import { releaseChecks as signingChecks } from './signing.mjs'
 import { TestRun, findTestFiles, testPlan } from './tests.mjs'
 import { parseOutdated, pubPlan } from './pub.mjs'
 import { refreshMode } from './agent.mjs'
+import { buildTargets, rememberBuild } from './build.mjs'
 import { launchPlan } from './launch-plan.mjs'
 import { buildPlan, LocalBuild } from './build.mjs'
 import { flutterProjects } from './projects.mjs'
@@ -458,8 +459,14 @@ export function createSession(orca, onChange, spawnFlutter = spawn, onLaunch = n
     return runCommand(pubPlan(action, input))
   }
 
+  // The targets this host can build, and the builds remembered for the focused workspace.
+  async function buildOptions() {
+    const ws = await focusedWorkspace(orca)
+    return { workspaceId: ws.id, targets: buildTargets(), history: (await orca.storage.get('buildHistory'))?.[ws.id] ?? [] }
+  }
+
   async function startBuild(input) {
-    const ws = await focusedWorkspace()
+    const ws = await focusedWorkspace(orca)
     const name = preferences.get(ws.id)?.configuration ?? null
     if (!ws.path || !packageName() || ws.id !== input.workspaceId || packageName() !== input.packageName || name !== input.configuration) {
       throw new Error('Project or configuration changed. Refresh and try again.')
@@ -467,13 +474,22 @@ export function createSession(orca, onChange, spawnFlutter = spawn, onLaunch = n
     if (building(ws.id) || launching.has(ws.id) || activeRun(ws.id)) throw new Error('Stop the current run or build first.')
     const config = name ? launchList(ws).find((c) => c.name === name) : { args: [] }
     if (!config) throw new Error('Select an existing launch configuration.')
-    const plan = buildPlan(ws, config, input.target, input.mode)
+    const plan = buildPlan(ws, config, input.target, input.mode, process.platform, existsSync)
     const job = new LocalBuild(plan, () => {
       if (workspaceId === ws.id && builds.get(ws.id) === job) onChange()
     }, spawnFlutter)
     builds.set(ws.id, job)
+    void job.finished.then((result) => rememberBuildResult(ws.id, result))
     job.start()
     return job.snapshot()
+  }
+
+  // One entry per target and mode, newest build first, kept across worker restarts.
+  async function rememberBuildResult(id, result) {
+    const stored = (await orca.storage.get('buildHistory')) ?? {}
+    const history = rememberBuild(stored[id], { target: result.target, mode: result.mode, at: Date.now(), state: result.state })
+    await orca.storage.set('buildHistory', { ...stored, [id]: history })
+    if (workspaceId === id) onChange()
   }
 
   function cancelBuild(id) {
@@ -954,6 +970,7 @@ export function createSession(orca, onChange, spawnFlutter = spawn, onLaunch = n
     startRun,
     startBuild,
     cancelBuild,
+    buildOptions,
     releaseChecks,
     tests,
     startTests,

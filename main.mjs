@@ -125,6 +125,7 @@ export default async function activate(orca) {
   })
   orca.panels.handle('flutter.build', (input) => session.startBuild(input))
   orca.panels.handle('flutter.cancelBuild', (input) => session.cancelBuild(input?.workspaceId))
+  orca.panels.handle('flutter.buildOptions', () => session.buildOptions())
   orca.panels.handle('flutter.releaseChecks', ({ target, workspaceId }) => session.releaseChecks(target, workspaceId))
   orca.panels.handle('flutter.tests', () => session.tests())
   orca.panels.handle('flutter.startTests', (input) => session.startTests(input))

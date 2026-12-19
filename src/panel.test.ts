@@ -12,6 +12,7 @@ function hostWith(requests: Record<string, unknown>, settings?: Record<string, u
     'flutter.cancelBuild': {},
     'flutter.cancelTests': () => ({}),
     'flutter.tests': { workspaceId: 'app', files: ['test/widget_test.dart'], run: null },
+    'flutter.buildOptions': { workspaceId: 'app', targets: [{ target: 'apk', modes: ['debug', 'release'] }, { target: 'aab', modes: ['release'] }], history: [] },
     'flutter.pubOutdated': { workspaceId: 'app', packages: [] },
     'flutter.pub': () => ({ message: 'flutter pub upgrade dio' }),
     'flutter.startTests': () => ({ state: 'running', files: [], summary: { total: 0, passed: 0, failed: 0, skipped: 0, running: 0, time: null }, coverage: null, logs: [], failed: [], scope: { name: null, files: null, failed: 0, coverage: false, device: null } }),
@@ -67,6 +68,7 @@ test('build tab sends the chosen artifact and cancels; other tabs stay reachable
   try {
     await ui.emit('workspace.changed', { context })
     await ui.select({ type: 'Tabs' }, 'build')
+    await ui.settled()
     assert.equal(calls.some((call) => call.name === 'flutter.releaseChecks'), false, 'a debug APK has no signing checks')
     await ui.select({ label: 'Artifact' }, 'aab:release')
     assert.deepEqual(calls.find((call) => call.name === 'flutter.releaseChecks')?.input, { target: 'aab', workspaceId: 'app' })
@@ -333,6 +335,7 @@ test('a folder workspace whose change event carries no id still shows what the w
     await ui.emit('workspace.changed', { context: { branch: 'main', displayName: 'app', terminals: [] } })
     assert.ok(ui.find({ type: 'Button', text: 'Run' }), 'the project of the workspace the worker focuses')
     await ui.select({ type: 'Tabs' }, 'build')
+    await ui.settled()
     await ui.select({ label: 'Artifact' }, 'aab:release')
     assert.equal(calls.find((call) => call.name === 'flutter.releaseChecks')?.input.workspaceId, 'folder::/tmp/app')
     await ui.post('flutter.state', { ...snapshot, workspaceId: 'folder::/tmp/app', state: 'running', session: { title: 'Run', device: 'iPhone', mode: 'debug', canReload: true } })

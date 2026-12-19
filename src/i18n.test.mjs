@@ -19,7 +19,7 @@ function panelTexts() {
   for (const name of ['error', 'running', 'building', 'cancelling', 'idle', 'stopping', 'starting', 'reloading', 'restarting', 'debug', 'profile', 'release']) {
     texts.add(name.charAt(0).toUpperCase() + name.slice(1))
   }
-  for (const name of ['passed', 'failed', 'skipped', 'running']) texts.add(name)
+  for (const name of ['passed', 'failed', 'skipped', 'running', 'success', 'cancelled']) texts.add(name)
   return [...texts]
 }
 
