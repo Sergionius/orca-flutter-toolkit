@@ -369,7 +369,7 @@ test('the tests tab runs all or failed tests, shows the tree with results and ru
     await ui.select({ type: 'Tabs' }, 'tests')
     assert.ok(ui.find({ text: '1 test files. Run them to see the tree.' }))
     await ui.press({ type: 'Button', text: 'Run all tests' })
-    assert.deepEqual(calls.find((call) => call.name === 'flutter.startTests')?.input, { workspaceId: 'app', packageName: '.', scope: {}, coverage: false, device: null })
+    assert.deepEqual(calls.find((call) => call.name === 'flutter.startTests')?.input, { workspaceId: 'app', packageName: '.', scope: { files: ['test/widget_test.dart'] }, coverage: false, device: null })
     await ui.post('flutter.state', { ...snapshot, tests: TEST_RUN })
     assert.ok(ui.find({ text: '2 passed · 1 failed · 1 skipped · 4 tests' }))
     assert.ok(ui.find({ type: 'Tree', label: 'Tests' }))
@@ -378,7 +378,7 @@ test('the tests tab runs all or failed tests, shows the tree with results and ru
     assert.equal(items.includes('counter starts at zero'), false)
     assert.ok(items.includes('"label":"top level passes"'))
     assert.ok(items.includes('"label":"fails on purpose","description":"failed · 8 ms"'))
-    assert.ok(items.includes('"label":"test/widget_test.dart","description":"3/4"'))
+    assert.ok(items.includes('"label":"test/widget_test.dart","description":"2/4"'))
     await ui.selectItem({ type: 'Tree', label: 'Tests' }, 't5')
     assert.ok(ui.find({ type: 'Collapsible', label: 'Selected test' }))
     assert.ok(ui.find({ text: /Expected: <2> Actual: <1>/ }))
@@ -428,5 +428,37 @@ test('the packages view lists dependencies, runs pub in a terminal and refreshes
     assert.ok(ui.find({ type: 'Tabs', label: 'Flutter areas' }))
     assert.deepEqual(ui.errors, [])
     assert.deepEqual(ui.warnings, [])
+  } finally { ui.unmount() }
+})
+
+test('integration tests run on a chosen device only; host tests never take a device', async () => {
+  const files = ['test/a_test.dart', 'integration_test/app_test.dart']
+  const { host, calls } = hostWith({
+    'flutter.tests': { workspaceId: 'app', files, run: null },
+    'flutter.startTests': (input: { scope: unknown; device: string | null }) => input
+  })
+  const ui = await mount(panel, { host })
+  try {
+    await ui.emit('workspace.changed', { context })
+    await ui.select({ type: 'Tabs' }, 'tests')
+    assert.ok(ui.find({ type: 'Button', text: 'Run host tests' }))
+    assert.equal(ui.find({ type: 'Button', text: 'Run integration tests' })?.props.disabled, true, 'a device is needed first')
+    await ui.press({ type: 'Button', text: 'Run host tests' })
+    const hostRun = calls.filter((call) => call.name === 'flutter.startTests').at(-1)?.input
+    assert.deepEqual(hostRun.scope, { files: ['test/a_test.dart'] })
+    assert.equal(hostRun.device, null)
+    await ui.select({ label: 'Device for integration tests' }, 'ios')
+    assert.equal(ui.find({ type: 'Button', text: 'Run integration tests' })?.props.disabled, false)
+    await ui.press({ type: 'Button', text: 'Run integration tests' })
+    const deviceRun = calls.filter((call) => call.name === 'flutter.startTests').at(-1)?.input
+    assert.deepEqual(deviceRun.scope, { files: ['integration_test/app_test.dart'] })
+    assert.equal(deviceRun.device, 'ios')
+    const [file] = TEST_RUN.files
+    const [group, top] = file.children
+    const runningFile = { ...file, children: [{ ...group, children: group.children.map((node, i) => (i === 0 ? { ...node, state: 'running', duration: null } : node)) }, top] }
+    await ui.post('flutter.state', { ...snapshot, tests: { ...TEST_RUN, state: 'running', files: [runningFile], failed: [] } })
+    const items = JSON.stringify(ui.find({ type: 'Tree', label: 'Tests' })?.props.items)
+    assert.ok(items.includes('"description":"1/4 · 1 running"') && items.includes('"description":"0/3 · 1 running"'), 'a group still running says so instead of looking passed')
+    assert.deepEqual(ui.errors, [])
   } finally { ui.unmount() }
 })

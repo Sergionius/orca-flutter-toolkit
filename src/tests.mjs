@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process'
-import { readdirSync, readFileSync, realpathSync } from 'node:fs'
+import { readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
@@ -204,6 +204,8 @@ export class TestRun {
   start() {
     const { file, argv } = this.plan
     const cwd = this.root
+    // A run that dies before writing coverage must not show the previous run's report.
+    if (this.plan.coverage) { try { rmSync(join(this.root, this.plan.coverage), { force: true }) } catch { /* nothing to remove */ } }
     const options = { windowsHide: true, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'] }
     let proc
     try {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
@@ -132,6 +132,7 @@ test('a cancelled run never reports coverage or success, and a coverage run read
   const finished = new TestRun(testPlan({ coverage: true, name: 'counter' }), { root, notify() {}, start: () => (proc = child()) })
   finished.start()
   proc.emitLines(EVENTS)
+  writeFileSync(join(root, '.dart_tool/flutter_toolkit/coverage.lcov'), LCOV) // what flutter does before it exits
   proc.close(0)
   const result = await finished.finished
   assert.equal(result.state, 'failed', 'the recorded run has one failing test')
@@ -142,4 +143,19 @@ test('a cancelled run never reports coverage or success, and a coverage run read
   broken.start()
   assert.equal((await broken.finished).state, 'failed')
   assert.match(broken.snapshot().logs.at(-1), /spawn failed/)
+})
+
+test('a coverage run removes the previous report first, so a run that dies before writing shows none', async (t) => {
+  const root = project(t)
+  mkdirSync(join(root, '.dart_tool/flutter_toolkit'), { recursive: true })
+  const report = join(root, '.dart_tool/flutter_toolkit/coverage.lcov')
+  writeFileSync(report, LCOV)
+  let proc
+  const run = new TestRun(testPlan({ coverage: true }), { root, notify() {}, start: () => (proc = child()) })
+  run.start()
+  assert.equal(existsSync(report), false, 'the old report is gone before the process starts')
+  proc.close(1)
+  const result = await run.finished
+  assert.equal(result.state, 'failed')
+  assert.equal(result.coverage, null)
 })

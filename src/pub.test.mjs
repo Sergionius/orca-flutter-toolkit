@@ -9,7 +9,7 @@ test('pub outdated becomes a sorted list of direct and dev dependencies with the
   assert.equal(pkg.name, 'package_info_plus')
   assert.equal(pkg.current, '4.0.0')
   assert.equal(pkg.latest, '10.2.2')
-  assert.equal(pkg.update, 'blocked', 'an exact pin blocks every upgrade')
+  assert.equal(pkg.update, 'major', 'an exact pin still lets --major-versions reach the latest')
   assert.equal(pkg.dev, false)
   const mixed = parseOutdated(JSON.stringify({ packages: [
     { package: 'b', kind: 'direct', current: { version: '1.0.0' }, upgradable: { version: '2.0.0' }, latest: { version: '2.0.0' } },
@@ -19,10 +19,11 @@ test('pub outdated becomes a sorted list of direct and dev dependencies with the
     { package: 'e', kind: 'direct', current: null, upgradable: { version: '2.0.0' }, latest: { version: '2.0.0' } },
     { package: 'f', kind: 'direct', current: { version: '2.0.0' }, upgradable: { version: '2.0.0' }, latest: { version: '2.0.0' } },
     { package: 'g', kind: 'direct', current: { version: '1.0.0' }, upgradable: { version: '1.0.0' }, latest: null },
+    { package: 'k', kind: 'direct', current: { version: '1.0.0' }, upgradable: { version: '1.0.0' }, resolvable: { version: '1.0.0' }, latest: { version: '2.0.0' } },
     { package: 'h', kind: 'direct', current: { version: '1.0.0' }, upgradable: { version: '1.1.0' }, latest: { version: '1.1.0' }, isDiscontinued: true, replacedBy: 'h2', isCurrentRetracted: true, isCurrentAffectedByAdvisory: true }
   ] }))
   assert.deepEqual(mixed.map((p) => [p.name, p.update]), [
-    ['b', 'compatible'], ['h', 'compatible'], ['a', 'major'], ['c', 'major'], ['e', 'unlockable'], ['f', 'none'], ['g', 'none']
+    ['b', 'compatible'], ['h', 'compatible'], ['a', 'major'], ['c', 'major'], ['e', 'unlockable'], ['k', 'blocked'], ['f', 'none'], ['g', 'none']
   ])
   assert.equal(mixed[3].dev, true)
   assert.equal(mixed[3].kind, 'direct dev')

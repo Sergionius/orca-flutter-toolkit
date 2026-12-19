@@ -16,11 +16,11 @@ export function parseOutdated(text) {
   const packages = (Array.isArray(data.packages) ? data.packages : [])
     .filter((p) => p && typeof p.package === 'string' && !['transitive', 'transitive dependencies'].includes(p.kind))
     .map((p) => {
-      const current = version(p.current), upgradable = version(p.upgradable), latest = version(p.latest)
+      const current = version(p.current), upgradable = version(p.upgradable), resolvable = version(p.resolvable) ?? version(p.upgradable), latest = version(p.latest)
       return {
         name: p.package, dev: p.kind === 'dev' || p.kind === 'direct dev', current, upgradable, latest,
         kind: p.kind,
-        update: updateOf(current, upgradable, latest),
+        update: updateOf(current, upgradable, resolvable, latest),
         discontinued: p.isDiscontinued === true, replacedBy: typeof p.replacedBy === 'string' ? p.replacedBy : null,
         retracted: p.isCurrentRetracted === true, advisory: p.isCurrentAffectedByAdvisory === true,
         newest: latest && current && latest !== current ? latest : null
@@ -31,11 +31,13 @@ export function parseOutdated(text) {
 }
 
 // none: current; compatible: `pub upgrade` reaches the latest; major: only `--major-versions` does;
-// unlockable: not in the lockfile yet; blocked: a newer version exists but no constraint allows it.
-const updateOf = (current, upgradable, latest) => {
+// unlockable: not in the lockfile yet; blocked: a newer version exists but not even the major upgrade reaches it.
+// `resolvable` is what pub could resolve with the constraints relaxed, which is what `--major-versions` does.
+const updateOf = (current, upgradable, resolvable, latest) => {
   if (!current) return latest ? 'unlockable' : 'none'
   if (!latest || latest === current) return 'none'
   if (upgradable && upgradable !== current) return latest === upgradable ? 'compatible' : 'major'
+  if (resolvable && resolvable !== current) return 'major'
   return 'blocked'
 }
 

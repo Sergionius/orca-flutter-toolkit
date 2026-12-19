@@ -323,9 +323,11 @@ async function refreshTests(): Promise<void> {
 const testScope = (node: TestNode): Record<string, unknown> =>
   node.kind === 'file' ? { files: [node.file] } : { files: [node.file], name: node.fullName ?? node.name }
 
-const startTests = (scope: Record<string, unknown>) =>
+// A device only applies to integration_test files; host tests never take one, so "Run all" leaves them out.
+const startTests = (scope: { files?: string[] | null } & Record<string, unknown>) =>
   guarded(async () => {
-    const device = read(testDevice)
+    const device = scope.files?.some((file) => file.startsWith('integration_test/')) ? read(testDevice) : ''
+    set(testExpanded, [])
     await plugin.request('flutter.startTests', { workspaceId, packageName: read(activePackage), scope, coverage: read(coverageWanted), device: device || null }, { timeoutMs: 60000 })
     return null
   })
@@ -401,6 +403,7 @@ async function loadWorkspace(rescan = false, name?: string) {
   set(testFiles, [])
   set(testSelected, null)
   set(testExpanded, [])
+  set(testDevice, '')
   set(pub, null)
   set(pubSelected, null)
   set(packages, null)
@@ -652,7 +655,7 @@ const findNode = (nodes: TestNode[], key: string | null): TestNode | null => {
 
 const groupKeys = (nodes: TestNode[]): string[] => nodes.flatMap((node) => (node.children?.length ? [node.key, ...groupKeys(node.children)] : []))
 
-function testTreeItems(nodes: TestNode[], prefix = ''): { key: string; label: string; description?: string; icon?: string; children?: unknown[] }[] {
+function testTreeItems(nodes: TestNode[], t: (text: string, vars?: Record<string, string | number>) => string, prefix = ''): { key: string; label: string; description?: string; icon?: string; children?: unknown[] }[] {
   return nodes.map((node) => {
     // Test names carry their group prefix; inside the tree the prefix is already above them.
     const label = node.kind === 'test' && prefix && node.name.startsWith(`${prefix} `) ? node.name.slice(prefix.length + 1) : node.name
@@ -664,8 +667,8 @@ function testTreeItems(nodes: TestNode[], prefix = ''): { key: string; label: st
     const count = tally(node)
     return {
       key: node.key, label, icon: node.kind === 'file' ? 'file' : 'branch',
-      description: `${count.total - count.failed}/${count.total}`,
-      children: testTreeItems(node.children ?? [], node.fullName ?? `${prefix} ${node.name}`.trim())
+      description: `${count.passed}/${count.total}${count.running ? ` · ${t('{count} running', { count: count.running })}` : ''}`,
+      children: testTreeItems(node.children ?? [], t, node.fullName ?? `${prefix} ${node.name}`.trim())
     }
   })
 }
@@ -676,24 +679,26 @@ function TestsTab() {
   const running = run?.state === 'running' || run?.state === 'cancelling'
   const files = read(testFiles)
   const selected = findNode(run?.files ?? [], read(testSelected))
-  const integration = files.some((file) => file.startsWith('integration_test/'))
+  const integration = files.filter((file) => file.startsWith('integration_test/'))
+  const host = files.filter((file) => !file.startsWith('integration_test/'))
   const summary = run?.summary
   const tree = run?.files ?? []
   return (
     <Stack gap="sm">
       <Row gap="xs" wrap>
-        <Button size="sm" icon="play" disabled={running || !files.length} onPress={() => void startTests({})}>{t('Run all tests')}</Button>
+        <Button size="sm" icon="play" disabled={running || !host.length} onPress={() => void startTests({ files: host })}>{integration.length ? t('Run host tests') : t('Run all tests')}</Button>
+        {integration.length ? <Button size="sm" variant="outline" icon="rocket" disabled={running || !read(testDevice)} tooltip={read(testDevice) ? undefined : t('Select a device for integration tests')} onPress={() => void startTests({ files: integration })}>{t('Run integration tests')}</Button> : null}
         {run?.failed.length ? <Button size="sm" variant="outline" icon="refresh" disabled={running} onPress={() => void startTests({ failed: run.failed })}>{t('Rerun failed')}</Button> : null}
         {running ? <Button size="sm" variant="outline" icon="stop" disabled={run.state === 'cancelling'} onPress={() => void cancelTests()}>{t('Cancel')}</Button> : null}
       </Row>
       <Checkbox label={t('Collect coverage')} checked={read(coverageWanted)} disabled={running} onChange={(v) => set(coverageWanted, v)} />
-      {integration ? <Select label={t('Device for integration tests')} value={read(testDevice)} disabled={running} placeholder={t('Select device')}
+      {integration.length ? <Select label={t('Device for integration tests')} value={read(testDevice)} disabled={running} placeholder={t('Select device')}
         options={read(devices).map((d) => ({ value: d.id, label: d.name }))} onChange={(v) => set(testDevice, v)} /> : null}
       {summary ? (
         <Text muted size="xs">{t('{passed} passed · {failed} failed · {skipped} skipped · {total} tests', summary)}{run?.scope.name ? ` · ${t('filtered by “{name}”', { name: run.scope.name })}` : ''}{run?.scope.files?.length ? ` · ${run.scope.files.join(', ')}` : ''}</Text>
       ) : files.length ? <Text muted size="xs">{t('{count} test files. Run them to see the tree.', { count: files.length })}</Text> : <Text muted size="xs">{t('No test files found under test/ or integration_test/.')}</Text>}
       {tree.length ? (
-        <Tree label={t('Tests')} items={testTreeItems(tree)} selected={read(testSelected) ?? undefined} expanded={read(testExpanded).length ? read(testExpanded) : groupKeys(tree)}
+        <Tree label={t('Tests')} items={testTreeItems(tree, t)} selected={read(testSelected) ?? undefined} expanded={read(testExpanded).length ? read(testExpanded) : groupKeys(tree)}
           onSelect={(item) => set(testSelected, item.key)} onToggle={(item) => set(testExpanded, item.expanded ? [...read(testExpanded), item.key] : read(testExpanded).filter((key) => key !== item.key))}
           onAction={(item) => { const node = findNode(tree, item.key); if (node) void openProblem(node.file) }} />
       ) : null}

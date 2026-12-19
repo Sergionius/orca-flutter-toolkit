@@ -31,6 +31,12 @@ test('every panel text has a Russian translation and the dictionary holds nothin
   assert.deepEqual(Object.keys(RU).filter((key) => !known.has(key)), [])
 })
 
+test('the dictionary has no duplicate keys: a second entry would silently replace the first', () => {
+  const source = readFileSync(new URL('./i18n.ts', import.meta.url), 'utf8')
+  const keys = [...source.matchAll(/^  ('(?:[^'\\]|\\.)*'): /gm)].map((m) => m[1])
+  assert.deepEqual(keys.filter((key, index) => keys.indexOf(key) !== index), [])
+})
+
 test('the panel language follows Orca unless the setting forces one', () => {
   assert.equal(resolveLanguage('en-US', undefined), 'en')
   assert.equal(resolveLanguage('ru-RU', undefined), 'ru')
