@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.0
+
+- **Tests** tab: the test files of the package; **Run host tests** streams `flutter test --machine` into a tree of files, groups and tests with pass/fail/skip marks, durations, messages and stack traces. Run a test alone from the tree, open its file, rerun what failed. **Collect coverage** shows line coverage per file from a fresh LCOV report. With `integration_test/` files, **Run integration tests** runs them on a device you pick.
+- **Packages** view (header icon): direct and dev dependencies as `pub outdated` sees them, with whether `pub upgrade` or only `--major-versions` reaches the latest version, and discontinued, retracted or advisory flags; add, remove and upgrade run `pub` in a terminal.
+- The tabs sit on two short rows so the panel fits in Russian as well as English.
+
 ## 1.0.0
 
 First release of Flutter Toolkit for Orca, based on [Orca Flutter](https://github.com/TiagoDanin/Orca-Flutter) by Tiago Danin and contributors.
