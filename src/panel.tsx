@@ -4,8 +4,10 @@ import {
   Badge,
   Button,
   Callout,
+  Checkbox,
   CodeView,
   Input,
+  Link,
   Select,
   shell,
   Collapsible,
@@ -21,6 +23,7 @@ import {
   Tabs,
   Text,
   Textarea,
+  Tree,
   env,
   host,
   plugin,
@@ -47,6 +50,7 @@ type Snapshot = {
   error?: string
   logs?: string[]
   canRerun?: boolean
+  tests?: TestSnapshot | null
   session: { title: string; device: string | null; mode: string; canReload: boolean } | null
 }
 type LaunchConfiguration = {
@@ -73,6 +77,18 @@ type Editor = {
 }
 type Project = { platforms: string[]; extensions: string[] }
 type SigningCheck = { platform: string; level: 'ok' | 'warning' | 'error' | 'unknown'; messages: string[] }
+type TestNode = {
+  key: string; kind: 'file' | 'group' | 'test'; name: string; fullName?: string; file: string; line: number | null
+  state?: string; duration?: number | null; error?: string | null; stack?: string | null; prints?: { kind: string; text: string }[]
+  skip?: boolean | string; children?: TestNode[]
+}
+type TestSnapshot = {
+  state: string; files: TestNode[]; failed: string[]; logs: string[]
+  summary: { total: number; passed: number; failed: number; skipped: number; running: number; time: number | null }
+  coverage: { files: { path: string; lines: number; hit: number; percent: number | null }[]; lines: number; hit: number; percent: number | null } | null
+  scope: { name: string | null; files: string[] | null; failed: number; coverage: boolean; device: string | null }
+}
+type PubPackage = { name: string; dev: boolean; current: string | null; upgradable: string | null; latest: string | null; update: string; discontinued: boolean; replacedBy: string | null; retracted: boolean; advisory: boolean }
 type Problem = { severity: string; file: string; line: number; message: string; display: string }
 
 // DevTools routes in the order of the Dart-Code sidebar (mirrored in run.mjs DEVTOOLS_PAGES).
@@ -108,6 +124,17 @@ const tab = atom('run')
 const lang = atom<Language>('en')
 const settings = atom<Record<string, unknown> | null>(null)
 const problemLevel = atom('all')
+const tests = atom<TestSnapshot | null>(null)
+const testFiles = atom<string[]>([])
+const coverageWanted = atom(false)
+const testDevice = atom('')
+const testSelected = atom<string | null>(null)
+const testExpanded = atom<string[]>([])
+const pub = atom<{ workspaceId: string | null; packages: PubPackage[] } | null>(null)
+const pubLoading = atom(false)
+const pubSelected = atom<string | null>(null)
+const pubAddName = atom('')
+const pubAddDev = atom(false)
 
 let workspaceId: string | null = null
 let generation = 0
@@ -148,6 +175,7 @@ function apply(snapshot: Snapshot): void {
   set(runError, snapshot.error ?? '')
   set(logLines, snapshot.logs ?? [])
   set(canRerun, snapshot.canRerun === true)
+  set(tests, snapshot.tests ?? null)
 }
 
 async function guarded(work: () => Promise<string | void>): Promise<void> {
@@ -279,6 +307,58 @@ const analyze = () =>
     return count === 0 ? t('No problems found.') : t('{count} problems.', { count })
   })
 
+// Tests: the files of the package and the last run come from the worker; a run streams its tree back.
+async function refreshTests(): Promise<void> {
+  const request = generation
+  try {
+    const found = await plugin.request('flutter.tests', {}, { timeoutMs: 30000 })
+    if (request !== generation || found.workspaceId !== workspaceId) return
+    set(testFiles, found.files)
+    if (found.run) set(tests, found.run)
+  } catch (error) {
+    if (request === generation) fail(error)
+  }
+}
+
+const testScope = (node: TestNode): Record<string, unknown> =>
+  node.kind === 'file' ? { files: [node.file] } : { files: [node.file], name: node.fullName ?? node.name }
+
+const startTests = (scope: Record<string, unknown>) =>
+  guarded(async () => {
+    const device = read(testDevice)
+    await plugin.request('flutter.startTests', { workspaceId, packageName: read(activePackage), scope, coverage: read(coverageWanted), device: device || null }, { timeoutMs: 60000 })
+    return null
+  })
+
+const cancelTests = () =>
+  guarded(async () => {
+    await plugin.request('flutter.cancelTests', { workspaceId }, { timeoutMs: 30000 })
+    return null
+  })
+
+// Packages: pub outdated in the worker; pub add/remove/upgrade run in a terminal, so the list is refreshed after them.
+async function loadPackages(): Promise<void> {
+  const request = generation
+  set(pubLoading, true)
+  try {
+    // 120 s is the longest a panel request may wait; the worker stops earlier and reports why.
+    const found = await plugin.request('flutter.pubOutdated', {}, { timeoutMs: 120000 })
+    if (request !== generation || found.workspaceId !== workspaceId) return
+    set(pub, found)
+  } catch (error) {
+    if (request === generation) fail(error)
+  } finally {
+    if (request === generation) set(pubLoading, false)
+  }
+}
+
+const pubAction = (action: 'add' | 'remove' | 'upgrade' | 'major', names: string[], dev = false) =>
+  guarded(async () => {
+    const message = (await plugin.request('flutter.pub', { action, names, dev }, { timeoutMs: 30000 })).message
+    for (const seconds of [6, 20]) setTimeout(() => { if (read(pub)) void loadPackages() }, seconds * 1000)
+    return message
+  })
+
 // Warns before a store release build. Read-only on the worker; the result is kept per workspace and target.
 async function loadSigning(kind: string): Promise<void> {
   const target = releaseTarget(kind)
@@ -317,6 +397,12 @@ async function loadWorkspace(rescan = false, name?: string) {
   set(editing, null)
   set(launchText, null)
   set(signing, {})
+  set(tests, null)
+  set(testFiles, [])
+  set(testSelected, null)
+  set(testExpanded, [])
+  set(pub, null)
+  set(pubSelected, null)
   set(packages, null)
   set(activePackage, null)
   set(configs, [])
@@ -336,6 +422,7 @@ async function loadWorkspace(rescan = false, name?: string) {
     void refreshConfigurations()
     void refreshDevices()
     void refreshEmulators()
+    void refreshTests()
   } catch (error) {
     if (request !== generation) return
     set(packages, [])
@@ -406,6 +493,7 @@ function Header() {
         <Badge tone={error ? 'danger' : building() ? 'warning' : state === 'running' ? 'success' : current ? 'warning' : 'neutral'}>{error ? t('Error') : t(stateLabel)}</Badge>
         <Row gap="none">
           {/* Two areas that are used less often live here: six tabs do not fit a narrow sidebar. */}
+          <IconButton size="sm" icon="package" label={t('Packages')} tooltip={t('Packages')} variant={read(tab) === 'packages' ? 'solid' : 'ghost'} tone={read(tab) === 'packages' ? 'accent' : 'neutral'} onPress={() => { set(tab, 'packages'); if (!read(pub)) void loadPackages() }} />
           <IconButton size="sm" icon="warning" label={t('Problems')} tooltip={t('Problems')} variant={read(tab) === 'problems' ? 'solid' : 'ghost'} tone={read(tab) === 'problems' ? 'accent' : 'neutral'} onPress={() => set(tab, 'problems')} />
           <IconButton size="sm" icon="settings" label={t('Settings')} tooltip={t('Settings')} variant={read(tab) === 'settings' ? 'solid' : 'ghost'} tone={read(tab) === 'settings' ? 'accent' : 'neutral'} onPress={() => set(tab, 'settings')} />
           <IconButton size="sm" icon="refresh" tooltip={t('Refresh devices and configurations')} label={t('Refresh')} disabled={busy} onPress={() => void loadWorkspace(true)} />
@@ -530,6 +618,156 @@ function ConfigEditor() {
           <CodeView code={preview.text} language="json" label={t('launch.json after the change')} maxHeight="lg" />
         </Stack>
       ) : <Text muted size="xs">{t('Show the changes before writing.')}</Text>}
+    </Stack>
+  )
+}
+
+// The test tree: files, groups and tests in reporter order, with results as the run reports them.
+type Tally = { total: number; passed: number; failed: number; skipped: number; running: number }
+
+function tally(node: TestNode): Tally {
+  const count: Tally = { total: 0, passed: 0, failed: 0, skipped: 0, running: 0 }
+  const visit = (item: TestNode) => {
+    if (item.kind === 'test') {
+      count.total++
+      if (item.state === 'passed') count.passed++
+      else if (item.state === 'failed' || item.state === 'error') count.failed++
+      else if (item.state === 'skipped') count.skipped++
+      else count.running++
+    }
+    for (const child of item.children ?? []) visit(child)
+  }
+  visit(node)
+  return count
+}
+
+const findNode = (nodes: TestNode[], key: string | null): TestNode | null => {
+  for (const node of nodes) {
+    if (node.key === key) return node
+    const nested = findNode(node.children ?? [], key)
+    if (nested) return nested
+  }
+  return null
+}
+
+const groupKeys = (nodes: TestNode[]): string[] => nodes.flatMap((node) => (node.children?.length ? [node.key, ...groupKeys(node.children)] : []))
+
+function testTreeItems(nodes: TestNode[], prefix = ''): { key: string; label: string; description?: string; icon?: string; children?: unknown[] }[] {
+  return nodes.map((node) => {
+    // Test names carry their group prefix; inside the tree the prefix is already above them.
+    const label = node.kind === 'test' && prefix && node.name.startsWith(`${prefix} `) ? node.name.slice(prefix.length + 1) : node.name
+    if (node.kind === 'test') {
+      const state = node.state === 'failed' || node.state === 'error' ? 'failed' : node.state ?? 'running'
+      const icon = state === 'passed' ? 'check' : state === 'failed' ? 'error' : state === 'skipped' ? 'next' : 'activity'
+      return { key: node.key, label, icon, description: [state, node.duration != null ? `${node.duration} ms` : null].filter(Boolean).join(' · ') }
+    }
+    const count = tally(node)
+    return {
+      key: node.key, label, icon: node.kind === 'file' ? 'file' : 'branch',
+      description: `${count.total - count.failed}/${count.total}`,
+      children: testTreeItems(node.children ?? [], node.fullName ?? `${prefix} ${node.name}`.trim())
+    }
+  })
+}
+
+function TestsTab() {
+  const t = useText()
+  const run = read(tests)
+  const running = run?.state === 'running' || run?.state === 'cancelling'
+  const files = read(testFiles)
+  const selected = findNode(run?.files ?? [], read(testSelected))
+  const integration = files.some((file) => file.startsWith('integration_test/'))
+  const summary = run?.summary
+  const tree = run?.files ?? []
+  return (
+    <Stack gap="sm">
+      <Row gap="xs" wrap>
+        <Button size="sm" icon="play" disabled={running || !files.length} onPress={() => void startTests({})}>{t('Run all tests')}</Button>
+        {run?.failed.length ? <Button size="sm" variant="outline" icon="refresh" disabled={running} onPress={() => void startTests({ failed: run.failed })}>{t('Rerun failed')}</Button> : null}
+        {running ? <Button size="sm" variant="outline" icon="stop" disabled={run.state === 'cancelling'} onPress={() => void cancelTests()}>{t('Cancel')}</Button> : null}
+      </Row>
+      <Checkbox label={t('Collect coverage')} checked={read(coverageWanted)} disabled={running} onChange={(v) => set(coverageWanted, v)} />
+      {integration ? <Select label={t('Device for integration tests')} value={read(testDevice)} disabled={running} placeholder={t('Select device')}
+        options={read(devices).map((d) => ({ value: d.id, label: d.name }))} onChange={(v) => set(testDevice, v)} /> : null}
+      {summary ? (
+        <Text muted size="xs">{t('{passed} passed · {failed} failed · {skipped} skipped · {total} tests', summary)}{run?.scope.name ? ` · ${t('filtered by “{name}”', { name: run.scope.name })}` : ''}{run?.scope.files?.length ? ` · ${run.scope.files.join(', ')}` : ''}</Text>
+      ) : files.length ? <Text muted size="xs">{t('{count} test files. Run them to see the tree.', { count: files.length })}</Text> : <Text muted size="xs">{t('No test files found under test/ or integration_test/.')}</Text>}
+      {tree.length ? (
+        <Tree label={t('Tests')} items={testTreeItems(tree)} selected={read(testSelected) ?? undefined} expanded={read(testExpanded).length ? read(testExpanded) : groupKeys(tree)}
+          onSelect={(item) => set(testSelected, item.key)} onToggle={(item) => set(testExpanded, item.expanded ? [...read(testExpanded), item.key] : read(testExpanded).filter((key) => key !== item.key))}
+          onAction={(item) => { const node = findNode(tree, item.key); if (node) void openProblem(node.file) }} />
+      ) : null}
+      {selected && selected.kind === 'test' ? (
+        <Collapsible title={t('Selected test')} defaultOpen>
+          <Stack gap="none">
+            <Text weight="semibold" size="xs">{selected.name}</Text>
+            <Text muted size="xs">{t(selected.state ?? 'running')}{selected.file ? ` · ${selected.file}${selected.line ? `:${selected.line}` : ''}` : ''}</Text>
+            {selected.skip ? <Text muted size="xs">{t('Skipped')}{typeof selected.skip === 'string' ? `: ${selected.skip}` : ''}</Text> : null}
+            {selected.error ? <Text tone="danger" size="xs">{selected.error}</Text> : null}
+            {selected.stack ? <Text size="xs">{selected.stack}</Text> : null}
+            {selected.prints?.map((entry, i) => <Text key={i} size="xs" tone={entry.kind === 'error' ? 'danger' : 'neutral'}>{entry.text}</Text>)}
+            <Row gap="xs">
+              <Button size="sm" variant="outline" icon="play" disabled={running} onPress={() => void startTests(testScope(selected))}>{t('Run this test')}</Button>
+              <Button size="sm" variant="outline" icon="open-external" onPress={() => void openProblem(selected.file)}>{t('Open file')}</Button>
+            </Row>
+          </Stack>
+        </Collapsible>
+      ) : null}
+      {run?.coverage ? (
+        <Collapsible title={t('Coverage') + (run.coverage.percent != null ? ` ${run.coverage.percent}%` : '')}>
+          <Stack gap="none">
+            <Text muted size="xs">{t('{hit} of {lines} lines covered', run.coverage)}</Text>
+            <List label={t('Coverage by file')}>
+              {run.coverage.files.map((file) => (
+                <ListItem key={file.path} title={file.path} description={file.percent == null ? t('No data') : `${file.percent}% · ${file.hit}/${file.lines}`} onPress={() => void openProblem(file.path)} />
+              ))}
+            </List>
+          </Stack>
+        </Collapsible>
+      ) : null}
+      {run?.logs.length ? <Collapsible title={t('Test output')}><Text size="xs">{run.logs.join('\n')}</Text></Collapsible> : null}
+    </Stack>
+  )
+}
+
+// Dependencies from pub outdated; changing them runs pub in a terminal and refreshes the list afterwards.
+function PackagesView() {
+  const t = useText()
+  const list = read(pub)?.packages ?? []
+  const selected = list.find((p) => p.name === read(pubSelected)) ?? null
+  const busy = read(pubLoading)
+  const icon = (p: PubPackage) => p.update === 'compatible' ? 'upload' : p.update === 'major' ? 'warning' : p.update === 'unlockable' ? 'download' : p.update === 'blocked' ? 'info' : 'check'
+  const describe = (p: PubPackage) => {
+    const versions = p.current ? (p.latest && p.latest !== p.current ? `${p.current} → ${p.latest}` : p.current) : t('not in the lockfile yet')
+    const notes = [p.dev ? t('dev') : null, p.discontinued ? t('discontinued') : null, p.retracted ? t('retracted') : null, p.advisory ? t('security advisory') : null].filter(Boolean)
+    return [versions, notes.join(', ')].filter(Boolean).join(' · ')
+  }
+  return (
+    <Stack gap="sm">
+      <List label={t('Packages')}>
+        {list.map((p) => (
+          <ListItem key={p.name} icon={icon(p)} title={p.name} description={describe(p)} current={p.name === read(pubSelected)} onPress={() => set(pubSelected, p.name)} />
+        ))}
+      </List>
+      {selected ? (
+        <Stack gap="none">
+          <Text weight="semibold" size="xs">{selected.name}</Text>
+          <Text muted size="xs">{selected.update === 'compatible' ? t('update: compatible') : selected.update === 'major' ? t('update: major') : selected.update === 'unlockable' ? t('update: unlockable') : selected.update === 'blocked' ? t('update: blocked') : t('up to date')}</Text>
+          <Row gap="xs" wrap>
+            {selected.update === 'compatible' || selected.update === 'unlockable' ? <Button size="sm" icon="upload" disabled={busy} onPress={() => void pubAction('upgrade', [selected.name])}>{t('Upgrade')}</Button> : null}
+            {selected.update === 'major' ? <Button size="sm" variant="outline" icon="upload" disabled={busy} onPress={() => void pubAction('major', [selected.name])}>{t('Upgrade to latest major')}</Button> : null}
+            <Button size="sm" variant="outline" tone="danger" icon="delete" disabled={busy} onPress={() => void pubAction('remove', [selected.name])}>{t('Remove')}</Button>
+            <Link onPress={() => void shell.openExternal(`https://pub.dev/packages/${selected.name}`)}>pub.dev</Link>
+            <Link onPress={() => void shell.openExternal(`https://pub.dev/packages/${selected.name}/changelog`)}>{t('Changelog')}</Link>
+          </Row>
+        </Stack>
+      ) : null}
+      <Row gap="xs" align="end">
+        <Input label={t('Add a package')} labelHidden placeholder="package_name" value={read(pubAddName)} disabled={busy} onChange={(v) => set(pubAddName, v)} />
+        <IconButton size="sm" icon="add" label={t('Add')} tooltip={t('Add')} disabled={busy || !/^[a-z_][a-z0-9_]*$/.test(read(pubAddName))} onPress={() => { void pubAction('add', [read(pubAddName)], read(pubAddDev)); set(pubAddName, '') }} />
+      </Row>
+      <Checkbox label={t('Add as a dev dependency')} checked={read(pubAddDev)} onChange={(v) => set(pubAddDev, v)} />
+      <Text muted size="xs">{t('pub runs in a terminal; the list refreshes after it finishes.')}</Text>
     </Stack>
   )
 }
@@ -866,7 +1104,8 @@ export default function Panel() {
   const last = read(result)
   const roots = read(packages)
   const area = read(tab)
-  const side = area === 'problems' || area === 'settings' ? area : null
+  const side = area === 'problems' || area === 'settings' || area === 'packages' ? area : null
+  const changeTab = (v: string) => { set(tab, v); if (v === 'build') void loadSigning(read(buildKind)) }
   if (!roots) return <Text muted>{t('Checking for Flutter projects…')}</Text>
   if (!roots.length) return (
     <Stack gap="sm">
@@ -880,17 +1119,26 @@ export default function Panel() {
       <Header />
       {side ? (
         <Row justify="between" align="center">
-          <Heading level={3}>{t(side === 'problems' ? 'Problems' : 'Settings')}</Heading>
-          <IconButton size="sm" icon="close" label={t('Back to the tabs')} tooltip={t('Back to the tabs')} onPress={() => set(tab, 'run')} />
+          <Heading level={3}>{side === 'problems' ? t('Problems') : side === 'packages' ? t('Packages') : t('Settings')}</Heading>
+          <Row gap="none">
+            {side === 'packages' ? <IconButton size="sm" icon="refresh" label={t('Refresh')} tooltip={t('Refresh packages')} disabled={read(pubLoading)} onPress={() => void loadPackages()} /> : null}
+            <IconButton size="sm" icon="close" label={t('Back to the tabs')} tooltip={t('Back to the tabs')} onPress={() => set(tab, 'run')} />
+          </Row>
         </Row>
       ) : null}
-      {side === 'problems' ? <ProblemsTab /> : side === 'settings' ? <SettingsTab /> : (
-        <Tabs label={t('Flutter areas')} value={read(tab)} onChange={(v) => { set(tab, v); if (v === 'build') void loadSigning(read(buildKind)) }}>
+      {side === 'problems' ? <ProblemsTab /> : side === 'settings' ? <SettingsTab /> : side === 'packages' ? <PackagesView /> : (
+        /* Two short rows instead of one long strip: five tabs in Russian did not fit the narrow sidebar. */
+        <Stack gap="none">
+        <Tabs label={t('Flutter areas')} value={['run', 'build', 'tests'].includes(area) ? area : ''} onChange={changeTab}>
           <Tab value="run" label={t('Run')}><RunTab /></Tab>
           <Tab value="build" label={t('Build')}><BuildTab /></Tab>
+          <Tab value="tests" label={t('Tests')}><TestsTab /></Tab>
+        </Tabs>
+        <Tabs label={t('More areas')} value={['devtools', 'tools'].includes(area) ? area : ''} onChange={changeTab}>
           <Tab value="devtools" label="DevTools"><DevToolsTab /></Tab>
           <Tab value="tools" label={t('Tools')}><ToolsTab /></Tab>
         </Tabs>
+        </Stack>
       )}
     </Stack>
   )

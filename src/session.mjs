@@ -1,6 +1,6 @@
 import { exec, execFile, spawn } from 'node:child_process'
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { basename, dirname, join, relative } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
 import {
@@ -21,6 +21,8 @@ import { dartCommand, flutterCommand, SDK_MODES } from './sdk.mjs'
 import { configuredDevice, launchConfigurations as parseLaunchConfigurations, shellQuote, updateLaunchDocument } from './launch.mjs'
 import { FlutterMachine } from './machine.mjs'
 import { releaseChecks as signingChecks } from './signing.mjs'
+import { TestRun, findTestFiles, testPlan } from './tests.mjs'
+import { parseOutdated, pubPlan } from './pub.mjs'
 import { refreshMode } from './agent.mjs'
 import { launchPlan } from './launch-plan.mjs'
 import { buildPlan, LocalBuild } from './build.mjs'
@@ -146,6 +148,7 @@ export function createSession(orca, onChange, spawnFlutter = spawn, onLaunch = n
   let device = null
   const runs = new Map()
   const builds = new Map()
+  const testRuns = new Map()
   const building = (id) => ['building', 'cancelling'].includes(builds.get(id)?.state)
   const lastKind = new Map()
   const launching = new Set()
@@ -192,6 +195,7 @@ export function createSession(orca, onChange, spawnFlutter = spawn, onLaunch = n
       build: builds.get(workspaceId)?.snapshot() ?? null,
       state: run?.state ?? 'idle', progress: run?.progress ?? '', error: output?.error ?? '',
       canRerun: lastKind.has(workspaceId),
+      tests: testRuns.get(workspaceId)?.snapshot() ?? null,
       logs: output?.logs.slice(-25).map((line) => line.slice(0, 400)) ?? [],
       session: run ? { title: run.title, device: run.device, mode: run.mode, canReload: run.supportsRestart !== false } : null
     }
@@ -415,6 +419,45 @@ export function createSession(orca, onChange, spawnFlutter = spawn, onLaunch = n
     return { workspaceId: ws.id, target, checks: ws.path ? signingChecks(ws.path, target) : [] }
   }
 
+  // Test files of the package, and the last or running test run; the tree comes from the reporter while it runs.
+  async function tests() {
+    const ws = await focusedWorkspace(orca)
+    return { workspaceId: ws.id, files: ws.path ? findTestFiles(ws.path) : [], run: testRuns.get(ws.id)?.snapshot() ?? null }
+  }
+
+  async function startTests(input) {
+    const ws = await focusedWorkspace(orca)
+    if (!ws.path || !packageName() || ws.id !== input?.workspaceId || packageName() !== input.packageName) throw new Error('Project changed. Refresh and try again.')
+    const current = testRuns.get(ws.id)
+    if (current?.state === 'running' || current?.state === 'cancelling') throw new Error('Tests are already running in this workspace.')
+    const plan = testPlan({ ...input.scope, coverage: input.coverage === true, device: input.device ?? null, sdk: ws.flutter })
+    const run = new TestRun(plan, { root: ws.path, start: spawnFlutter, notify: () => {
+      if (workspaceId === ws.id && testRuns.get(ws.id) === run) onChange()
+    } })
+    testRuns.set(ws.id, run)
+    run.start()
+    return run.snapshot()
+  }
+
+  function cancelTests(id) {
+    if (!id || id !== workspaceId || testRuns.get(id)?.state !== 'running') throw new Error('No tests are running in this workspace.')
+    testRuns.get(id).cancel()
+    return testRuns.get(id).snapshot()
+  }
+
+  // Dependencies as pub sees them; the commands that change them run in a terminal the person watches.
+  async function pubOutdated() {
+    const ws = await focusedWorkspace(orca)
+    if (!ws.path) throw new Error('Select a local Flutter project first.')
+    const { stdout } = await runHere(`${ws.flutter} pub outdated --json`, ws, { timeout: 110_000 })
+    return { workspaceId: ws.id, packages: parseOutdated(stdout) }
+  }
+
+  async function pub(action, input) {
+    await focusedWorkspace(orca)
+    return runCommand(pubPlan(action, input))
+  }
+
   async function startBuild(input) {
     const ws = await focusedWorkspace()
     const name = preferences.get(ws.id)?.configuration ?? null
@@ -521,13 +564,15 @@ export function createSession(orca, onChange, spawnFlutter = spawn, onLaunch = n
   // The panel sends the path, so only files inside the focused workspace are opened.
   async function openFile(file) {
     const ws = await focusedWorkspace(orca)
-    if (!ws.path || typeof file !== 'string' || !isInside(ws.path, file)) {
+    // Test and problem locations are package-relative; anything else must already be inside the workspace.
+    const absolute = typeof file === 'string' && !isAbsolute(file) ? resolve(ws.path ?? '.', file) : file
+    if (!ws.path || typeof absolute !== 'string' || !isInside(ws.path, absolute)) {
       throw new Error('That file is not in the focused workspace')
     }
-    const shown = relative(ws.path, file).replaceAll('\\', '/')
+    const shown = relative(ws.path, absolute).replaceAll('\\', '/')
     // shortcut: the docs do not say whether editor.open takes an absolute or a workspace-relative path; try both.
     try {
-      await orca.host.call('editor.open', { workspaceId: ws.id, path: file })
+      await orca.host.call('editor.open', { workspaceId: ws.id, path: absolute })
     } catch {
       await orca.host.call('editor.open', { workspaceId: ws.id, path: shown })
     }
@@ -886,6 +931,7 @@ export function createSession(orca, onChange, spawnFlutter = spawn, onLaunch = n
 
   function dispose() {
     for (const build of builds.values()) build.cancel()
+    for (const run of testRuns.values()) run.cancel()
     for (const run of runs.values()) if (!run.done) run.signal('SIGTERM')
     if (preview) killTree(preview.child.pid)
     tooling?.then((t) => t.stop()).catch(() => {})
@@ -909,6 +955,11 @@ export function createSession(orca, onChange, spawnFlutter = spawn, onLaunch = n
     startBuild,
     cancelBuild,
     releaseChecks,
+    tests,
+    startTests,
+    cancelTests,
+    pubOutdated,
+    pub,
     writeLaunchConfiguration,
     control,
     reloadForSave,

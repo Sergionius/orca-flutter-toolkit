@@ -54,10 +54,11 @@ Select a local Flutter workspace, a Git worktree or a plain folder. The state an
 
 - **Run**: package (in a monorepo), configuration, device and mode, Attach and Rerun, recent output in **Run output**, emulators and platforms.
 - **Build**: local APK, App Bundle and IPA builds.
+- **Tests**: the test files of the package; **Run all tests** streams `flutter test --machine` into a tree of files, groups and tests with pass/fail/skip marks, durations, messages and stack traces. Select a test to run only it, open its file, or rerun what failed. With **Collect coverage** the run also shows line coverage per file (a fresh LCOV report each time). Integration tests run on a device you pick.
 - **DevTools**: DevTools pages and the DevTools extensions of your packages.
 - **Tools**: debug, project, test and SDK actions.
 
-**Problems** (analyzer results with a filter for errors, warnings and info) and **Settings** (the plugin settings below, applied immediately) open from the icons in the header.
+**Packages** (your direct and dev dependencies as `pub outdated` sees them: the version in the lockfile, the latest, whether `pub upgrade` can reach it or only `--major-versions`, discontinued, retracted or advisory flags; upgrade, remove and add run `pub` in a terminal), **Problems** (analyzer results with a filter for errors, warnings and info) and **Settings** (the plugin settings below, applied immediately) open from the icons in the header.
 
 The panel follows the Orca interface language (English or Russian); `panelLanguage` forces one. The managed processes belong to the plugin worker, not a terminal: stop them before reloading the plugin. Sessions are not restored across worker restarts.
 

@@ -1,0 +1,21 @@
+{"protocolVersion":"0.1.1","runnerVersion":null,"pid":23814,"type":"start","time":0}
+{"suite":{"id":0,"platform":"vm","path":"/project/test/widget_test.dart"},"type":"suite","time":0}
+{"test":{"id":1,"name":"loading /project/test/widget_test.dart","suiteID":0,"groupIDs":[],"metadata":{"skip":false,"skipReason":null},"line":null,"column":null,"url":null},"type":"testStart","time":0}
+{"count":1,"time":3,"type":"allSuites"}
+
+[{"event":"test.startedProcess","params":{"vmServiceUri":"http://127.0.0.1:64723/Li3hgzchyHA=/"}}]
+{"testID":1,"result":"success","skipped":false,"hidden":true,"type":"testDone","time":7587}
+{"group":{"id":2,"suiteID":0,"parentID":null,"name":"","metadata":{"skip":false,"skipReason":null},"testCount":4,"line":null,"column":null,"url":null},"type":"group","time":7589}
+{"group":{"id":3,"suiteID":0,"parentID":2,"name":"counter","metadata":{"skip":false,"skipReason":null},"testCount":3,"line":5,"column":3,"url":"file:///project/test/widget_test.dart"},"type":"group","time":7589}
+{"test":{"id":4,"name":"counter starts at zero","suiteID":0,"groupIDs":[2,3],"metadata":{"skip":false,"skipReason":null},"line":6,"column":5,"url":"file:///project/test/widget_test.dart"},"type":"testStart","time":7589}
+{"testID":4,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":7601}
+{"test":{"id":5,"name":"counter fails on purpose","suiteID":0,"groupIDs":[2,3],"metadata":{"skip":false,"skipReason":null},"line":7,"column":5,"url":"file:///project/test/widget_test.dart"},"type":"testStart","time":7602}
+{"testID":5,"error":"Expected: <2>\n  Actual: <1>\n","stackTrace":"package:matcher                                     expect\npackage:flutter_test/src/widget_tester.dart 473:18  expect\ntest/widget_test.dart 7:35                          main.<fn>.<fn>\n","isFailure":true,"type":"error","time":7615}
+{"testID":5,"result":"failure","skipped":false,"hidden":false,"type":"testDone","time":7616}
+{"test":{"id":6,"name":"counter skipped","suiteID":0,"groupIDs":[2,3],"metadata":{"skip":true,"skipReason":"later"},"line":8,"column":5,"url":"file:///project/test/widget_test.dart"},"type":"testStart","time":7616}
+{"testID":6,"messageType":"skip","message":"Skip: later","type":"print","time":7616}
+{"testID":6,"result":"success","skipped":true,"hidden":false,"type":"testDone","time":7617}
+{"test":{"id":7,"name":"top level passes","suiteID":0,"groupIDs":[2],"metadata":{"skip":false,"skipReason":null},"line":10,"column":3,"url":"file:///project/test/widget_test.dart"},"type":"testStart","time":7617}
+{"testID":7,"messageType":"print","message":"hello from test","type":"print","time":7619}
+{"testID":7,"result":"success","skipped":false,"hidden":false,"type":"testDone","time":7619}
+{"success":false,"type":"done","time":8229}

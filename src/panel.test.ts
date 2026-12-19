@@ -10,6 +10,11 @@ function hostWith(requests: Record<string, unknown>, settings?: Record<string, u
   const defaults: Record<string, unknown> = {
     'flutter.context': snapshot,
     'flutter.cancelBuild': {},
+    'flutter.cancelTests': () => ({}),
+    'flutter.tests': { workspaceId: 'app', files: ['test/widget_test.dart'], run: null },
+    'flutter.pubOutdated': { workspaceId: 'app', packages: [] },
+    'flutter.pub': () => ({ message: 'flutter pub upgrade dio' }),
+    'flutter.startTests': () => ({ state: 'running', files: [], summary: { total: 0, passed: 0, failed: 0, skipped: 0, running: 0, time: null }, coverage: null, logs: [], failed: [], scope: { name: null, files: null, failed: 0, coverage: false, device: null } }),
     'flutter.devices': { ...snapshot, devices: [{ id: 'ios', name: 'iPhone' }] },
     'flutter.launchConfigurations': { workspaceId: 'app', configurations: [] },
     'flutter.emulators': { emulators: [] },
@@ -78,10 +83,10 @@ test('build tab sends the chosen artifact and cancels; other tabs stay reachable
     await ui.post('flutter.state', { ...snapshot, build: { state: 'cancelling', target: 'aab', mode: 'release', logs: ['Running Gradle'], directory: null } })
     assert.ok(ui.find({ type: 'Badge', text: 'Cancelling' }))
     assert.deepEqual(calls.find((call) => call.name === 'flutter.cancelBuild'), { name: 'flutter.cancelBuild', input: { workspaceId: 'app' } }, JSON.stringify({ calls, summary: ui.summary(), tree: ui.tree() }))
-    await ui.select({ type: 'Tabs' }, 'devtools')
+    await ui.select({ type: 'Tabs', label: 'More areas' }, 'devtools')
     assert.equal(ui.find({ text: 'Running Gradle' }), null)
     assert.ok(ui.find({ type: 'ListItem', label: 'Flutter Inspector' })?.props.disabled)
-    await ui.select({ type: 'Tabs' }, 'tools')
+    await ui.select({ type: 'Tabs', label: 'More areas' }, 'tools')
     assert.equal(ui.find({ type: 'ListItem', label: 'Flutter Doctor' }), null, 'the SDK group starts collapsed')
     await ui.toggle({ type: 'Collapsible', label: 'SDK' })
     assert.ok(ui.find({ type: 'ListItem', label: 'Flutter Doctor' }))
@@ -336,5 +341,92 @@ test('a folder workspace whose change event carries no id still shows what the w
     await ui.emit('workspace.changed', { context: null })
     assert.ok(ui.find({ text: /No Flutter project/ }))
     assert.deepEqual(ui.errors, [])
+  } finally { ui.unmount() }
+})
+
+const TEST_RUN = {
+  state: 'failed', failed: ['counter fails on purpose'], logs: ['Running tests…'],
+  summary: { total: 4, passed: 2, failed: 1, skipped: 1, running: 0, time: 8229 },
+  coverage: { files: [{ path: 'lib/main.dart', lines: 4, hit: 1, percent: 25 }], lines: 4, hit: 1, percent: 25 },
+  scope: { name: null, files: null, failed: 0, coverage: true, device: null },
+  files: [{
+    key: 's0', kind: 'file', name: 'test/widget_test.dart', file: 'test/widget_test.dart', line: null, children: [
+      { key: 'g3', kind: 'group', name: 'counter', fullName: 'counter', file: 'test/widget_test.dart', line: 5, children: [
+        { key: 't4', kind: 'test', name: 'counter starts at zero', file: 'test/widget_test.dart', line: 6, state: 'passed', duration: 12, error: null, stack: null, prints: [] },
+        { key: 't5', kind: 'test', name: 'counter fails on purpose', file: 'test/widget_test.dart', line: 7, state: 'failed', duration: 8, error: 'Expected: <2>\n  Actual: <1>\n', stack: 'test/widget_test.dart 7:35', prints: [] },
+        { key: 't6', kind: 'test', name: 'counter skipped', file: 'test/widget_test.dart', line: 8, state: 'skipped', duration: null, error: null, stack: null, prints: [{ kind: 'skip', text: 'Skip: later' }], skip: 'later' }
+      ] },
+      { key: 't7', kind: 'test', name: 'top level passes', file: 'test/widget_test.dart', line: 11, state: 'passed', duration: 3, error: null, stack: null, prints: [{ kind: 'print', text: 'hello from test' }] }
+    ]
+  }]
+}
+
+test('the tests tab runs all or failed tests, shows the tree with results and runs one test from it', async () => {
+  const { host, calls } = hostWith({ 'flutter.startTests': (input: unknown) => input })
+  const ui = await mount(panel, { host })
+  try {
+    await ui.emit('workspace.changed', { context })
+    await ui.select({ type: 'Tabs' }, 'tests')
+    assert.ok(ui.find({ text: '1 test files. Run them to see the tree.' }))
+    await ui.press({ type: 'Button', text: 'Run all tests' })
+    assert.deepEqual(calls.find((call) => call.name === 'flutter.startTests')?.input, { workspaceId: 'app', packageName: '.', scope: {}, coverage: false, device: null })
+    await ui.post('flutter.state', { ...snapshot, tests: TEST_RUN })
+    assert.ok(ui.find({ text: '2 passed · 1 failed · 1 skipped · 4 tests' }))
+    assert.ok(ui.find({ type: 'Tree', label: 'Tests' }))
+    const items = JSON.stringify(ui.find({ type: 'Tree', label: 'Tests' })?.props.items)
+    assert.ok(items.includes('"label":"starts at zero"'), 'the group prefix is not repeated inside the group')
+    assert.equal(items.includes('counter starts at zero'), false)
+    assert.ok(items.includes('"label":"top level passes"'))
+    assert.ok(items.includes('"label":"fails on purpose","description":"failed · 8 ms"'))
+    assert.ok(items.includes('"label":"test/widget_test.dart","description":"3/4"'))
+    await ui.selectItem({ type: 'Tree', label: 'Tests' }, 't5')
+    assert.ok(ui.find({ type: 'Collapsible', label: 'Selected test' }))
+    assert.ok(ui.find({ text: /Expected: <2> Actual: <1>/ }))
+    assert.ok(ui.find({ text: 'test/widget_test.dart 7:35' }))
+    await ui.press({ type: 'Button', text: 'Run this test' })
+    assert.deepEqual(calls.filter((call) => call.name === 'flutter.startTests').at(-1)?.input.scope, { files: ['test/widget_test.dart'], name: 'counter fails on purpose' })
+    await ui.press({ type: 'Button', text: 'Rerun failed' })
+    assert.deepEqual(calls.filter((call) => call.name === 'flutter.startTests').at(-1)?.input.scope, { failed: ['counter fails on purpose'] })
+    assert.ok(ui.find({ type: 'Collapsible', label: 'Coverage 25%' }))
+    await ui.toggle({ type: 'Collapsible', label: 'Coverage 25%' })
+    assert.ok(ui.find({ type: 'ListItem', label: 'lib/main.dart' }))
+    assert.ok(ui.find({ text: '1 of 4 lines covered' }))
+    await ui.post('flutter.state', { ...snapshot, tests: { ...TEST_RUN, state: 'running', summary: { ...TEST_RUN.summary, running: 1 }, failed: [] } })
+    assert.equal(ui.find({ type: 'Button', text: 'Run all tests' })?.props.disabled, true)
+    assert.ok(ui.find({ type: 'Button', text: 'Cancel' }))
+    await ui.press({ type: 'Button', text: 'Cancel' })
+    assert.ok(calls.some((call) => call.name === 'flutter.cancelTests'))
+    assert.deepEqual(ui.errors, [])
+    assert.deepEqual(ui.warnings, [])
+  } finally { ui.unmount() }
+})
+
+test('the packages view lists dependencies, runs pub in a terminal and refreshes', async () => {
+  const packages = [{ name: 'dio', dev: false, current: '5.8.0', upgradable: '5.9.0', latest: '5.9.0', update: 'compatible', discontinued: false, replacedBy: null, retracted: false, advisory: false },
+    { name: 'lints', dev: true, current: '4.0.0', upgradable: '4.0.0', latest: '5.1.0', update: 'major', discontinued: false, replacedBy: null, retracted: false, advisory: true }]
+  const { host, calls } = hostWith({ 'flutter.pubOutdated': () => ({ workspaceId: 'app', packages }) })
+  const ui = await mount(panel, { host })
+  try {
+    await ui.emit('workspace.changed', { context })
+    await ui.press({ type: 'IconButton', label: 'Packages' })
+    assert.ok(calls.some((call) => call.name === 'flutter.pubOutdated'))
+    assert.ok(ui.find({ type: 'ListItem', label: 'dio', text: /5\.8\.0 → 5\.9\.0/ }))
+    assert.ok(ui.find({ type: 'ListItem', label: 'lints', text: /4\.0\.0 → 5\.1\.0 · dev, security advisory/ }))
+    await ui.press({ type: 'ListItem', label: 'dio' })
+    assert.ok(ui.find({ type: 'Button', text: 'Upgrade' }))
+    assert.equal(ui.find({ type: 'Button', text: 'Upgrade to latest major' }), null)
+    await ui.press({ type: 'ListItem', label: 'lints' })
+    assert.ok(ui.find({ type: 'Button', text: 'Upgrade to latest major' }))
+    await ui.press({ type: 'Button', text: 'Upgrade to latest major' })
+    assert.deepEqual(calls.find((call) => call.name === 'flutter.pub')?.input, { action: 'major', names: ['lints'], dev: false })
+    await ui.type({ type: 'Input', label: 'Add a package' }, 'build_runner')
+    await ui.toggle({ type: 'Checkbox', label: 'Add as a dev dependency' })
+    await ui.press({ type: 'IconButton', label: 'Add' })
+    assert.deepEqual(calls.filter((call) => call.name === 'flutter.pub').at(-1)?.input, { action: 'add', names: ['build_runner'], dev: true })
+    assert.ok(ui.find({ text: 'flutter pub upgrade dio' }))
+    await ui.press({ type: 'IconButton', label: 'Back to the tabs' })
+    assert.ok(ui.find({ type: 'Tabs', label: 'Flutter areas' }))
+    assert.deepEqual(ui.errors, [])
+    assert.deepEqual(ui.warnings, [])
   } finally { ui.unmount() }
 })
