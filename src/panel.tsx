@@ -179,6 +179,8 @@ const widgetSelected = atom<string | null>(null)
 const widgetExpanded = atom<string[]>([])
 type LogStream = { state: string; source: string; lines: string[]; dropped: number; error: string }
 const logStream = atom<LogStream | null>(null)
+type SdkInfo = { workspaceId: string; sdk: { frameworkVersion: string | null; channel: string | null; dartSdkVersion: string | null; devToolsVersion: string | null; flutterRoot: string | null } | null; fvm: { pinned: boolean; version: string | null; root: string | null } }
+const sdkInfoData = atom<SdkInfo | null>(null)
 const session = atom<Snapshot['session']>(null)
 const project = atom<Project>({ platforms: [], extensions: [] })
 const problems = atom<Problem[] | null>(null)
@@ -1159,6 +1161,28 @@ function ToolsTab() {
     (await plugin.request('flutter.stopLogStream', { workspaceId }, { timeoutMs: 30000 })).message)
   return (
     <Stack gap="xs">
+      <Collapsible title={t('SDK info')}>
+        <Button size="sm" variant="outline" onPress={() => void guarded(async () => {
+          const request = generation
+          const found = await plugin.request('flutter.sdkInfo', {}, { timeoutMs: 90000 })
+          if (request === generation && found.workspaceId === workspaceId) set(sdkInfoData, found)
+        })}>{t('Show SDK info')}</Button>
+        {(() => { const info = read(sdkInfoData); if (!info) return null
+          const sdk = info.sdk
+          const lines = sdk ? [
+            sdk.frameworkVersion ? `Flutter ${sdk.frameworkVersion}${sdk.channel ? ` · ${sdk.channel}` : ''}` : null,
+            sdk.dartSdkVersion ? `Dart ${sdk.dartSdkVersion}` : null,
+            sdk.devToolsVersion ? `DevTools ${sdk.devToolsVersion}` : null
+          ].filter(Boolean) : []
+          return <Stack gap="none">
+            {sdk ? <Text size="xs">{lines.join(' · ')}{sdk.flutterRoot ? `\n${sdk.flutterRoot}` : ''}</Text> : <Text tone="warning" size="xs">{t('flutter --version --machine did not answer with data.')}</Text>}
+            <Text muted size="xs">{info.fvm.pinned
+              ? (info.fvm.version ? t('FVM pins this project to {version}.', { version: info.fvm.version }) : t('FVM is active, but the pin has no readable version.'))
+              : t('This SDK is not pinned by FVM.')}</Text>
+            <Text muted size="xs">{t('Upgrades are not run for you: use Flutter Upgrade or FVM in your terminal.')}</Text>
+          </Stack>
+        })()}
+      </Collapsible>
       <Collapsible title={t('Native logs')}>
         <Text muted size="xs">{t('On-demand snapshot of device errors; may include other apps. Never sent to an agent.')}</Text>
         <Row gap="xs">

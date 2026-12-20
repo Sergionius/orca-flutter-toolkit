@@ -31,6 +31,7 @@ import { locationPlan } from './device-tools.mjs'
 import { deviceLogPlan, nativeLogLines } from './device-logs.mjs'
 import { logStreamPlan, NativeLogStream } from './log-stream.mjs'
 import { fetchWidgetTree } from './widgets.mjs'
+import { fvmPin, parseSdkVersion } from './sdk-info.mjs'
 import { avdCreatePlan, installedImages } from './avd.mjs'
 import { launchPlan } from './launch-plan.mjs'
 import { buildPlan, LocalBuild } from './build.mjs'
@@ -507,6 +508,14 @@ export function createSession(orca, onChange, spawnFlutter = spawn, onLaunch = n
     if (!stream || stream.state === 'stopped') throw new Error('No log stream is running in this workspace.')
     stream.stop()
     return 'Log stream stopped. The lines stay until the next stream.'
+  }
+
+  // Read-only SDK facts for the Tools tab; upgrade and doctor stay terminal commands.
+  async function sdkInfo() {
+    const ws = await focusedWorkspace(orca)
+    if (!ws.path) throw new Error('Select a local Flutter project first.')
+    const { stdout } = await runHere(`${ws.flutter} --version --machine`, ws, { timeout: 90_000 })
+    return { workspaceId: ws.id, sdk: parseSdkVersion(stdout), fvm: fvmPin(ws.path) }
   }
 
   // Read-only signing checks for a store release target; a warning, not a certificate.
@@ -1112,6 +1121,7 @@ export function createSession(orca, onChange, spawnFlutter = spawn, onLaunch = n
     widgetTree,
     startLogStream,
     stopLogStream,
+    sdkInfo,
     startRun,
     startBuild,
     cancelBuild,

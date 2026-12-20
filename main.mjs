@@ -150,6 +150,7 @@ export default async function activate(orca) {
   orca.panels.handle('flutter.widgetTree', () => session.widgetTree())
   orca.panels.handle('flutter.startLogStream', (input) => session.startLogStream(input))
   orca.panels.handle('flutter.stopLogStream', ({ workspaceId }) => session.stopLogStream(workspaceId))
+  orca.panels.handle('flutter.sdkInfo', () => session.sdkInfo())
   orca.panels.handle('flutter.openDevToolsPage', ({ page }) => panelAction(() => session.openDevToolsPage({ page })))
   orca.panels.handle('flutter.project', (input) => session.project(input?.platformTypes))
   orca.panels.handle('flutter.enablePlatform', async ({ platform }) => ({ message: await session.enablePlatform(platform) }))
