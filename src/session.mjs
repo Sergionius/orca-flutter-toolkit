@@ -29,6 +29,7 @@ import { buildTargets, rememberBuild } from './build.mjs'
 import { auditArb } from './arb.mjs'
 import { locationPlan } from './device-tools.mjs'
 import { deviceLogPlan, nativeLogLines } from './device-logs.mjs'
+import { fetchWidgetTree } from './widgets.mjs'
 import { avdCreatePlan, installedImages } from './avd.mjs'
 import { launchPlan } from './launch-plan.mjs'
 import { buildPlan, LocalBuild } from './build.mjs'
@@ -150,7 +151,7 @@ function runHere(command, ws, { timeout = 60_000 } = {}) {
 }
 
 // Inactive workspaces keep their own Flutter process. Only the focused one updates the panel.
-export function createSession(orca, onChange, spawnFlutter = spawn, onLaunch = null, deviceCommands = {}) {
+export function createSession(orca, onChange, spawnFlutter = spawn, onLaunch = null, deviceCommands = {}, widgetConnect = null) {
   let device = null
   const runs = new Map()
   const builds = new Map()
@@ -954,6 +955,16 @@ export function createSession(orca, onChange, spawnFlutter = spawn, onLaunch = n
     return `${name}: ${await toggleVm(uri, name)}`
   }
 
+  // Read-only widget summary tree of the running app; the source jump happens in the panel via openFile.
+  async function widgetTree() {
+    const run = activeRun()
+    const uri = run?.links.vmService
+    if (!uri) throw new Error('Nothing is running. Run the app first.')
+    if (run.mode === 'release') throw new Error('The widget tree needs a debug or profile run.')
+    const tree = await fetchWidgetTree(uri, widgetConnect ? { connect: widgetConnect } : {})
+    return { workspaceId, truncated: tree.truncated, nodes: tree.nodes, root: tree.root }
+  }
+
   // Dart-Code dart.rerunLastDebugSession: stop the run (if any) and start the same kind again.
   async function rerun() {
     const id = workspaceId
@@ -1070,6 +1081,7 @@ export function createSession(orca, onChange, spawnFlutter = spawn, onLaunch = n
     prepareAvd,
     setGps,
     deviceLogs,
+    widgetTree,
     startRun,
     startBuild,
     cancelBuild,

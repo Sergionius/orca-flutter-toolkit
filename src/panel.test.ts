@@ -463,6 +463,37 @@ test('a folder workspace whose change event carries no id still shows what the w
   } finally { ui.unmount() }
 })
 
+test('the widget tree loads from the running app and opens a node source', async () => {
+  const tree = { workspaceId: 'app', truncated: false, nodes: 3, root: { name: 'RootWidget', children: [
+    { name: 'MainApp', file: 'lib/main.dart', line: 4, children: [{ name: 'Text', file: 'lib/other.dart', line: 9 }] }
+  ] } }
+  const { host, calls } = hostWith({
+    'flutter.widgetTree': () => tree,
+    'flutter.openFile': () => ({ message: 'Opened lib/main.dart' })
+  })
+  const ui = await mount(panel, { host })
+  try {
+    await ui.emit('workspace.changed', { context })
+    await ui.select({ type: 'Tabs', label: 'More areas' }, 'devtools')
+    await ui.toggle({ type: 'Collapsible', label: 'Widget tree' })
+    assert.equal(ui.find({ type: 'Button', text: 'Load widget tree' })?.props.disabled, true, 'nothing is running yet')
+    await ui.post('flutter.state', { ...snapshot, state: 'running', session: { title: 'Run', device: 'iPhone', mode: 'debug', canReload: true } })
+    assert.equal(ui.find({ type: 'Button', text: 'Load widget tree' })?.props.disabled, false)
+    await ui.press({ type: 'Button', text: 'Load widget tree' })
+    assert.deepEqual(calls.find((call) => call.name === 'flutter.widgetTree')?.input, { workspaceId: 'app' })
+    const treeView = ui.find({ type: 'Tree', label: 'Widget tree' })
+    assert.ok(treeView, 'the tree renders after loading')
+    assert.ok(JSON.stringify(treeView?.props.items).includes('"label":"MainApp","description":"main.dart:4"'))
+    assert.ok(ui.find({ text: '3 nodes' }))
+    // Opening the source goes through the worker, which refuses paths outside the workspace.
+    await ui.selectItem({ type: 'Tree', label: 'Widget tree' }, 'w0')
+    await ui.press({ type: 'Button', text: 'Open source' })
+    assert.deepEqual(calls.find((call) => call.name === 'flutter.openFile')?.input, { path: 'lib/main.dart' })
+    assert.deepEqual(ui.errors, [])
+    assert.deepEqual(ui.warnings, [])
+  } finally { ui.unmount() }
+})
+
 const TEST_RUN = {
   state: 'failed', failed: ['counter fails on purpose'], logs: ['Running tests…'],
   summary: { total: 4, passed: 2, failed: 1, skipped: 1, running: 0, time: 8229 },

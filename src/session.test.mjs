@@ -3,6 +3,7 @@ import { EventEmitter } from 'node:events'
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { PassThrough } from 'node:stream'
 import test from 'node:test'
 import { createSession } from './session.mjs'
@@ -43,7 +44,7 @@ async function fixture(t, options = {}) {
     const proc = child()
     children.push(proc)
     return proc
-  }, null, options.deviceCommands)
+  }, null, options.deviceCommands, options.widgetConnect ?? null)
   await session.init()
   t.after(() => children.forEach((c) => c.close()))
   return { session, children, root, focus(id) { workspaceId = id; session.focus(id) } }
@@ -191,6 +192,45 @@ test('double Run is guarded and failed builds free the slot without parsing logs
   children[1].ready('new')
   children[0].event('app.stop')
   assert.equal(session.snapshot().state, 'running')
+})
+
+test('the widget summary tree comes from the focused running app only', async (t) => {
+  // A scripted VM service connection, in the shape recorded on a live app.
+  const calls = []
+  const client = {
+    call: (method, params) => {
+      calls.push({ method, params })
+      if (method === 'getVM') return Promise.resolve({ isolates: [{ id: 'i1' }] })
+      if (method === 'getIsolate') return Promise.resolve({ extensionRPCs: ['ext.flutter.inspector.getRootWidgetSummaryTree'] })
+      if (method === 'ext.flutter.inspector.isWidgetTreeReady') return Promise.resolve({ result: true })
+      if (method === 'ext.flutter.inspector.getRootWidgetSummaryTree') {
+        return Promise.resolve({ result: { description: '[root]', creationLocation: { name: 'RootWidget' }, children: [
+          { description: 'MainApp', creationLocation: { name: 'MainApp', file: pathToFileURL(join(root, 'lib/main.dart')).href, line: 4 }, children: [] }
+        ] } })
+      }
+      return Promise.resolve({})
+    },
+    close: () => {}
+  }
+  const { session, children, root } = await fixture(t, { widgetConnect: async () => client })
+  await assert.rejects(session.widgetTree(), /Nothing is running/)
+  await session.startRun()
+  children[0].ready('app-A')
+  children[0].event('app.debugPort', { appId: 'app-A', wsUri: 'ws://127.0.0.1:1234/private/ws' })
+  const result = await session.widgetTree()
+  assert.equal(result.workspaceId, 'A')
+  assert.equal(result.truncated, false)
+  assert.equal(result.root.name, 'RootWidget')
+  const main = result.root.children[0]
+  assert.equal(main.file, join(root, 'lib/main.dart'))
+  assert.equal(main.line, 4)
+  assert.match(calls.find(({ method }) => method === 'ext.flutter.inspector.isWidgetTreeReady').params.objectGroup, /^oft-/)
+  // Release has no widget tree: the inspector is not compiled into release builds.
+  children[0].close()
+  await session.startRun('runRelease')
+  children[1].ready('app-B', 'release')
+  children[1].event('app.debugPort', { appId: 'app-B', wsUri: 'ws://127.0.0.1:1234/private/ws' })
+  await assert.rejects(session.widgetTree(), /debug or profile/)
 })
 
 test('two workspaces can run and acknowledge reload and restart independently', async (t) => {
