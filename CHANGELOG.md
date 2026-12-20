@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.0
+
+- **DevTools**: a read-only widget summary tree of the running app. Load it, expand the top levels, and open a node's source file; nodes outside the workspace keep their location but never open. Bounded to 1200 nodes with an honest truncation mark; the inspector object group is disposed even when parsing fails.
+- **Tools**: native errors of the selected emulator can stream live until you stop them (or the device leaves). The worker owns the subprocess, the buffer keeps the newest 500 lines and counts dropped ones, and the same redaction as the on-demand snapshot applies. Device logs are still never sent to an agent.
+- **Tools**: read-only SDK facts — Flutter, Dart and DevTools versions with the FVM pin of the project (`.fvmrc` or the legacy config, inherited from a monorepo root). Upgrades are not run for you; Flutter Upgrade and FVM stay terminal commands.
+
 ## 1.2.0
 
 - **Build**: local Web, iOS app, macOS, Linux and Windows targets when supported by the host and the project's platform folder, alongside APK, App Bundle and IPA. Recent builds are kept per workspace and package with a verified output directory; selecting a past target does not start a build. Open a verified build folder or start again explicitly with the current configuration.
