@@ -6,7 +6,7 @@
 
 Run Flutter apps in separate [Orca](https://orca.dev) workspaces, switch between them without losing a debug session, and see whether Flutter confirmed a reload or restart. Inspect apps with DevTools, [build locally](#local-build), or let a [local coding agent](#local-agents-macos-and-linux) request a refresh. No VS Code or AI account required.
 
-**Development preview.** Tested on macOS: two simultaneous `flutter-tester` sessions, an iOS Simulator and an Android emulator through the machine protocol (confirmed reload and restart), the agent CLI on a simulator, and local Android APK and App Bundle builds. A physical iPhone build succeeded; its launch was not verified from a terminal without Local Network permission. Signed IPA export is not verified.
+**Verification.** Tested on macOS: two managed app sessions, iOS Simulator and Android emulator runs with confirmed reload and restart, a physical iPhone run, local APK/App Bundle and Web builds, and emulator GPS commands. Windows and Linux builds, signed IPA export, and a successful macOS build on this Xcode installation are not verified; `flutter build macos --debug` failed with a conflicting deployment-target error in a temporary project.
 
 ## What it does
 
@@ -18,7 +18,7 @@ Run Flutter apps in separate [Orca](https://orca.dev) workspaces, switch between
 | Flutter sidebar | `Flutter: Open Sidebar` opens the same sidebar the VS Code extension shows (Debug Sessions, Devices, DevTools, DevTools Extensions) in a browser tab inside Orca, split to the right. DevTools draws it; the plugin provides the `Editor` service in the Dart Tooling Daemon (devices, debug sessions, select device, enable platform, hot reload and restart, open DevTools page, navigate to code). |
 | DevTools | Inspector, Performance, CPU Profiler, Memory, Network, Logging, App Size, Deep Links, DTD Tools and the extensions of your packages (`/<name>_ext`) open in a tab inside Orca, connected to the running app. The plugin starts its own DTD and DevTools server, and registers the app's VM service in DTD. |
 | Widget Preview | `Flutter: Start Widget Preview` runs `flutter widget-preview start --machine --web-server` wired to the same DTD and DevTools server, and opens it in a tab inside Orca. |
-| Devices | Device list from `flutter devices --machine` with the selected one marked, "Enable web/macos/android for this project" for the platforms of your devices and emulators that the project lacks (`flutter config --enable-<p>` if disabled, then `flutter create --platforms <p> --empty .`, as Dart-Code does), emulator list and launch. Pressing the device in the status bar switches to the next one. |
+| Devices | Device list from `flutter devices --machine` with the selected one marked, "Enable web/macos/android for this project" for the platforms of your devices and emulators that the project lacks (`flutter config --enable-<p>` if disabled, then `flutter create --platforms <p> --empty .`, as Dart-Code does), emulator list and launch. Installed Android system images, AVD creation command prepared for explicit terminal confirmation, and GPS presets for the selected emulator. Pressing the device in the status bar switches to the next one. |
 | Status bar | Selected device and run state (idle, starting, running, reloading, restarting). |
 | Problems | `dart analyze` results in a list. Clicking a problem opens the file. Dart Fix and Dart Format buttons. |
 | Project | Pub get, upgrade, outdated and add (and add dev), build_runner, gen-l10n, clean, get and clean for all projects, dart doc, tests and coverage, Flutter doctor, upgrade and create, open in Xcode and Android Studio, copy the VM service and DTD URIs. |
@@ -36,7 +36,7 @@ Install Orca 1.4.259 or newer and put Flutter or FVM on PATH. If switching from 
 orca plugin install Sergionius/orca-flutter-toolkit
 ```
 
-Or find **Flutter Toolkit** in Settings → Plugins, or on its [directory page](https://www.onorca.dev/plugins/Sergionius/orca-flutter-toolkit). Review the access Orca lists and approve it: the plugin runs its worker under your account to start Flutter, read your project and write `.vscode/launch.json` from the configuration editor. Only use it in trusted workspaces.
+Or find **Flutter Toolkit** in Settings → Plugins, or on its [directory page](https://orca.dev/plugins/sergionius/orca-flutter-toolkit). Review the access Orca lists and approve it: the plugin runs its worker under your account to start Flutter, read your project and write `.vscode/launch.json` from the configuration editor. Only use it in trusted workspaces.
 
 To run a development checkout instead:
 
@@ -53,10 +53,10 @@ Orca prints an approval fingerprint on the first call; after a change that adds 
 Select a local Flutter workspace, a Git worktree or a plain folder. The state and the **Run**, **Reload**, **Restart** and **Stop** controls stay at the top of the panel; everything else is in tabs:
 
 - **Run**: package (in a monorepo), configuration, device and mode, Attach and Rerun, recent output in **Run output**, emulators and platforms.
-- **Build**: local APK, App Bundle and IPA builds.
+- **Build**: local APK, App Bundle, IPA, iOS app, Web, macOS, Linux and Windows builds where the host and project support them, with recent build history per workspace and package. A past target must be started explicitly; verified output folders can be opened.
 - **Tests**: the test files of the package; **Run all tests** streams `flutter test --machine` into a tree of files, groups and tests with pass/fail/skip marks, durations, messages and stack traces. Select a test to run the tests whose full name contains its name (its file limits the run), open its file, or rerun what failed. When the package has `integration_test/` files, **Run host tests** and **Run integration tests** replace **Run all tests**, and integration tests need a device you pick first. With **Collect coverage** the run also shows line coverage per file (a fresh LCOV report each time). Integration tests run on a device you pick.
 - **DevTools**: DevTools pages and the DevTools extensions of your packages.
-- **Tools**: debug, project, test and SDK actions.
+- **Tools**: debug, project, test and SDK actions; audit of missing ARB localization keys, and on-demand native error snapshots for the selected emulator (device-wide on Android, not exported to agents).
 
 **Packages** (your direct and dev dependencies as `pub outdated` sees them: the version in the lockfile, the latest, whether `pub upgrade` can reach it or only `--major-versions`, discontinued, retracted or advisory flags; upgrade, remove and add run `pub` in a terminal), **Problems** (analyzer results with a filter for errors, warnings and info) and **Settings** (the plugin settings below, applied immediately) open from the icons in the header.
 
@@ -106,7 +106,7 @@ The optional [Flutter Agent Refresh](https://github.com/Sergionius/flutter-agent
 
 ## Local build
 
-Stop the current app, select a launch configuration if needed and expand **Local build**. Choose debug or release APK, release Android App Bundle, or release IPA (macOS with Xcode and signing configured). Before a release APK, App Bundle or IPA, the **Build** tab shows read-only signing checks: a release build type signed with the debug keystore, a missing `android/key.properties` or keystore file (common in fresh worktrees), signing values that come from the environment, or no iOS development team for the Release configuration. They read the Gradle and Xcode files only, never key passwords; a warning does not block the build and a pass does not prove the artifact can be published. Click **Build** to start, or **Cancel** while running. The panel shows recent output and the standard output directory. This is separate from the Run mode. The configuration supplies cwd, environment, pre-launch task, target, flavor, dart defines, build name and number; debugger and device flags are ignored. Review the project scripts before building. Flutter uses the project's signing settings. A successful local build does not verify store eligibility, upload anything or invoke CDT.
+Stop the current app, select a launch configuration if needed, and open the **Build** tab. Choose APK (debug/release), Android App Bundle or IPA (release), Web, iOS app, or a supported desktop target. Only targets available on this host are offered, and the project's platform folder must exist. Before a release APK, App Bundle or IPA, the tab shows read-only signing checks: a release build type signed with the debug keystore, a missing `android/key.properties` or keystore file (common in fresh worktrees), signing values that come from the environment, or no iOS development team for the Release configuration. They read the Gradle and Xcode files only, never key passwords; a warning does not block the build and a pass does not prove that the artifact can be published. Click **Start build**, or **Cancel** while running. The configuration supplies cwd, environment, pre-launch task, target, flavor, dart defines, build name and number; debugger and device flags are ignored. Pre-launch tasks receive that environment and stop after 10 minutes. Recent results are stored per workspace and package, without defines or raw logs; select a past target and press **Start build** to repeat using the *current* configuration, or open a verified output folder. Review project scripts before building. Flutter uses the project's signing settings. A successful local build does not verify store eligibility, upload anything or invoke CDT.
 
 ## Launch configurations
 

@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.0
+
+- **Build**: local Web, iOS app, macOS, Linux and Windows targets when supported by the host and the project's platform folder, alongside APK, App Bundle and IPA. Recent builds are kept per workspace and package with a verified output directory; selecting a past target does not start a build. Open a verified build folder or start again explicitly with the current configuration.
+- **Run & Build**: launch-configuration environment reaches pre-launch tasks; a task that runs longer than 10 minutes is stopped. The panel warns before starting one.
+- **Devices**: installed Android system images, an AVD creation command typed but **not run** in a terminal (review it and press Enter yourself), and confirmed GPS presets for a selected live Android emulator or iOS Simulator. No SDK packages are installed by the plugin.
+- **Tools**: read-only audit of Flutter ARB localization keys, and an on-demand, bounded snapshot of native errors from the selected emulator. Device logs can include other apps' data; they are not exported to agents, and redaction is not a guarantee of anonymity.
+
 ## 1.1.0
 
 - **Tests** tab: the test files of the package; **Run host tests** streams `flutter test --machine` into a tree of files, groups and tests with pass/fail/skip marks, durations, messages and stack traces. Run a test alone from the tree, open its file, rerun what failed. **Collect coverage** shows line coverage per file from a fresh LCOV report. With `integration_test/` files, **Run integration tests** runs them on a device you pick.
