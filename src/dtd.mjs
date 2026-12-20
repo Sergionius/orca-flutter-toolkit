@@ -69,8 +69,8 @@ export function killStale(pids) {
     try {
       const ours =
         process.platform === 'win32'
-          ? /^(cmd|dart|dartvm|dartaotruntime|fvm|flutter)\.(exe|bat)$/i.test(windowsImageName(pid))
-          : /tooling-daemon|devtools|widget-preview/.test(execFileSync('ps', ['-o', 'command=', '-p', String(pid)], { encoding: 'utf8' }))
+          ? /^(cmd|dart|dartvm|dartaotruntime|fvm|flutter|adb|xcrun)\.(exe|bat)$/i.test(windowsImageName(pid))
+          : /tooling-daemon|devtools|widget-preview|logcat|log stream/.test(execFileSync('ps', ['-o', 'command=', '-p', String(pid)], { encoding: 'utf8' }))
       if (ours) killTree(pid)
     } catch {
       // not running

@@ -29,6 +29,9 @@ import { buildTargets, rememberBuild } from './build.mjs'
 import { auditArb } from './arb.mjs'
 import { locationPlan } from './device-tools.mjs'
 import { deviceLogPlan, nativeLogLines } from './device-logs.mjs'
+import { logStreamPlan, NativeLogStream } from './log-stream.mjs'
+import { fetchWidgetTree } from './widgets.mjs'
+import { fvmPin, parseSdkVersion } from './sdk-info.mjs'
 import { avdCreatePlan, installedImages } from './avd.mjs'
 import { launchPlan } from './launch-plan.mjs'
 import { buildPlan, LocalBuild } from './build.mjs'
@@ -150,11 +153,12 @@ function runHere(command, ws, { timeout = 60_000 } = {}) {
 }
 
 // Inactive workspaces keep their own Flutter process. Only the focused one updates the panel.
-export function createSession(orca, onChange, spawnFlutter = spawn, onLaunch = null, deviceCommands = {}) {
+export function createSession(orca, onChange, spawnFlutter = spawn, onLaunch = null, deviceCommands = {}, widgetConnect = null) {
   let device = null
   const runs = new Map()
   const builds = new Map()
   const testRuns = new Map()
+  const logStreams = new Map()
   const building = (id) => ['building', 'cancelling'].includes(builds.get(id)?.state)
   const lastKind = new Map()
   const launching = new Set()
@@ -202,6 +206,7 @@ export function createSession(orca, onChange, spawnFlutter = spawn, onLaunch = n
       state: run?.state ?? 'idle', progress: run?.progress ?? '', error: output?.error ?? '',
       canRerun: lastKind.has(workspaceId),
       tests: testRuns.get(workspaceId)?.snapshot() ?? null,
+      logStream: logStreams.get(workspaceId)?.snapshot() ?? null,
       logs: output?.logs.slice(-25).map((line) => line.slice(0, 400)) ?? [],
       session: run ? { title: run.title, device: run.device, mode: run.mode, canReload: run.supportsRestart !== false } : null
     }
@@ -479,6 +484,55 @@ export function createSession(orca, onChange, spawnFlutter = spawn, onLaunch = n
     const { stdout } = await (deviceCommands.execFile ?? execFileAsync)(file, args, { timeout: 15_000, maxBuffer: 128 * 1024, windowsHide: true })
     if ((await orca.host.call('workspace.readContext', {}))?.workspaceId !== ws.id || workspaceId !== ws.id || preferences.get(ws.id)?.device?.id !== id) throw new Error('Workspace or emulator changed. Try again.')
     return { workspaceId: ws.id, id, source, lines: nativeLogLines(stdout) }
+  }
+
+// Reserved synchronously at the start of startLogStream, so a double click cannot start two streams:
+// the second call sees this entry and refuses before any await. Has a snapshot, so state pushes stay safe.
+const STARTING = { state: 'starting', snapshot: () => ({ state: 'starting', source: '', lines: [], dropped: 0, error: '' }) }
+
+  // A live native log stream owned by the worker; stopped on demand, on dispose and after the device leaves.
+  async function startLogStream({ workspaceId: expectedId, id } = {}) {
+    const key = typeof expectedId === 'string' ? expectedId : null
+    const reserved = key !== null ? logStreams.get(key) : null
+    if (reserved && reserved.state !== 'stopped') throw new Error('A log stream is already running in this workspace. Stop it first.')
+    if (key !== null) logStreams.set(key, STARTING)
+    try {
+      const ws = await focusedWorkspace(orca)
+      if (ws.id !== expectedId) throw new Error('Workspace changed. Try again.')
+      const device = await verifiedEmulator(ws, id)
+      const plan = logStreamPlan(device)
+      const stream = new NativeLogStream(plan, {
+        spawn: deviceCommands.spawn ?? spawn,
+        kill: deviceCommands.killStream ?? killTree,
+        notify: () => {
+          if (workspaceId === ws.id && logStreams.get(ws.id) === stream) onChange()
+        }
+      })
+      logStreams.set(ws.id, stream)
+      stream.start()
+      if (stream.child?.pid) await rememberPids([...((await orca.storage.get('pids')) ?? []), stream.child.pid])
+      if (stream.state !== 'running') throw new Error(stream.error || 'The log stream could not start.')
+      return 'Streaming native errors from the emulator. Device logs may include other apps and are never sent to an agent.'
+    } catch (error) {
+      // The reserved slot is freed only if it is still ours; a stream that did start keeps its place.
+      if (key !== null && logStreams.get(key) === STARTING) logStreams.delete(key)
+      throw error
+    }
+  }
+
+  async function stopLogStream(id) {
+    const stream = logStreams.get(id ?? workspaceId)
+    if (!stream || typeof stream.stop !== 'function' || stream.state === 'stopped') throw new Error('No log stream is running in this workspace.')
+    stream.stop()
+    return 'Log stream stopped. The lines stay until the next stream.'
+  }
+
+  // Read-only SDK facts for the Tools tab; upgrade and doctor stay terminal commands.
+  async function sdkInfo() {
+    const ws = await focusedWorkspace(orca)
+    if (!ws.path) throw new Error('Select a local Flutter project first.')
+    const { stdout } = await runHere(`${ws.flutter} --version --machine`, ws, { timeout: 90_000 })
+    return { workspaceId: ws.id, sdk: parseSdkVersion(stdout), fvm: fvmPin(ws.path) }
   }
 
   // Read-only signing checks for a store release target; a warning, not a certificate.
@@ -954,6 +1008,23 @@ export function createSession(orca, onChange, spawnFlutter = spawn, onLaunch = n
     return `${name}: ${await toggleVm(uri, name)}`
   }
 
+  // Read-only widget summary tree of the running app; the source jump happens in the panel via openFile.
+  // Nodes outside the workspace (Flutter SDK, pub cache) keep their location but never open in the editor.
+  async function widgetTree() {
+    const run = activeRun()
+    const uri = run?.links.vmService
+    if (!uri) throw new Error('Nothing is running. Run the app first.')
+    if (run.mode === 'release') throw new Error('The widget tree needs a debug or profile run.')
+    const ws = await focusedWorkspace(orca)
+    const tree = await fetchWidgetTree(uri, widgetConnect ? { connect: widgetConnect } : {})
+    const mark = (node) => {
+      if (node.file) node.inside = Boolean(ws.path) && isInside(ws.path, node.file)
+      for (const child of node.children) mark(child)
+    }
+    if (tree.root) mark(tree.root)
+    return { workspaceId, truncated: tree.truncated, nodes: tree.nodes, root: tree.root }
+  }
+
   // Dart-Code dart.rerunLastDebugSession: stop the run (if any) and start the same kind again.
   async function rerun() {
     const id = workspaceId
@@ -1047,6 +1118,7 @@ export function createSession(orca, onChange, spawnFlutter = spawn, onLaunch = n
   function dispose() {
     for (const build of builds.values()) build.cancel()
     for (const run of testRuns.values()) run.cancel()
+    for (const stream of logStreams.values()) if (typeof stream.stop === 'function') stream.stop()
     for (const run of runs.values()) if (!run.done) run.signal('SIGTERM')
     if (preview) killTree(preview.child.pid)
     tooling?.then((t) => t.stop()).catch(() => {})
@@ -1070,6 +1142,10 @@ export function createSession(orca, onChange, spawnFlutter = spawn, onLaunch = n
     prepareAvd,
     setGps,
     deviceLogs,
+    widgetTree,
+    startLogStream,
+    stopLogStream,
+    sdkInfo,
     startRun,
     startBuild,
     cancelBuild,

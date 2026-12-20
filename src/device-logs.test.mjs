@@ -16,4 +16,8 @@ test('device logs are bounded and common secrets and links are redacted', () => 
   assert.equal(lines.length, 120)
   assert.doesNotMatch(nativeLogLines('Bearer abc123\npassword=mysecret\nhttps://host/path?token=abc\n{"token":"json-token","apiKey":"private-api","access_token":"access-123"}\nAuthorization: Bearer auth-987\nx-api-key: header-key').join(' '),
     /abc123|mysecret|host\/path|json-token|private-api|access-123|auth-987|header-key/)
+  // Regression from the 1.3 review: device logs can carry the app's vm service uri with its token.
+  assert.doesNotMatch(nativeLogLines('ws://127.0.0.1:52436/4XyH1S2XlSg=/ws\nwss://127.0.0.1:9101/Tok3n=/ws\nhttp://127.0.0.1:8080/AbCd=/').join(' '),
+    /4XyH1S2XlSg|Tok3n|AbCd=/)
+  assert.ok(nativeLogLines('ws://127.0.0.1:52436/4XyH1S2XlSg=/ws')[0].includes('[link]'))
 })
