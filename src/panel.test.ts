@@ -463,6 +463,62 @@ test('a folder workspace whose change event carries no id still shows what the w
   } finally { ui.unmount() }
 })
 
+test('the widget tree loads from the running app and opens a node source', async () => {
+  const tree = { workspaceId: 'app', truncated: false, nodes: 3, root: { name: 'RootWidget', children: [
+    { name: 'MainApp', file: 'lib/main.dart', line: 4, children: [{ name: 'Text', file: 'lib/other.dart', line: 9 }] }
+  ] } }
+  const { host, calls } = hostWith({
+    'flutter.widgetTree': () => tree,
+    'flutter.openFile': () => ({ message: 'Opened lib/main.dart' })
+  })
+  const ui = await mount(panel, { host })
+  try {
+    await ui.emit('workspace.changed', { context })
+    await ui.select({ type: 'Tabs', label: 'More areas' }, 'devtools')
+    await ui.toggle({ type: 'Collapsible', label: 'Widget tree' })
+    assert.equal(ui.find({ type: 'Button', text: 'Load widget tree' })?.props.disabled, true, 'nothing is running yet')
+    await ui.post('flutter.state', { ...snapshot, state: 'running', session: { title: 'Run', device: 'iPhone', mode: 'debug', canReload: true } })
+    assert.equal(ui.find({ type: 'Button', text: 'Load widget tree' })?.props.disabled, false)
+    await ui.press({ type: 'Button', text: 'Load widget tree' })
+    assert.deepEqual(calls.find((call) => call.name === 'flutter.widgetTree')?.input, { workspaceId: 'app' })
+    const treeView = ui.find({ type: 'Tree', label: 'Widget tree' })
+    assert.ok(treeView, 'the tree renders after loading')
+    assert.ok(JSON.stringify(treeView?.props.items).includes('"label":"MainApp","description":"main.dart:4"'))
+    assert.ok(ui.find({ text: '3 nodes' }))
+    // Opening the source goes through the worker, which refuses paths outside the workspace.
+    await ui.selectItem({ type: 'Tree', label: 'Widget tree' }, 'w0')
+    await ui.press({ type: 'Button', text: 'Open source' })
+    assert.deepEqual(calls.find((call) => call.name === 'flutter.openFile')?.input, { path: 'lib/main.dart' })
+    assert.deepEqual(ui.errors, [])
+    assert.deepEqual(ui.warnings, [])
+  } finally { ui.unmount() }
+})
+
+test('the native log stream shows bounded live lines and stops on demand', async () => {
+  const { host, calls } = hostWith({
+    'flutter.devices': { ...snapshot, devices: [{ id: 'emulator-5554', name: 'Android Emulator', platformType: 'android' }] },
+    'flutter.startLogStream': (input: unknown) => ({ message: 'Streaming native errors from the emulator.' }),
+    'flutter.stopLogStream': () => ({ message: 'Log stream stopped.' })
+  })
+  const ui = await mount(panel, { host })
+  try {
+    await ui.emit('workspace.changed', { context })
+    await ui.post('flutter.state', { ...snapshot, device: { id: 'emulator-5554', name: 'Android Emulator' } })
+    await ui.select({ type: 'Tabs', label: 'More areas' }, 'tools')
+    await ui.toggle({ type: 'Collapsible', label: 'Native logs' })
+    await ui.press({ type: 'Button', text: 'Stream native errors' })
+    assert.deepEqual(calls.find((call) => call.name === 'flutter.startLogStream')?.input, { workspaceId: 'app', id: 'emulator-5554' })
+    await ui.post('flutter.state', { ...snapshot, device: { id: 'emulator-5554', name: 'Android Emulator' },
+      logStream: { state: 'running', source: 'Android device errors', lines: ['E/AndroidRuntime: crash'], dropped: 7, error: '' } })
+    assert.ok(ui.find({ text: 'E/AndroidRuntime: crash' }))
+    assert.ok(ui.find({ text: '7 older lines dropped' }))
+    await ui.press({ type: 'Button', text: 'Stop stream' })
+    assert.deepEqual(calls.find((call) => call.name === 'flutter.stopLogStream')?.input, { workspaceId: 'app' })
+    assert.deepEqual(ui.errors, [])
+    assert.deepEqual(ui.warnings, [])
+  } finally { ui.unmount() }
+})
+
 const TEST_RUN = {
   state: 'failed', failed: ['counter fails on purpose'], logs: ['Running tests…'],
   summary: { total: 4, passed: 2, failed: 1, skipped: 1, running: 0, time: 8229 },

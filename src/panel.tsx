@@ -171,6 +171,16 @@ const avdImage = atom('')
 const avdName = atom('')
 const nativeLogs = atom<{ workspaceId: string; id: string; source: string; lines: string[] } | null>(null)
 const logSearch = atom('')
+// Widget summary tree from the running app; a click on a node opens its source file.
+type WidgetNode = { name: string; state?: string | null; file?: string | null; line?: number | null; column?: number | null; children?: WidgetNode[] }
+type WidgetTreeData = { workspaceId: string | null; truncated: boolean; nodes: number; root: WidgetNode | null }
+const widgetTree = atom<WidgetTreeData | null>(null)
+const widgetSelected = atom<string | null>(null)
+const widgetExpanded = atom<string[]>([])
+type LogStream = { state: string; source: string; lines: string[]; dropped: number; error: string }
+const logStream = atom<LogStream | null>(null)
+type SdkInfo = { workspaceId: string; sdk: { frameworkVersion: string | null; channel: string | null; dartSdkVersion: string | null; devToolsVersion: string | null; flutterRoot: string | null } | null; fvm: { pinned: boolean; version: string | null; root: string | null } }
+const sdkInfoData = atom<SdkInfo | null>(null)
 const session = atom<Snapshot['session']>(null)
 const project = atom<Project>({ platforms: [], extensions: [] })
 const problems = atom<Problem[] | null>(null)
@@ -204,6 +214,7 @@ function apply(snapshot: Snapshot): void {
   set(logLines, snapshot.logs ?? [])
   set(canRerun, snapshot.canRerun === true)
   set(tests, snapshot.tests ?? null)
+  set(logStream, snapshot.logStream ?? null)
 }
 
 async function guarded(work: () => Promise<string | void>): Promise<void> {
@@ -953,6 +964,9 @@ function DevToolsTab() {
   const link = read(fallback)
   const running = read(session) !== null
   const { extensions } = read(project)
+  const tree = read(widgetTree)?.workspaceId === workspaceId ? read(widgetTree) : null
+  const details = tree?.root ? findWidgetNode(tree.root, read(widgetSelected) ?? '') : null
+  const detailsFile = details?.file ?? null
   return (
     <Stack gap="xs">
       <Row justify="between">
@@ -983,6 +997,29 @@ function DevToolsTab() {
           </List>
         ))}
       </Grid>
+      <Collapsible title={t('Widget tree')}>
+        <Text muted size="xs">{t('Read-only summary from the running app. Opening a node shows its source.')}</Text>
+        <Button size="sm" variant="outline" disabled={!running} onPress={() => void guarded(async () => {
+          const request = generation
+          const found = await plugin.request('flutter.widgetTree', { workspaceId }, { timeoutMs: 60000 })
+          if (request === generation && found.workspaceId === workspaceId) {
+            set(widgetTree, found)
+            set(widgetExpanded, found.root ? widgetGroupKeys(found.root) : [])
+            set(widgetSelected, null)
+          }
+        })}>{t('Load widget tree')}</Button>
+        {tree?.root ? <Stack gap="none">
+          <Text muted size="xs">{t('{count} nodes', { count: tree.nodes })}{tree.truncated ? ` · ${t('Truncated')}` : ''}</Text>
+          <Tree label={t('Widget tree')} items={[widgetTreeRows(tree.root)]} selected={read(widgetSelected) ?? undefined} expanded={read(widgetExpanded).length ? read(widgetExpanded) : widgetGroupKeys(tree.root)}
+            onSelect={(item) => set(widgetSelected, item.key)} onToggle={(item) => set(widgetExpanded, item.expanded ? [...read(widgetExpanded), item.key] : read(widgetExpanded).filter((key) => key !== item.key))}
+            onAction={(item) => { const node = findWidgetNode(tree.root, item.key); if (node?.file) void openProblem(node.file) }} />
+          {details ? <Stack gap="none">
+            <Text weight="semibold" size="xs">{details.name}{details.state ? ` · ${details.state}` : ''}</Text>
+            {detailsFile ? <Text muted size="xs">{detailsFile}{details.line ? `:${details.line}` : ''}</Text> : null}
+            {detailsFile ? <Button size="sm" variant="outline" icon="open-external" onPress={() => void openProblem(detailsFile)}>{t('Open source')}</Button> : null}
+          </Stack> : null}
+        </Stack> : null}
+      </Collapsible>
       {extensions.length > 0 ? (
         <>
           <Heading>{t('DevTools Extensions')}</Heading>
@@ -995,6 +1032,35 @@ function DevToolsTab() {
       ) : null}
     </Stack>
   )
+}
+
+// Widget tree rows mirror the test tree: stable index-path keys, source location as the description.
+function widgetTreeRows(node: WidgetNode, path: number[] = []): { key: string; label: string; description?: string; icon?: string; children?: unknown[] } {
+  const key = `w${path.join('.')}`
+  const where = node.file ? `${node.file.split(/[\\/]/).pop()}${node.line ? `:${node.line}` : ''}` : ''
+  return {
+    key,
+    label: node.name,
+    description: [node.state, where].filter(Boolean).join(' · ') || undefined,
+    icon: node.children?.length ? 'branch' : 'file',
+    children: (node.children ?? []).map((child, i) => widgetTreeRows(child, [...path, i]))
+  }
+}
+
+function findWidgetNode(node: WidgetNode | null, key: string, path: number[] = []): WidgetNode | null {
+  if (!node) return null
+  if (`w${path.join('.')}` === key) return node
+  for (const [i, child] of (node.children ?? []).entries()) {
+    const found = findWidgetNode(child, key, [...path, i])
+    if (found) return found
+  }
+  return null
+}
+
+// The top two levels are expanded by default; the rest stays collapsed to keep the panel narrow.
+function widgetGroupKeys(node: WidgetNode, path: number[] = [], depth = 0): string[] {
+  const children = node.children ?? []
+  return children.length && depth < 2 ? [`w${path.join('.')}`, ...children.flatMap((child, i) => widgetGroupKeys(child, [...path, i], depth + 1))] : []
 }
 
 type Tool = { id: string; title: string; icon: string }
@@ -1080,14 +1146,52 @@ function ToolsTab() {
   const t = useText()
   const audit = read(localizations)
   const logs = read(nativeLogs)
+  const stream = read(logStream)
   const query = read(logSearch).trim().toLowerCase()
   const emulator = read(devices).find((d) => d.id === read(selected))
   const canReadLogs = emulator && ((emulator.platformType === 'android' && /^emulator-[0-9]+$/.test(emulator.id)) ||
     (emulator.platformType === 'ios' && /^[0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}$/.test(emulator.id)))
+  const streamLines = stream ? stream.lines.filter((line) => !query || line.toLowerCase().includes(query)).slice(-60).join('\n').slice(-6500) : ''
+  const startStream = () => void guarded(async () => {
+    const id = read(selected)
+    if (!id) return
+    return (await plugin.request('flutter.startLogStream', { workspaceId, id }, { timeoutMs: 60000 })).message
+  })
+  const stopStream = () => void guarded(async () =>
+    (await plugin.request('flutter.stopLogStream', { workspaceId }, { timeoutMs: 30000 })).message)
   return (
     <Stack gap="xs">
+      <Collapsible title={t('SDK info')}>
+        <Button size="sm" variant="outline" onPress={() => void guarded(async () => {
+          const request = generation
+          const found = await plugin.request('flutter.sdkInfo', {}, { timeoutMs: 90000 })
+          if (request === generation && found.workspaceId === workspaceId) set(sdkInfoData, found)
+        })}>{t('Show SDK info')}</Button>
+        {(() => { const info = read(sdkInfoData); if (!info) return null
+          const sdk = info.sdk
+          const lines = sdk ? [
+            sdk.frameworkVersion ? `Flutter ${sdk.frameworkVersion}${sdk.channel ? ` · ${sdk.channel}` : ''}` : null,
+            sdk.dartSdkVersion ? `Dart ${sdk.dartSdkVersion}` : null,
+            sdk.devToolsVersion ? `DevTools ${sdk.devToolsVersion}` : null
+          ].filter(Boolean) : []
+          return <Stack gap="none">
+            {sdk ? <Text size="xs">{lines.join(' · ')}{sdk.flutterRoot ? `\n${sdk.flutterRoot}` : ''}</Text> : <Text tone="warning" size="xs">{t('flutter --version --machine did not answer with data.')}</Text>}
+            <Text muted size="xs">{info.fvm.pinned
+              ? (info.fvm.version ? t('FVM pins this project to {version}.', { version: info.fvm.version }) : t('FVM is active, but the pin has no readable version.'))
+              : t('This SDK is not pinned by FVM.')}</Text>
+            <Text muted size="xs">{t('Upgrades are not run for you: use Flutter Upgrade or FVM in your terminal.')}</Text>
+          </Stack>
+        })()}
+      </Collapsible>
       <Collapsible title={t('Native logs')}>
         <Text muted size="xs">{t('On-demand snapshot of device errors; may include other apps. Never sent to an agent.')}</Text>
+        <Row gap="xs">
+          <Button size="sm" variant="outline" disabled={!canReadLogs || (stream !== null && stream.state !== 'stopped')} onPress={startStream}>{t('Stream native errors')}</Button>
+          {stream && stream.state !== 'stopped' ? <Button size="sm" variant="outline" onPress={stopStream}>{t('Stop stream')}</Button> : null}
+        </Row>
+        {stream && stream.state !== 'stopped' ? <Text muted size="xs">{stream.source} · {t('streaming')}</Text> : null}
+        {stream?.error ? <Text tone="warning" size="xs">{stream.error}</Text> : null}
+        {stream?.dropped ? <Text muted size="xs">{t('{count} older lines dropped', { count: stream.dropped })}</Text> : null}
         <Button disabled={!canReadLogs} onPress={() => void guarded(async () => {
           const request = generation
           const id = read(selected)
@@ -1099,6 +1203,11 @@ function ToolsTab() {
           <Input label={t('Filter logs')} value={read(logSearch)} onChange={(v) => set(logSearch, v)} />
           <Button size="sm" variant="outline" onPress={() => set(nativeLogs, null)}>{t('Clear logs')}</Button>
           <Text size="xs">{logs.lines.filter((line) => !query || line.toLowerCase().includes(query)).slice(-40).join('\n').slice(-6500)}</Text>
+        </Stack> : null}
+        {stream && (stream.state === 'running' || stream.lines.length) ? <Stack gap="none">
+          <Text muted size="xs">{stream.source}{stream.dropped ? ` · ${t('{count} older lines dropped', { count: stream.dropped })}` : ''}</Text>
+          {!read(nativeLogs) ? <Input label={t('Filter logs')} value={read(logSearch)} onChange={(v) => set(logSearch, v)} /> : null}
+          <Text size="xs">{streamLines}</Text>
         </Stack> : null}
       </Collapsible>
       <Collapsible title={t('Localizations')}>
