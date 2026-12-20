@@ -55,6 +55,9 @@ test('every Flutter target is offered where it can run, with the modes it takes 
   assert.deepEqual(buildPlan(ws, { args: [] }, 'web', 'release', 'linux', exists).argv, ['build', 'web', '--release'])
   assert.equal(buildPlan(ws, { args: [] }, 'web', 'release', 'linux', exists).directory, 'build/web')
   assert.equal(buildPlan(ws, { args: [] }, 'linux', 'debug', 'linux', () => true).directory, 'build/linux/x64/debug/bundle')
+  assert.equal(buildPlan(ws, { args: [] }, 'windows', 'debug', 'win32', () => true).directory, 'build/windows/x64/runner/Debug')
+  assert.equal(buildPlan(ws, { args: [] }, 'windows', 'release', 'win32', () => true).directory, 'build/windows/x64/runner/Release')
+  assert.equal(buildPlan(ws, { args: [] }, 'macos', 'release', 'darwin', () => true).directory, 'build/macos/Build/Products/Release')
   assert.throws(() => buildPlan(ws, { args: [] }, 'appbundle', 'release'), /Invalid build target/)
 })
 

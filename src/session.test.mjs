@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
@@ -21,26 +21,29 @@ function child() {
   return proc
 }
 
-async function fixture(t) {
+async function fixture(t, options = {}) {
   const root = mkdtempSync(join(tmpdir(), 'sessions-'))
   t.after(() => rmSync(root, { force: true, recursive: true }))
   writeFileSync(join(root, 'pubspec.yaml'), 'dependencies:\n  flutter:\n    sdk: flutter\n')
   const children = []
   let workspaceId = 'A'
   const session = createSession({
-    storage: { get: async () => null, set: async () => {} }, settings: { get: async () => 'flutter' },
-    host: { call: async (method) => {
+    storage: options.storage ?? { get: async () => null, set: async () => {} }, settings: { get: async () => 'flutter' },
+    host: { call: async (method, input) => {
       if (method === 'workspace.readContext') return { workspaceId }
       if (method === 'workspace.list') return { workspaces: ['A', 'B'].map((id) => ({ id, path: root })) }
+      if (options.hostCall) return options.hostCall(method, input)
       throw new Error(`Unexpected host method: ${method}`)
     } }
   }, () => {}, (file, argv) => {
-    assert.equal(file, 'flutter')
-    assert.ok(argv.includes('--machine'))
+    if (!options.buildSpawn) {
+      assert.equal(file, 'flutter')
+      assert.ok(argv.includes('--machine'))
+    }
     const proc = child()
     children.push(proc)
     return proc
-  })
+  }, null, options.deviceCommands)
   await session.init()
   t.after(() => children.forEach((c) => c.close()))
   return { session, children, root, focus(id) { workspaceId = id; session.focus(id) } }
@@ -57,6 +60,102 @@ test('the l10n audit reads only the focused package', async (t) => {
   assert.equal(result.workspaceId, 'A')
   assert.equal(result.packageName, '.')
   assert.deepEqual(result.locales[0].missing, ['bye'])
+})
+
+test('GPS and native logs revalidate the selected live emulator and reject stale workspace focus', async (t) => {
+  const id = 'emulator-5554'
+  let online = true
+  let property = '1'
+  const calls = []
+  const deviceCommands = {
+    listDevices: async () => online ? [{ id, name: 'Android Emulator', platformType: 'android' }] : [],
+    execFile: async (file, args) => {
+      calls.push({ file, args })
+      if (args.includes('getprop')) return { stdout: property }
+      if (args.includes('logcat')) return { stdout: 'Bearer sensitive\nAndroidRuntime: error' }
+      return { stdout: '' }
+    }
+  }
+  const { session, focus } = await fixture(t, { deviceCommands })
+  await assert.rejects(session.setGps({ workspaceId: 'A', id, preset: 'london' }), /Select an emulator/)
+  await session.selectDevice(id, 'A')
+  property = '0'
+  await assert.rejects(session.setGps({ workspaceId: 'A', id, preset: 'london' }), /only available/)
+  assert.equal(calls.some(({ args }) => args.includes('geo')), false)
+  property = '1'
+  const gps = await session.setGps({ workspaceId: 'A', id, preset: 'london' })
+  assert.match(gps, /GPS location set/)
+  assert.ok(calls.some(({ args }) => args.includes('geo')))
+  const logs = await session.deviceLogs({ workspaceId: 'A', id })
+  assert.deepEqual(logs.lines, ['Bearer [redacted]', 'AndroidRuntime: error'])
+  online = false
+  await assert.rejects(session.deviceLogs({ workspaceId: 'A', id }), /no longer connected/)
+  focus('B')
+  await assert.rejects(session.setGps({ workspaceId: 'A', id, preset: 'london' }), /Workspace changed/)
+})
+
+test('AVD creation prepares an unexecuted terminal command for an installed image', async (t) => {
+  const sdk = mkdtempSync(join(tmpdir(), 'avd-sdk-'))
+  t.after(() => rmSync(sdk, { recursive: true, force: true }))
+  mkdirSync(join(sdk, 'system-images/android-35/google_apis/arm64-v8a'), { recursive: true })
+  mkdirSync(join(sdk, 'cmdline-tools/latest/bin'), { recursive: true })
+  writeFileSync(join(sdk, 'system-images/android-35/google_apis/arm64-v8a/package.xml'), '<package/>')
+  writeFileSync(join(sdk, 'cmdline-tools/latest/bin/avdmanager'), '')
+  const calls = []
+  const { session } = await fixture(t, {
+    deviceCommands: { sdkRoot: () => sdk },
+    hostCall: async (method, input) => { calls.push({ method, input }); return method === 'terminal.create' ? { terminalId: 'avd-terminal' } : {} }
+  })
+  const images = await session.androidImages()
+  assert.equal(images.images.length, 1)
+  await assert.rejects(session.prepareAvd({ workspaceId: 'A', name: 'Bad;name', image: images.images[0].id }), /AVD name/)
+  assert.equal(calls.length, 0)
+  assert.match(await session.prepareAvd({ workspaceId: 'A', name: 'Demo_35', image: images.images[0].id }), /press Enter/)
+  assert.deepEqual(calls.map((call) => call.method), ['terminal.create', 'terminal.sendText', 'terminal.focus'])
+  assert.equal(calls[0].input.command, undefined, 'creating a terminal never runs the command')
+  assert.equal(calls[1].input.enter, false)
+  assert.match(calls[1].input.text, /--name Demo_35/)
+})
+
+test('opening a remembered build folder revalidates the path and refuses a retargeted symlink', async (t) => {
+  let history = null
+  const calls = []
+  const { session, root } = await fixture(t, {
+    storage: { get: async (key) => key === 'buildHistory' ? history : null, set: async () => {} },
+    deviceCommands: { execFile: async (file, args) => { calls.push({ file, args }); return { stdout: '' } } }
+  })
+  mkdirSync(join(root, 'build/web'), { recursive: true })
+  history = { A: [{ packageName: '.', target: 'web', mode: 'release', state: 'success', directory: join(root, 'build/web') }] }
+  assert.match(await session.openBuildDirectory({ workspaceId: 'A', packageName: '.', target: 'web', mode: 'release' }), /Opened/)
+  assert.equal(calls.length, 1)
+  await assert.rejects(session.openBuildDirectory({ workspaceId: 'B', packageName: '.', target: 'web', mode: 'release' }), /Project changed/)
+  const outside = mkdtempSync(join(tmpdir(), 'outside-build-'))
+  t.after(() => rmSync(outside, { recursive: true, force: true }))
+  rmSync(join(root, 'build/web'), { recursive: true })
+  symlinkSync(outside, join(root, 'build/web'))
+  await assert.rejects(session.openBuildDirectory({ workspaceId: 'A', packageName: '.', target: 'web', mode: 'release' }), /outside this package/)
+  assert.equal(calls.length, 1)
+})
+
+test('concurrent workspace builds keep independent history keys', async (t) => {
+  const entries = new Map()
+  const storage = { get: async (key) => entries.get(key), set: async (key, value) => {
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    entries.set(key, value)
+  } }
+  const { session, children, root, focus } = await fixture(t, { storage, buildSpawn: true })
+  mkdirSync(join(root, 'android'))
+  await session.startBuild({ workspaceId: 'A', packageName: '.', configuration: null, target: 'apk', mode: 'debug' })
+  focus('B')
+  await session.context()
+  await session.startBuild({ workspaceId: 'B', packageName: '.', configuration: null, target: 'apk', mode: 'debug' })
+  children[0].close(1)
+  children[1].close(1)
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  const keys = [...entries.keys()].filter((key) => key.startsWith('buildHistory.'))
+  assert.equal(keys.length, 2)
+  assert.deepEqual(keys.map((key) => entries.get(key)[0].state), ['failed', 'failed'])
+  assert.equal((await session.buildOptions()).history.length, 1)
 })
 
 test('rerun repeats the previous kind only after a run and stops the current one first', async (t) => {

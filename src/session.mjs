@@ -1,4 +1,5 @@
 import { exec, execFile, spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -28,6 +29,7 @@ import { buildTargets, rememberBuild } from './build.mjs'
 import { auditArb } from './arb.mjs'
 import { locationPlan } from './device-tools.mjs'
 import { deviceLogPlan, nativeLogLines } from './device-logs.mjs'
+import { avdCreatePlan, installedImages } from './avd.mjs'
 import { launchPlan } from './launch-plan.mjs'
 import { buildPlan, LocalBuild } from './build.mjs'
 import { flutterProjects } from './projects.mjs'
@@ -148,7 +150,7 @@ function runHere(command, ws, { timeout = 60_000 } = {}) {
 }
 
 // Inactive workspaces keep their own Flutter process. Only the focused one updates the panel.
-export function createSession(orca, onChange, spawnFlutter = spawn, onLaunch = null) {
+export function createSession(orca, onChange, spawnFlutter = spawn, onLaunch = null, deviceCommands = {}) {
   let device = null
   const runs = new Map()
   const builds = new Map()
@@ -274,6 +276,7 @@ export function createSession(orca, onChange, spawnFlutter = spawn, onLaunch = n
 
   async function devices(workspace) {
     const ws = workspace ?? await focusedWorkspace(orca)
+    if (deviceCommands.listDevices) return deviceCommands.listDevices(ws)
     const { stdout } = await runHere(`${ws.flutter} devices --machine`, ws)
     return parseDevices(stdout)
   }
@@ -411,6 +414,30 @@ export function createSession(orca, onChange, spawnFlutter = spawn, onLaunch = n
     return parseEmulators(stdout)
   }
 
+  function sdkRoot() {
+    if (deviceCommands.sdkRoot) return deviceCommands.sdkRoot()
+    const candidates = [process.env.ANDROID_SDK_ROOT, process.env.ANDROID_HOME,
+      process.platform === 'darwin' ? join(process.env.HOME ?? '', 'Library/Android/sdk') : join(process.env.HOME ?? '', 'Android/Sdk')]
+    return candidates.find((candidate) => candidate && existsSync(join(candidate, 'system-images'))) ?? null
+  }
+
+  async function androidImages() {
+    const ws = await focusedWorkspace(orca)
+    const sdk = sdkRoot()
+    return { workspaceId: ws.id, images: sdk ? installedImages(sdk) : [] }
+  }
+
+  async function prepareAvd({ workspaceId: expectedId, image, name } = {}) {
+    const ws = await focusedWorkspace(orca)
+    if (!ws.path || ws.id !== expectedId) throw new Error('Workspace changed. Try again.')
+    const sdk = sdkRoot()
+    if (!sdk) throw new Error('Android SDK system images are not installed locally.')
+    const plan = avdCreatePlan(name, image, installedImages(sdk), sdk, process.env.HOME ?? '')
+    if ((await orca.host.call('workspace.readContext', {}))?.workspaceId !== ws.id || workspaceId !== ws.id) throw new Error('Workspace changed. Try again.')
+    await openTerminal(orca, ws.id, 'Flutter: Create Android Emulator', `${shellQuote(plan.file)} ${plan.args.map(shellQuote).join(' ')}`, { enter: false })
+    return 'Review the AVD command in the terminal and press Enter to create it. No SDK packages will be installed.'
+  }
+
   async function launchEmulator(id) {
     if (!validDeviceId(id)) throw new Error(`Invalid emulator id: ${id}`)
     return runCommand({ tool: 'flutter', title: 'Flutter: Launch Emulator', args: `emulators --launch ${id}` })
@@ -422,10 +449,10 @@ export function createSession(orca, onChange, spawnFlutter = spawn, onLaunch = n
     if (!live) throw new Error('The selected emulator is no longer connected.')
     let isEmulator = false
     if (live.platformType === 'android' && /^emulator-[0-9]+$/.test(id)) {
-      const { stdout } = await execFileAsync('adb', ['-s', id, 'shell', 'getprop', 'ro.kernel.qemu'], { timeout: 5000, windowsHide: true })
+      const { stdout } = await (deviceCommands.execFile ?? execFileAsync)('adb', ['-s', id, 'shell', 'getprop', 'ro.kernel.qemu'], { timeout: 5000, windowsHide: true })
       isEmulator = stdout.trim() === '1'
     } else if (live.platformType === 'ios' && process.platform === 'darwin') {
-      const { stdout } = await execFileAsync('xcrun', ['simctl', 'list', 'devices', 'booted', '--json'], { timeout: 5000, windowsHide: true })
+      const { stdout } = await (deviceCommands.execFile ?? execFileAsync)('xcrun', ['simctl', 'list', 'devices', 'booted', '--json'], { timeout: 5000, windowsHide: true })
       const list = JSON.parse(stdout).devices ?? {}
       isEmulator = Object.values(list).some((devices) => Array.isArray(devices) && devices.some((device) => device.udid === id && device.state === 'Booted'))
     }
@@ -440,7 +467,7 @@ export function createSession(orca, onChange, spawnFlutter = spawn, onLaunch = n
     if (ws.id !== expectedId) throw new Error('Workspace changed. Try again.')
     const device = await verifiedEmulator(ws, id)
     const { file, args } = locationPlan(device, preset)
-    await execFileAsync(file, args, { timeout: 10_000, windowsHide: true })
+    await (deviceCommands.execFile ?? execFileAsync)(file, args, { timeout: 10_000, windowsHide: true })
     return 'GPS location set on the selected emulator.'
   }
 
@@ -449,8 +476,8 @@ export function createSession(orca, onChange, spawnFlutter = spawn, onLaunch = n
     if (ws.id !== expectedId) throw new Error('Workspace changed. Try again.')
     const device = await verifiedEmulator(ws, id)
     const { file, args, source } = deviceLogPlan(device)
-    const { stdout } = await execFileAsync(file, args, { timeout: 15_000, maxBuffer: 128 * 1024, windowsHide: true })
-    if ((await orca.host.call('workspace.readContext', {}))?.workspaceId !== ws.id || workspaceId !== ws.id) throw new Error('Workspace changed. Try again.')
+    const { stdout } = await (deviceCommands.execFile ?? execFileAsync)(file, args, { timeout: 15_000, maxBuffer: 128 * 1024, windowsHide: true })
+    if ((await orca.host.call('workspace.readContext', {}))?.workspaceId !== ws.id || workspaceId !== ws.id || preferences.get(ws.id)?.device?.id !== id) throw new Error('Workspace or emulator changed. Try again.')
     return { workspaceId: ws.id, id, source, lines: nativeLogLines(stdout) }
   }
 
@@ -506,10 +533,18 @@ export function createSession(orca, onChange, spawnFlutter = spawn, onLaunch = n
     return { workspaceId: ws.id, packageName: packageName(), ...auditArb(ws.path) }
   }
 
+  // One storage key per workspace avoids lost updates when two workspaces build concurrently.
+  const buildHistoryKey = (id) => `buildHistory.${createHash('sha256').update(id).digest('hex')}`
+  async function historyFor(id) {
+    const saved = await orca.storage.get(buildHistoryKey(id))
+    if (Array.isArray(saved)) return saved
+    return (await orca.storage.get('buildHistory'))?.[id] ?? [] // legacy WIP storage, read only
+  }
+
   // The targets this host can build, and the builds remembered for the focused workspace.
   async function buildOptions() {
     const ws = await focusedWorkspace(orca)
-    const history = (await orca.storage.get('buildHistory'))?.[ws.id] ?? []
+    const history = await historyFor(ws.id)
     return { workspaceId: ws.id, targets: buildTargets(), history: history.filter((entry) => entry.packageName === packageName()) }
   }
 
@@ -535,11 +570,25 @@ export function createSession(orca, onChange, spawnFlutter = spawn, onLaunch = n
 
   // One entry per target and mode, newest build first, kept across worker restarts.
   async function rememberBuildResult(id, name, configuration, result) {
-    const stored = (await orca.storage.get('buildHistory')) ?? {}
-    const history = rememberBuild(stored[id], { target: result.target, mode: result.mode, at: Date.now(), state: result.state,
+    const history = rememberBuild(await historyFor(id), { target: result.target, mode: result.mode, at: Date.now(), state: result.state,
       packageName: name, configuration, directory: result.directory })
-    await orca.storage.set('buildHistory', { ...stored, [id]: history })
+    await orca.storage.set(buildHistoryKey(id), history)
     if (workspaceId === id) onChange()
+  }
+
+  async function openBuildDirectory({ workspaceId: expectedId, packageName: expectedPackage, target, mode } = {}) {
+    const ws = await focusedWorkspace(orca)
+    if (!ws.path || ws.id !== expectedId || packageName() !== expectedPackage) throw new Error('Project changed. Refresh build history.')
+    const entry = (await historyFor(ws.id)).find((item) => item.packageName === expectedPackage && item.target === target && item.mode === mode && item.state === 'success')
+    if (!entry?.directory || !isAbsolute(entry.directory)) throw new Error('No verified build directory for this artifact.')
+    const root = realpathSync(ws.path)
+    let output
+    try { output = realpathSync(entry.directory) } catch { throw new Error('The build directory no longer exists.') }
+    if (!isInside(root, output) || !statSync(output).isDirectory()) throw new Error('The build directory is outside this package or is no longer available.')
+    if ((await orca.host.call('workspace.readContext', {}))?.workspaceId !== ws.id || workspaceId !== ws.id) throw new Error('Workspace changed. Try again.')
+    const file = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'explorer.exe' : 'xdg-open'
+    await (deviceCommands.execFile ?? execFileAsync)(file, [output], { timeout: 10_000, windowsHide: true })
+    return 'Opened build directory.'
   }
 
   function cancelBuild(id) {
@@ -1017,12 +1066,15 @@ export function createSession(orca, onChange, spawnFlutter = spawn, onLaunch = n
     nextDevice,
     emulators,
     launchEmulator,
+    androidImages,
+    prepareAvd,
     setGps,
     deviceLogs,
     startRun,
     startBuild,
     cancelBuild,
     buildOptions,
+    openBuildDirectory,
     localizations,
     releaseChecks,
     tests,

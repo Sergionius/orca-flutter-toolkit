@@ -47,8 +47,9 @@ export function buildPlan(ws, config, target, mode, platform = process.platform,
       argv.push(value)
     }
   }
-  const directory = target === 'linux' || target === 'windows'
-    ? `build/${target}/x64/${mode}/bundle` : spec.directory
+  const directory = target === 'linux' ? `build/linux/x64/${mode}/bundle`
+    : target === 'windows' ? `build/windows/x64/runner/${mode === 'debug' ? 'Debug' : 'Release'}`
+      : target === 'macos' ? `build/macos/Build/Products/${mode === 'debug' ? 'Debug' : 'Release'}` : spec.directory
   return { ...plan, argv, target, directory, artifactPath: joinPath(plan.cwd, directory) }
 }
 

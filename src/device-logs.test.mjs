@@ -14,5 +14,6 @@ test('native error snapshots are finite and tied to a validated emulator id', ()
 test('device logs are bounded and common secrets and links are redacted', () => {
   const lines = nativeLogLines('Bearer abc123\npassword=mysecret\nhttps://host/path?token=abc\n' + 'x\n'.repeat(150))
   assert.equal(lines.length, 120)
-  assert.doesNotMatch(nativeLogLines('Bearer abc123\npassword=mysecret\nhttps://host/path?token=abc').join(' '), /abc123|mysecret|host\/path/)
+  assert.doesNotMatch(nativeLogLines('Bearer abc123\npassword=mysecret\nhttps://host/path?token=abc\n{"token":"json-token","apiKey":"private-api","access_token":"access-123"}\nAuthorization: Bearer auth-987\nx-api-key: header-key').join(' '),
+    /abc123|mysecret|host\/path|json-token|private-api|access-123|auth-987|header-key/)
 })

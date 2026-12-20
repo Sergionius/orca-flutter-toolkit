@@ -13,6 +13,7 @@ function hostWith(requests: Record<string, unknown>, settings?: Record<string, u
     'flutter.cancelTests': () => ({}),
     'flutter.tests': { workspaceId: 'app', files: ['test/widget_test.dart'], run: null },
     'flutter.buildOptions': { workspaceId: 'app', targets: [{ target: 'apk', modes: ['debug', 'release'] }, { target: 'aab', modes: ['release'] }], history: [] },
+    'flutter.openBuildDirectory': (input: unknown) => ({ message: 'Opened build directory.' }),
     'flutter.pubOutdated': { workspaceId: 'app', packages: [] },
     'flutter.localizations': { workspaceId: 'app', packageName: '.', template: 'lib/l10n/app_en.arb', notice: null, locales: [{ locale: 'app_ru.arb', file: 'lib/l10n/app_ru.arb', total: 3, missing: ['hello'] }] },
     'flutter.pub': () => ({ message: 'flutter pub upgrade dio' }),
@@ -20,6 +21,8 @@ function hostWith(requests: Record<string, unknown>, settings?: Record<string, u
     'flutter.devices': { ...snapshot, devices: [{ id: 'ios', name: 'iPhone' }] },
     'flutter.launchConfigurations': { workspaceId: 'app', configurations: [] },
     'flutter.emulators': { emulators: [] },
+    'flutter.androidImages': { workspaceId: 'app', images: [{ id: 'system-images;android-35;google_apis;arm64-v8a', label: 'android-35 · google_apis · arm64-v8a' }] },
+    'flutter.prepareAvd': (input: unknown) => ({ message: 'Review the AVD command in the terminal.' }),
     'flutter.project': { extensions: [], platforms: [] }
   }
   // A function reply is recorded and answers with what it returns; any other reply is returned as is.
@@ -98,6 +101,23 @@ test('build tab sends the chosen artifact and cancels; other tabs stay reachable
   } finally { ui.unmount() }
 })
 
+test('the run and build tabs warn that configured pre-launch tasks have a 10-minute limit', async () => {
+  const chosen = { ...snapshot, configuration: 'Dev' }
+  const { host } = hostWith({
+    'flutter.context': chosen,
+    'flutter.devices': { ...chosen, devices: [{ id: 'ios', name: 'iPhone' }] },
+    'flutter.launchConfigurations': { workspaceId: 'app', selected: 'Dev', configurations: [{ name: 'Dev', args: [], preCommand: 'flutter pub get' }] }
+  })
+  const ui = await mount(panel, { host })
+  try {
+    await ui.emit('workspace.changed', { context })
+    await ui.settled()
+    assert.ok(ui.find({ text: 'Pre-launch tasks stop after 10 minutes.' }))
+    await ui.select({ type: 'Tabs' }, 'build')
+    assert.ok(ui.find({ text: 'Pre-launch tasks stop after 10 minutes.' }))
+  } finally { ui.unmount() }
+})
+
 test('a remembered build is selected without running it and needs an explicit start', async () => {
   const { host, calls } = hostWith({
     'flutter.buildOptions': { workspaceId: 'app', targets: [{ target: 'apk', modes: ['debug', 'release'] }, { target: 'web', modes: ['release'] }],
@@ -113,8 +133,27 @@ test('a remembered build is selected without running it and needs an explicit st
     await ui.press({ type: 'ListItem', label: 'web · Release' })
     assert.equal(calls.some((call) => call.name === 'flutter.build'), false)
     assert.equal(ui.find({ type: 'Select', label: 'Artifact' })?.props.value, 'web:release')
+    await ui.press({ type: 'Button', text: /Open build folder/ })
+    assert.deepEqual(calls.find((call) => call.name === 'flutter.openBuildDirectory')?.input, { workspaceId: 'app', packageName: '.', target: 'web', mode: 'release' })
     await ui.press({ type: 'Button', text: 'Start build' })
     assert.deepEqual(calls.find((call) => call.name === 'flutter.build')?.input, { workspaceId: 'app', packageName: '.', configuration: null, target: 'web', mode: 'release' })
+  } finally { ui.unmount() }
+})
+
+test('AVD creation lists only installed images and prepares, never runs, the chosen command', async () => {
+  const { host, calls } = hostWith({})
+  const ui = await mount(panel, { host })
+  try {
+    await ui.emit('workspace.changed', { context })
+    await ui.toggle({ type: 'Collapsible', label: 'Emulators and platforms' })
+    await ui.toggle({ type: 'Collapsible', label: 'Android system images' })
+    assert.equal(calls.some((call) => call.name === 'flutter.prepareAvd'), false)
+    await ui.press({ type: 'Button', text: 'List installed images' })
+    await ui.type({ type: 'Input', label: 'New emulator name' }, 'Demo_35', { replace: true })
+    await ui.press({ type: 'Button', text: 'Prepare AVD creation' })
+    assert.deepEqual(calls.find((call) => call.name === 'flutter.prepareAvd')?.input,
+      { workspaceId: 'app', name: 'Demo_35', image: 'system-images;android-35;google_apis;arm64-v8a' })
+    assert.deepEqual(ui.errors, [])
   } finally { ui.unmount() }
 })
 

@@ -15,7 +15,7 @@ export function auditArb(root) {
   if (!root || !statSync(root).isDirectory()) throw new Error('Select a local Flutter package first.')
   const base = realpathSync(root)
   const config = join(base, 'l10n.yaml')
-  const yaml = existsSync(config) ? readFileSync(config, 'utf8') : ''
+  const yaml = existsSync(config) ? readFileSync(config, 'utf8').replace(/^\uFEFF/, '') : ''
   const dir = resolve(base, configValue(yaml, 'arb-dir') ?? 'lib/l10n')
   if (!existsSync(dir)) return { template: null, locales: [], notice: 'No ARB directory found.' }
   const realDir = realpathSync(dir)
@@ -26,7 +26,7 @@ export function auditArb(root) {
   if (!existsSync(template)) return { template: null, locales: [], notice: 'Template ARB file not found.' }
   function keys(path) {
     if (!statSync(path).isFile() || realpathSync(path) !== path) throw new Error('ARB files must be regular files.')
-    const data = JSON.parse(readFileSync(path, 'utf8'))
+    const data = JSON.parse(readFileSync(path, 'utf8').replace(/^\uFEFF/, ''))
     if (!data || Array.isArray(data) || typeof data !== 'object') throw new Error('ARB must be a JSON object.')
     return Object.keys(data).filter((key) => !key.startsWith('@') && key !== '@@locale')
   }

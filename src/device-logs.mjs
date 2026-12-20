@@ -17,6 +17,8 @@ export function deviceLogPlan(device) {
 export function nativeLogLines(stdout) {
   return String(stdout ?? '').split(/\r?\n/).filter(Boolean).slice(-120).map((text) => text
     .replace(/(?:https?|wss?):\/\/\S+/gi, '[link]')
-    .replace(/\b(?:Bearer\s+|token\s*[=:]\s*|password\s*[=:]\s*)\S+/gi, '[redacted]')
+    .replace(/\bAuthorization\s*[:=]\s*Bearer\s+[^\s"',}]+/gi, 'Authorization: [redacted]')
+    .replace(/\bBearer\s+[^\s"',}]+/gi, 'Bearer [redacted]')
+    .replace(/(["']?(?:authorization|(?:x[-_])?api[-_]?key|(?:access|refresh)[-_]?token|token|password|secret)["']?\s*[=:]\s*["']?)[^\s"',}]+/gi, '$1[redacted]')
     .slice(0, 360)).filter(Boolean)
 }

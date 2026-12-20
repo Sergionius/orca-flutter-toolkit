@@ -166,6 +166,9 @@ const devices = atom<Device[]>([])
 const emulators = atom<Emulator[]>([])
 const selected = atom<string | null>(null)
 const gpsPreset = atom<string | null>(null)
+const avdImages = atom<{ id: string; label: string }[] | null>(null)
+const avdImage = atom('')
+const avdName = atom('')
 const nativeLogs = atom<{ workspaceId: string; id: string; source: string; lines: string[] } | null>(null)
 const logSearch = atom('')
 const session = atom<Snapshot['session']>(null)
@@ -442,6 +445,9 @@ async function loadWorkspace(rescan = false, name?: string) {
   set(buildOptions, null)
   set(buildHistory, [])
   set(gpsPreset, null)
+  set(avdImages, null)
+  set(avdImage, '')
+  set(avdName, '')
   set(nativeLogs, null)
   set(logSearch, '')
   set(tests, null)
@@ -578,7 +584,7 @@ function RunTab() {
       <Select label={t('Configuration')} labelHidden value={config?.name ?? '__default__'} disabled={busy || !configsList.length}
         options={[{ value: '__default__', label: t('Default') }, ...configsList.map((c) => ({ value: c.name, label: c.name }))]}
         onChange={(v) => { set(mode, ''); void selecting(() => pickConfiguration(v === '__default__' ? '' : v)) }} />
-      {config?.preCommand ? <Text tone="warning" size="xs">{t('Before run: {command}', { command: config.preCommand })}</Text> : null}
+      {config?.preCommand ? <Stack gap="none"><Text tone="warning" size="xs">{t('Before run: {command}', { command: config.preCommand })}</Text><Text muted size="xs">{t('Pre-launch tasks stop after 10 minutes.')}</Text></Stack> : null}
       <Select label={t('Device')} value={target ?? ''} disabled={busy || !!config?.deviceId || !choices.length} placeholder={t('Select device')}
         options={choices.length ? choices : [{ value: 'none', label: t('No device'), disabled: true }]} onChange={(v) => void selecting(() => pick(v))} />
       <Select label={t('Mode')} value={runMode} disabled={busy} options={['debug', 'profile', 'release'].map((v) => ({ value: v, label: t(v.charAt(0).toUpperCase() + v.slice(1)) }))} onChange={(v) => set(mode, v)} />
@@ -828,7 +834,7 @@ function BuildTab() {
       <Select label={t('Artifact')} disabled={locked || !read(buildOptions)} value={kinds.includes(read(buildKind)) ? read(buildKind) : kinds[0]}
         onChange={(v) => { set(buildKind, v); void loadSigning(v) }} options={kinds.map((kind) => ({ value: kind, label: buildKindLabel(kind, t) }))} />
       <Text muted size="xs">{read(session) ? t('Stop the running app.') : t('Uses the selected configuration. Local only, no upload.')}</Text>
-      {read(configs).find((c) => c.name === read(configuration))?.preCommand ? <Text tone="warning" size="xs">{t('Before build: {command}', { command: read(configs).find((c) => c.name === read(configuration))?.preCommand })}</Text> : null}
+      {read(configs).find((c) => c.name === read(configuration))?.preCommand ? <Stack gap="none"><Text tone="warning" size="xs">{t('Before build: {command}', { command: read(configs).find((c) => c.name === read(configuration))?.preCommand })}</Text><Text muted size="xs">{t('Pre-launch tasks stop after 10 minutes.')}</Text></Stack> : null}
       {(read(signing)[releaseTarget(read(buildKind))]?.checks ?? []).map((check) => (
         <Callout key={check.platform} tone={check.level === 'ok' ? 'success' : check.level === 'error' ? 'danger' : 'warning'} icon={check.level === 'ok' ? 'check' : 'warning'}
           title={check.platform === 'ios' ? t('iOS signing') : t('Android release signing')}>
@@ -859,6 +865,12 @@ function BuildTab() {
                 onPress={() => { if (kinds.includes(`${item.target}:${item.mode}`)) { set(buildKind, `${item.target}:${item.mode}`); void loadSigning(`${item.target}:${item.mode}`) } }} />
             ))}
           </List>
+          {history.filter((item) => item.directory && item.state === 'success').map((item) => (
+            <Button key={`${item.target}:${item.mode}:${item.packageName}`} size="sm" variant="outline" onPress={() => void guarded(async () => {
+              const reply = await plugin.request('flutter.openBuildDirectory', { workspaceId, packageName: read(activePackage), target: item.target, mode: item.mode })
+              return reply.message
+            })}>{t('Open build folder')}: {buildKindLabel(`${item.target}:${item.mode}`, t)}</Button>
+          ))}
           <Text muted size="xs">{t('Selecting a past build does not start it. Repeat uses the current configuration.')}</Text>
         </Collapsible>
       ) : null}
@@ -879,6 +891,28 @@ function Devices() {
   return (
     <Stack gap="xs">
       {!offline.length && !platforms.length && !gpsCandidate ? <Text muted>{t('No additional devices')}</Text> : null}
+      <Collapsible title={t('Android system images')}>
+        <Button size="sm" variant="outline" onPress={() => void guarded(async () => {
+          const request = generation
+          const found = await plugin.request('flutter.androidImages', {}, { timeoutMs: 30000 })
+          if (request === generation && found.workspaceId === workspaceId) {
+            set(avdImages, found.images)
+            if (!found.images.some((image: { id: string }) => image.id === read(avdImage))) set(avdImage, found.images[0]?.id ?? '')
+          }
+        })}>{t('List installed images')}</Button>
+        {read(avdImages) !== null ? <Stack gap="xs">
+          {!read(avdImages)?.length ? <Text muted size="xs">{t('No installed Android system images.')}</Text> : null}
+          <List label={t('Android system images')}>
+            {(read(avdImages) ?? []).map((image) => <ListItem key={image.id} title={image.label} description={image.id === read(avdImage) ? t('Selected') : ''} onPress={() => set(avdImage, image.id)} />)}
+          </List>
+          <Input label={t('New emulator name')} value={read(avdName)} onChange={(v) => set(avdName, v)} />
+          <Text muted size="xs">{t('The command is typed but not run. Review it and press Enter in the terminal to create the AVD; nothing is downloaded.')}</Text>
+          <Button size="sm" disabled={!read(avdImage) || !/^[A-Za-z][A-Za-z0-9_-]{1,39}$/.test(read(avdName))} onPress={() => void guarded(async () => {
+            const reply = await plugin.request('flutter.prepareAvd', { workspaceId, name: read(avdName), image: read(avdImage) })
+            return reply.message
+          })}>{t('Prepare AVD creation')}</Button>
+        </Stack> : null}
+      </Collapsible>
       {gpsCandidate ? <Collapsible title={t('Emulator GPS')}>
         <Text muted size="xs">{t('Select a preset, then confirm. Physical devices are refused.')}</Text>
         <Row gap="xs">
