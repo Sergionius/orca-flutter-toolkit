@@ -465,7 +465,7 @@ test('a folder workspace whose change event carries no id still shows what the w
 
 test('the widget tree loads from the running app and opens a node source', async () => {
   const tree = { workspaceId: 'app', truncated: false, nodes: 3, root: { name: 'RootWidget', children: [
-    { name: 'MainApp', file: 'lib/main.dart', line: 4, children: [{ name: 'Text', file: 'lib/other.dart', line: 9 }] }
+    { name: 'MainApp', file: 'lib/main.dart', line: 4, inside: true, children: [{ name: 'Text', file: '/pub/cache/some_package.dart', line: 9, inside: false }] }
   ] } }
   const { host, calls } = hostWith({
     'flutter.widgetTree': () => tree,
@@ -489,6 +489,10 @@ test('the widget tree loads from the running app and opens a node source', async
     await ui.selectItem({ type: 'Tree', label: 'Widget tree' }, 'w0')
     await ui.press({ type: 'Button', text: 'Open source' })
     assert.deepEqual(calls.find((call) => call.name === 'flutter.openFile')?.input, { path: 'lib/main.dart' })
+    // A node outside the workspace keeps its location but offers no open.
+    await ui.selectItem({ type: 'Tree', label: 'Widget tree' }, 'w0.0')
+    assert.ok(ui.find({ text: 'Source outside this workspace.' }))
+    assert.equal(ui.find({ type: 'Button', text: 'Open source' }), null)
     assert.deepEqual(ui.errors, [])
     assert.deepEqual(ui.warnings, [])
   } finally { ui.unmount() }
@@ -511,7 +515,7 @@ test('the native log stream shows bounded live lines and stops on demand', async
     await ui.post('flutter.state', { ...snapshot, device: { id: 'emulator-5554', name: 'Android Emulator' },
       logStream: { state: 'running', source: 'Android device errors', lines: ['E/AndroidRuntime: crash'], dropped: 7, error: '' } })
     assert.ok(ui.find({ text: 'E/AndroidRuntime: crash' }))
-    assert.ok(ui.find({ text: '7 older lines dropped' }))
+    assert.ok(ui.find({ text: 'Android device errors · 7 older lines dropped' }))
     await ui.press({ type: 'Button', text: 'Stop stream' })
     assert.deepEqual(calls.find((call) => call.name === 'flutter.stopLogStream')?.input, { workspaceId: 'app' })
     assert.deepEqual(ui.errors, [])

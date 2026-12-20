@@ -21,11 +21,13 @@ export function logStreamPlan(device) {
 }
 
 // One child per stream; nothing is kept alive after stop or dispose. Lines are redacted and bounded.
+// `kill` is injectable so tests never signal a real process group.
 export class NativeLogStream {
-  constructor(plan, { spawn = nodeSpawn, notify = () => {}, maxLines = MAX_STREAM_LINES } = {}) {
+  constructor(plan, { spawn = nodeSpawn, notify = () => {}, maxLines = MAX_STREAM_LINES, kill = killTree } = {}) {
     this.plan = plan
     this.spawn = spawn
     this.notify = notify
+    this.kill = kill
     this.maxLines = maxLines
     this.state = 'starting'
     this.lines = []
@@ -67,7 +69,7 @@ export class NativeLogStream {
     const child = this.child
     if (!child || this.state !== 'running') return
     this.state = 'stopping'
-    killTree(child.pid)
+    this.kill(child.pid)
     this.killTimer = setTimeout(() => {
       try { if (process.platform === 'win32') child.kill('SIGKILL'); else process.kill(-child.pid, 'SIGKILL') } catch { /* already gone */ }
     }, 5000)
@@ -79,6 +81,10 @@ export class NativeLogStream {
     clearTimeout(this.notifyTimer)
     this.notifyTimer = null
     this.child = null
+    // A stream that dies on its own without a single line is a disconnected device, not a quiet app.
+    if (this.lines.length === 0 && this.state !== 'stopping' && !this.error) {
+      this.error = 'The log stream ended immediately. Is the emulator still connected?'
+    }
     this.state = 'stopped'
     this.notify()
   }

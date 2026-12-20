@@ -21,6 +21,7 @@ export function parseTreeJson(raw) {
   }
   if (!isTreeNode(raw)) return null
   const unwrapped = raw.result
+  if (typeof unwrapped === 'string') return parseTreeJson(unwrapped)
   if (isTreeNode(unwrapped) && !raw.children && !raw.description) return unwrapped
   return raw
 }

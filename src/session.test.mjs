@@ -102,6 +102,7 @@ test('the native log stream is owned by the worker, bounded and stops on demand'
   const deviceCommands = {
     listDevices: async () => online ? [{ id, name: 'Android Emulator', platformType: 'android' }] : [],
     execFile: async (file, args) => (args.includes('getprop') ? { stdout: '1' } : { stdout: '' }),
+    killStream: () => {},
     spawn: () => {
       const proc = Object.assign(new EventEmitter(), { pid: 4242 + spawned.length, stdout: new PassThrough(), stderr: new PassThrough() })
       spawned.push(proc)
@@ -139,6 +140,38 @@ test('the native log stream is owned by the worker, bounded and stops on demand'
   focus('A')
   await assert.rejects(session.startLogStream({ workspaceId: 'B', id }), /Workspace changed/)
   await assert.rejects(session.stopLogStream('B'), /No log stream is running/)
+})
+
+test('a double start is refused by the reserved slot and a failed start frees it', async (t) => {
+  const id = 'emulator-5554'
+  let online = true
+  const spawned = []
+  const deviceCommands = {
+    listDevices: async () => online ? [{ id, name: 'Android Emulator', platformType: 'android' }] : [],
+    execFile: async (file, args) => (args.includes('getprop') ? { stdout: '1' } : { stdout: '' }),
+    killStream: () => {},
+    spawn: () => {
+      const proc = Object.assign(new EventEmitter(), { pid: 4300 + spawned.length, stdout: new PassThrough(), stderr: new PassThrough() })
+      spawned.push(proc)
+      return proc
+    }
+  }
+  const { session } = await fixture(t, { deviceCommands })
+  // A failed start (no emulator chosen yet) leaves the slot free, not a stuck placeholder.
+  await assert.rejects(session.startLogStream({ workspaceId: 'A', id }), /Select an emulator/)
+  await assert.rejects(session.startLogStream({ workspaceId: 'A', id }), /Select an emulator/)
+  await session.selectDevice(id, 'A')
+  // Two overlapping starts: the second is refused by the slot reserved before any await.
+  const first = session.startLogStream({ workspaceId: 'A', id })
+  await assert.rejects(session.startLogStream({ workspaceId: 'A', id }), /already running/)
+  assert.match(await first, /never sent/)
+  assert.equal(session.snapshot().logStream.state, 'running')
+  spawned.at(-1).emit('exit')
+  await flush()
+  const second = session.startLogStream({ workspaceId: 'A', id })
+  await assert.rejects(session.startLogStream({ workspaceId: 'A', id }), /already running/)
+  assert.match(await second, /never sent/)
+  spawned.at(-1).emit('exit')
 })
 
 test('AVD creation prepares an unexecuted terminal command for an installed image', async (t) => {

@@ -513,6 +513,10 @@ export function setup(ctx: { subscriptions: unknown[] }): void {
     set(emulators, [])
     set(selected, null)
     set(session, null)
+    set(sdkInfoData, null)
+    set(widgetTree, null)
+    set(widgetSelected, null)
+    set(widgetExpanded, [])
     void loadWorkspace()
   }))
 }
@@ -1016,7 +1020,8 @@ function DevToolsTab() {
           {details ? <Stack gap="none">
             <Text weight="semibold" size="xs">{details.name}{details.state ? ` · ${details.state}` : ''}</Text>
             {detailsFile ? <Text muted size="xs">{detailsFile}{details.line ? `:${details.line}` : ''}</Text> : null}
-            {detailsFile ? <Button size="sm" variant="outline" icon="open-external" onPress={() => void openProblem(detailsFile)}>{t('Open source')}</Button> : null}
+            {detailsFile && details.inside ? <Button size="sm" variant="outline" icon="open-external" onPress={() => void openProblem(detailsFile)}>{t('Open source')}</Button> : null}
+            {detailsFile && !details.inside ? <Text muted size="xs">{t('Source outside this workspace.')}</Text> : null}
           </Stack> : null}
         </Stack> : null}
       </Collapsible>
@@ -1167,7 +1172,7 @@ function ToolsTab() {
           const found = await plugin.request('flutter.sdkInfo', {}, { timeoutMs: 90000 })
           if (request === generation && found.workspaceId === workspaceId) set(sdkInfoData, found)
         })}>{t('Show SDK info')}</Button>
-        {(() => { const info = read(sdkInfoData); if (!info) return null
+        {(() => { const info = read(sdkInfoData); if (!info || info.workspaceId !== workspaceId) return null
           const sdk = info.sdk
           const lines = sdk ? [
             sdk.frameworkVersion ? `Flutter ${sdk.frameworkVersion}${sdk.channel ? ` · ${sdk.channel}` : ''}` : null,
@@ -1191,7 +1196,6 @@ function ToolsTab() {
         </Row>
         {stream && stream.state !== 'stopped' ? <Text muted size="xs">{stream.source} · {t('streaming')}</Text> : null}
         {stream?.error ? <Text tone="warning" size="xs">{stream.error}</Text> : null}
-        {stream?.dropped ? <Text muted size="xs">{t('{count} older lines dropped', { count: stream.dropped })}</Text> : null}
         <Button disabled={!canReadLogs} onPress={() => void guarded(async () => {
           const request = generation
           const id = read(selected)

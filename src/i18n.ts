@@ -112,6 +112,7 @@ export const RU: Record<string, string> = {
   '{count} nodes': '{count} узлов',
   'Truncated': 'Обрезано',
   'Open source': 'Открыть исходник',
+  'Source outside this workspace.': 'Исходник вне этого workspace.',
   'Tools': 'Инструменты',
   'More tools': 'Ещё инструменты',
   'Inspect Widget': 'Инспектор виджетов',

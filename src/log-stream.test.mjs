@@ -19,9 +19,13 @@ function fakeChild() {
   return Object.assign(new EventEmitter(), { pid: 4200, stdout: new PassThrough(), stderr: new PassThrough() })
 }
 
+// All tests inject a no-op kill: nothing here may signal a real process group.
+const kills = []
+const noKill = (pid) => kills.push(pid)
+
 test('a stream redacts lines, bounds the buffer and counts what it drops', async () => {
   let notifies = 0
-  const stream = new NativeLogStream({ file: 'sh', args: ['-c', 'true'], source: 'Test errors' }, { spawn: () => fakeChild(), maxLines: 3, notify: () => { notifies++ } })
+  const stream = new NativeLogStream({ file: 'sh', args: ['-c', 'true'], source: 'Test errors' }, { spawn: () => fakeChild(), kill: noKill, maxLines: 3, notify: () => { notifies++ } })
   stream.start()
   assert.equal(stream.state, 'running')
   const child = stream.child
@@ -40,13 +44,14 @@ test('a stream redacts lines, bounds the buffer and counts what it drops', async
 })
 
 test('a stopped stream keeps its lines and frees the subprocess', async () => {
-  const stream = new NativeLogStream({ file: 'sh', args: ['-c', 'true'], source: 'Test' }, { spawn: () => fakeChild(), maxLines: MAX_STREAM_LINES })
+  const stream = new NativeLogStream({ file: 'sh', args: ['-c', 'true'], source: 'Test' }, { spawn: () => fakeChild(), kill: noKill, maxLines: MAX_STREAM_LINES })
   stream.start()
   const child = stream.child
   const exited = new Promise((resolve) => child.once('exit', resolve))
   child.stdout.write('crash line\n')
   stream.stop()
   assert.equal(stream.state, 'stopping')
+  assert.deepEqual(kills, [4200], 'stop signals the child through the injected kill')
   child.emit('exit')
   await exited
   assert.equal(stream.state, 'stopped')
@@ -59,23 +64,43 @@ test('a stopped stream keeps its lines and frees the subprocess', async () => {
 
 test('a stream that exits on its own reports stopped, and a broken spawn never starts', async () => {
   const child = fakeChild()
-  const stream = new NativeLogStream({ file: 'sh', args: ['-c', 'true'], source: 'Test' }, { spawn: () => child })
+  const stream = new NativeLogStream({ file: 'sh', args: ['-c', 'true'], source: 'Test' }, { spawn: () => child, kill: noKill })
   stream.start()
   child.stdout.write('gone\n')
   child.emit('exit')
   assert.equal(stream.state, 'stopped')
   assert.equal(stream.snapshot().lines.length, 1)
+  assert.equal(stream.snapshot().error, '', 'a stream with lines just ended')
 
-  const failing = new NativeLogStream({ file: 'missing-tool', args: [], source: 'Test' }, { spawn: () => { throw new Error('spawn failed') } })
+  // A stream that dies without a single line is a disconnected device, and says so.
+  const silent = new NativeLogStream({ file: 'sh', args: ['-c', 'true'], source: 'Test' }, { spawn: () => fakeChild(), kill: noKill })
+  silent.start()
+  silent.child.emit('exit')
+  assert.equal(silent.state, 'stopped')
+  assert.match(silent.snapshot().error, /ended immediately/)
+
+  const failing = new NativeLogStream({ file: 'missing-tool', args: [], source: 'Test' }, { spawn: () => { throw new Error('spawn failed') }, kill: noKill })
   failing.start()
   assert.equal(failing.state, 'stopped')
   assert.match(failing.snapshot().error, /spawn failed/)
 })
 
 test('stderr feeds the same bounded buffer', async () => {
-  const stream = new NativeLogStream({ file: 'sh', args: ['-c', 'true'], source: 'Test' }, { spawn: () => fakeChild() })
+  const stream = new NativeLogStream({ file: 'sh', args: ['-c', 'true'], source: 'Test' }, { spawn: () => fakeChild(), kill: noKill })
   stream.start()
   stream.child.stderr.write('from stderr\n')
   await sleep(400)
   assert.deepEqual(stream.snapshot().lines, ['from stderr'])
+})
+
+test('a vm service uri leaking into device logs is redacted in both schemes', () => {
+  // Regression from the 1.3 review: logcat can carry the app's ws:// uri with its token.
+  const stream = new NativeLogStream({ file: 'sh', args: ['-c', 'true'], source: 'Test' }, { spawn: () => fakeChild(), kill: noKill })
+  stream.start()
+  stream.child.stdout.write('Flutter VM Service listening on ws://127.0.0.1:52436/4XyH1S2XlSg=/ws\n')
+  return sleep(400).then(() => {
+    const line = stream.snapshot().lines.join(' ')
+    assert.match(line, /\[link\]/)
+    assert.doesNotMatch(line, /4XyH1S2XlSg|52436/)
+  })
 })
