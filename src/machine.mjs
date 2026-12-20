@@ -6,11 +6,12 @@ const clean = (text) => String(text ?? '').replace(/\x1b\[[0-9;]*m/g, '').replac
 
 // One child, request sequence and app ID per workspace. Plain text is output only, never state.
 export class FlutterMachine {
-  constructor(plan, notify, start = spawn, timeout = 90000) {
+  constructor(plan, notify, start = spawn, timeout = 90000, preTimeout = 10 * 60_000) {
     this.plan = plan
     this.notify = notify
     this.spawn = start
     this.timeout = timeout
+    this.preTimeout = preTimeout
     this.root = plan.cwd
     this.mode = plan.mode
     this.title = plan.attach ? 'Attach' : 'Run'
@@ -28,7 +29,7 @@ export class FlutterMachine {
 
   start() {
     const { preCommand, preCwd } = this.plan
-    if (preCommand) this.launch(preCommand, [], { cwd: preCwd, shell: true }, true)
+    if (preCommand) this.launch(preCommand, [], { cwd: preCwd, env: { ...process.env, ...this.plan.env }, shell: true }, true)
     else this.launchFlutter()
   }
 
@@ -47,6 +48,10 @@ export class FlutterMachine {
       return
     }
     this.child = child
+    if (preparing) {
+      this.preTimer = setTimeout(() => this.abort('Pre-launch task timed out after 10 minutes.'), this.preTimeout)
+      this.preTimer.unref?.()
+    }
     child.once('error', (error) => { if (child === this.child) this.finish(error.message) })
     child.stdin.on('error', (error) => {
       if (child === this.child && this.state !== 'stopping') this.abort(error.message)
@@ -68,6 +73,7 @@ export class FlutterMachine {
     }
     child.once('close', (code, signal) => {
       if (this.child !== child || this.done) return
+      clearTimeout(this.preTimer)
       if (this.state === 'stopping') return this.finish(this.stopError)
       if (preparing && code === 0) return this.launchFlutter()
       const failed = code !== 0 || !this.started
@@ -222,6 +228,7 @@ export class FlutterMachine {
     // Only keep the small bounded output history for a completed run.
     this.plan = null
     this.child = null
+    clearTimeout(this.preTimer)
     this.links = {}
     clearTimeout(this.killTimer)
     clearTimeout(this.logTimer)

@@ -25,6 +25,9 @@ import { TestRun, findTestFiles, testPlan } from './tests.mjs'
 import { parseOutdated, pubPlan } from './pub.mjs'
 import { refreshMode } from './agent.mjs'
 import { buildTargets, rememberBuild } from './build.mjs'
+import { auditArb } from './arb.mjs'
+import { locationPlan } from './device-tools.mjs'
+import { deviceLogPlan, nativeLogLines } from './device-logs.mjs'
 import { launchPlan } from './launch-plan.mjs'
 import { buildPlan, LocalBuild } from './build.mjs'
 import { flutterProjects } from './projects.mjs'
@@ -413,6 +416,44 @@ export function createSession(orca, onChange, spawnFlutter = spawn, onLaunch = n
     return runCommand({ tool: 'flutter', title: 'Flutter: Launch Emulator', args: `emulators --launch ${id}` })
   }
 
+  async function verifiedEmulator(ws, id) {
+    if (!ws.path || preferences.get(ws.id)?.device?.id !== id) throw new Error('Select an emulator in the current workspace first.')
+    const live = (await devices(ws)).find((candidate) => candidate.id === id)
+    if (!live) throw new Error('The selected emulator is no longer connected.')
+    let isEmulator = false
+    if (live.platformType === 'android' && /^emulator-[0-9]+$/.test(id)) {
+      const { stdout } = await execFileAsync('adb', ['-s', id, 'shell', 'getprop', 'ro.kernel.qemu'], { timeout: 5000, windowsHide: true })
+      isEmulator = stdout.trim() === '1'
+    } else if (live.platformType === 'ios' && process.platform === 'darwin') {
+      const { stdout } = await execFileAsync('xcrun', ['simctl', 'list', 'devices', 'booted', '--json'], { timeout: 5000, windowsHide: true })
+      const list = JSON.parse(stdout).devices ?? {}
+      isEmulator = Object.values(list).some((devices) => Array.isArray(devices) && devices.some((device) => device.udid === id && device.state === 'Booted'))
+    }
+    if ((await orca.host.call('workspace.readContext', {}))?.workspaceId !== ws.id || workspaceId !== ws.id || preferences.get(ws.id)?.device?.id !== id) {
+      throw new Error('Workspace or selected emulator changed. Try again.')
+    }
+    return { ...live, isEmulator }
+  }
+
+  async function setGps({ workspaceId: expectedId, id, preset } = {}) {
+    const ws = await focusedWorkspace(orca)
+    if (ws.id !== expectedId) throw new Error('Workspace changed. Try again.')
+    const device = await verifiedEmulator(ws, id)
+    const { file, args } = locationPlan(device, preset)
+    await execFileAsync(file, args, { timeout: 10_000, windowsHide: true })
+    return 'GPS location set on the selected emulator.'
+  }
+
+  async function deviceLogs({ workspaceId: expectedId, id } = {}) {
+    const ws = await focusedWorkspace(orca)
+    if (ws.id !== expectedId) throw new Error('Workspace changed. Try again.')
+    const device = await verifiedEmulator(ws, id)
+    const { file, args, source } = deviceLogPlan(device)
+    const { stdout } = await execFileAsync(file, args, { timeout: 15_000, maxBuffer: 128 * 1024, windowsHide: true })
+    if ((await orca.host.call('workspace.readContext', {}))?.workspaceId !== ws.id || workspaceId !== ws.id) throw new Error('Workspace changed. Try again.')
+    return { workspaceId: ws.id, id, source, lines: nativeLogLines(stdout) }
+  }
+
   // Read-only signing checks for a store release target; a warning, not a certificate.
   async function releaseChecks(target, expectedId) {
     const ws = await focusedWorkspace(orca)
@@ -459,10 +500,17 @@ export function createSession(orca, onChange, spawnFlutter = spawn, onLaunch = n
     return runCommand(pubPlan(action, input))
   }
 
+  async function localizations() {
+    const ws = await focusedWorkspace(orca)
+    if (!ws.path || !packageName()) throw new Error('Select a local Flutter package first.')
+    return { workspaceId: ws.id, packageName: packageName(), ...auditArb(ws.path) }
+  }
+
   // The targets this host can build, and the builds remembered for the focused workspace.
   async function buildOptions() {
     const ws = await focusedWorkspace(orca)
-    return { workspaceId: ws.id, targets: buildTargets(), history: (await orca.storage.get('buildHistory'))?.[ws.id] ?? [] }
+    const history = (await orca.storage.get('buildHistory'))?.[ws.id] ?? []
+    return { workspaceId: ws.id, targets: buildTargets(), history: history.filter((entry) => entry.packageName === packageName()) }
   }
 
   async function startBuild(input) {
@@ -479,15 +527,17 @@ export function createSession(orca, onChange, spawnFlutter = spawn, onLaunch = n
       if (workspaceId === ws.id && builds.get(ws.id) === job) onChange()
     }, spawnFlutter)
     builds.set(ws.id, job)
-    void job.finished.then((result) => rememberBuildResult(ws.id, result))
+    const builtPackage = packageName()
+    void job.finished.then((result) => rememberBuildResult(ws.id, builtPackage, name, result))
     job.start()
     return job.snapshot()
   }
 
   // One entry per target and mode, newest build first, kept across worker restarts.
-  async function rememberBuildResult(id, result) {
+  async function rememberBuildResult(id, name, configuration, result) {
     const stored = (await orca.storage.get('buildHistory')) ?? {}
-    const history = rememberBuild(stored[id], { target: result.target, mode: result.mode, at: Date.now(), state: result.state })
+    const history = rememberBuild(stored[id], { target: result.target, mode: result.mode, at: Date.now(), state: result.state,
+      packageName: name, configuration, directory: result.directory })
     await orca.storage.set('buildHistory', { ...stored, [id]: history })
     if (workspaceId === id) onChange()
   }
@@ -967,10 +1017,13 @@ export function createSession(orca, onChange, spawnFlutter = spawn, onLaunch = n
     nextDevice,
     emulators,
     launchEmulator,
+    setGps,
+    deviceLogs,
     startRun,
     startBuild,
     cancelBuild,
     buildOptions,
+    localizations,
     releaseChecks,
     tests,
     startTests,

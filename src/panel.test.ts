@@ -14,6 +14,7 @@ function hostWith(requests: Record<string, unknown>, settings?: Record<string, u
     'flutter.tests': { workspaceId: 'app', files: ['test/widget_test.dart'], run: null },
     'flutter.buildOptions': { workspaceId: 'app', targets: [{ target: 'apk', modes: ['debug', 'release'] }, { target: 'aab', modes: ['release'] }], history: [] },
     'flutter.pubOutdated': { workspaceId: 'app', packages: [] },
+    'flutter.localizations': { workspaceId: 'app', packageName: '.', template: 'lib/l10n/app_en.arb', notice: null, locales: [{ locale: 'app_ru.arb', file: 'lib/l10n/app_ru.arb', total: 3, missing: ['hello'] }] },
     'flutter.pub': () => ({ message: 'flutter pub upgrade dio' }),
     'flutter.startTests': () => ({ state: 'running', files: [], summary: { total: 0, passed: 0, failed: 0, skipped: 0, running: 0, time: null }, coverage: null, logs: [], failed: [], scope: { name: null, files: null, failed: 0, coverage: false, device: null } }),
     'flutter.devices': { ...snapshot, devices: [{ id: 'ios', name: 'iPhone' }] },
@@ -94,6 +95,81 @@ test('build tab sends the chosen artifact and cancels; other tabs stay reachable
     assert.ok(ui.find({ type: 'ListItem', label: 'Flutter Doctor' }))
     assert.deepEqual(ui.errors, [])
     assert.deepEqual(ui.warnings, [])
+  } finally { ui.unmount() }
+})
+
+test('a remembered build is selected without running it and needs an explicit start', async () => {
+  const { host, calls } = hostWith({
+    'flutter.buildOptions': { workspaceId: 'app', targets: [{ target: 'apk', modes: ['debug', 'release'] }, { target: 'web', modes: ['release'] }],
+      history: [{ target: 'web', mode: 'release', state: 'success', at: 1766000000000, packageName: '.', configuration: null, directory: '/tmp/app/build/web' }] },
+    'flutter.build': (input: unknown) => ({ state: 'building', target: 'web', mode: 'release', logs: [], directory: null })
+  })
+  const ui = await mount(panel, { host })
+  try {
+    await ui.emit('workspace.changed', { context })
+    await ui.select({ type: 'Tabs' }, 'build')
+    await ui.settled()
+    await ui.toggle({ type: 'Collapsible', label: 'Recent builds' })
+    await ui.press({ type: 'ListItem', label: 'web · Release' })
+    assert.equal(calls.some((call) => call.name === 'flutter.build'), false)
+    assert.equal(ui.find({ type: 'Select', label: 'Artifact' })?.props.value, 'web:release')
+    await ui.press({ type: 'Button', text: 'Start build' })
+    assert.deepEqual(calls.find((call) => call.name === 'flutter.build')?.input, { workspaceId: 'app', packageName: '.', configuration: null, target: 'web', mode: 'release' })
+  } finally { ui.unmount() }
+})
+
+test('GPS requires a chosen emulator and an explicit preset confirmation', async () => {
+  const chosen = { ...snapshot, device: { id: 'emulator-5554', name: 'Android Emulator' } }
+  const { host, calls } = hostWith({
+    'flutter.context': chosen,
+    'flutter.devices': { ...chosen, devices: [{ id: 'emulator-5554', name: 'Android Emulator', platformType: 'android' }] },
+    'flutter.setGps': (input: unknown) => ({ message: 'GPS location set on the selected emulator.' })
+  })
+  const ui = await mount(panel, { host })
+  try {
+    await ui.emit('workspace.changed', { context })
+    await ui.toggle({ type: 'Collapsible', label: 'Emulators and platforms' })
+    await ui.toggle({ type: 'Collapsible', label: 'Emulator GPS' })
+    assert.equal(ui.find({ type: 'Button', text: 'Set GPS on selected emulator' })?.props.disabled, true)
+    await ui.press({ type: 'Button', text: 'Cupertino' })
+    assert.equal(calls.some((call) => call.name === 'flutter.setGps'), false)
+    await ui.press({ type: 'Button', text: 'Set GPS on selected emulator' })
+    assert.deepEqual(calls.find((call) => call.name === 'flutter.setGps')?.input, { workspaceId: 'app', id: 'emulator-5554', preset: 'cupertino' })
+  } finally { ui.unmount() }
+})
+
+test('native error snapshots are opt-in, filterable and cleared without exporting', async () => {
+  const chosen = { ...snapshot, device: { id: 'emulator-5554', name: 'Android Emulator' } }
+  const { host, calls } = hostWith({
+    'flutter.context': chosen,
+    'flutter.devices': { ...chosen, devices: [{ id: 'emulator-5554', name: 'Android Emulator', platformType: 'android' }] },
+    'flutter.deviceLogs': (input: unknown) => ({ workspaceId: 'app', id: 'emulator-5554', source: 'Android device errors', lines: ['Error alpha', 'Error beta'] })
+  })
+  const ui = await mount(panel, { host })
+  try {
+    await ui.emit('workspace.changed', { context })
+    await ui.select({ type: 'Tabs', label: 'More areas' }, 'tools')
+    await ui.toggle({ type: 'Collapsible', label: 'Native logs' })
+    assert.equal(calls.some((call) => call.name === 'flutter.deviceLogs'), false)
+    await ui.press({ type: 'Button', text: 'Read native errors' })
+    assert.ok(ui.find({ text: /Error alpha/ }))
+    await ui.press({ type: 'Button', text: 'Clear logs' })
+    assert.equal(ui.find({ text: /Error alpha/ }), null)
+  } finally { ui.unmount() }
+})
+
+test('ARB audit runs on demand and shows missing keys in Tools', async () => {
+  const { host } = hostWith({})
+  const ui = await mount(panel, { host })
+  try {
+    await ui.emit('workspace.changed', { context })
+    await ui.select({ type: 'Tabs', label: 'More areas' }, 'tools')
+    await ui.toggle({ type: 'Collapsible', label: 'Localizations' })
+    await ui.press({ type: 'Button', text: 'Audit ARB files' })
+    await ui.settled()
+    assert.ok(ui.find({ text: /app_ru.arb/ }))
+    assert.match(JSON.stringify(ui.tree()), /Missing keys.*hello/)
+    assert.deepEqual(ui.errors, [])
   } finally { ui.unmount() }
 })
 
@@ -328,7 +404,8 @@ test('a folder workspace whose change event carries no id still shows what the w
   const { host, calls } = hostWith({
     'flutter.context': () => current,
     'flutter.devices': () => ({ ...snapshot, workspaceId: 'folder::/tmp/app', devices: [{ id: 'ios', name: 'iPhone' }] }),
-    'flutter.releaseChecks': (input: { target: string }) => ({ workspaceId: 'folder::/tmp/app', target: input.target, checks: [] })
+    'flutter.releaseChecks': (input: { target: string }) => ({ workspaceId: 'folder::/tmp/app', target: input.target, checks: [] }),
+    'flutter.buildOptions': { workspaceId: 'folder::/tmp/app', targets: [{ target: 'apk', modes: ['debug', 'release'] }, { target: 'aab', modes: ['release'] }], history: [] }
   })
   const ui = await mount(panel, { host })
   try {

@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import test from 'node:test'
 import { buildPlan, buildTargets, LocalBuild, rememberBuild } from './build.mjs'
@@ -51,6 +54,7 @@ test('every Flutter target is offered where it can run, with the modes it takes 
   assert.throws(() => buildPlan(ws, { args: [] }, 'macos', 'release', 'darwin', exists), /Enable macos for this project first/)
   assert.deepEqual(buildPlan(ws, { args: [] }, 'web', 'release', 'linux', exists).argv, ['build', 'web', '--release'])
   assert.equal(buildPlan(ws, { args: [] }, 'web', 'release', 'linux', exists).directory, 'build/web')
+  assert.equal(buildPlan(ws, { args: [] }, 'linux', 'debug', 'linux', () => true).directory, 'build/linux/x64/debug/bundle')
   assert.throws(() => buildPlan(ws, { args: [] }, 'appbundle', 'release'), /Invalid build target/)
 })
 
@@ -63,14 +67,37 @@ test('the build history keeps the newest builds per target and mode, bounded', (
   assert.equal(many.reduce((h, e) => rememberBuild(h, e), []).length, 2, 'one entry per target and mode')
 })
 
+test('successful builds remember an existing package-local output directory, never a link outside', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'build-output-'))
+  const outside = mkdtempSync(join(tmpdir(), 'build-external-'))
+  t.after(() => { rmSync(root, { recursive: true, force: true }); rmSync(outside, { recursive: true, force: true }) })
+  mkdirSync(join(root, 'build'), { recursive: true })
+  const plan = buildPlan({ path: root, mode: 'flutter' }, { args: [] }, 'web', 'release', 'linux', () => true)
+  const children = []
+  const start = () => { const proc = fake(); children.push(proc); return proc }
+  mkdirSync(join(root, 'build/web'))
+  const good = new LocalBuild(plan, () => {}, start)
+  good.start()
+  children[0].emit('close', 0)
+  assert.equal((await good.finished).directory, join(root, 'build/web'))
+  rmSync(join(root, 'build/web'), { recursive: true })
+  symlinkSync(outside, join(root, 'build/web'))
+  const linked = new LocalBuild(plan, () => {}, start)
+  linked.start()
+  children[1].emit('close', 0)
+  assert.equal((await linked.finished).directory, null)
+})
+
 test('a pre-launch task that never ends is stopped and reported', async () => {
   const plan = buildPlan(ws, { ...config, preCommand: 'sleep 1000' }, 'apk', 'debug')
   const children = []
   const job = new LocalBuild(plan, () => {}, () => { const proc = fake(); proc.pid = 4242; children.push(proc); return proc }, 20)
   job.start()
   assert.equal(children.length, 1)
+  await new Promise((resolve) => setTimeout(resolve, 40))
+  children[0].emit('close', null)
   await job.finished
   assert.equal(job.snapshot().state, 'failed')
-  assert.match(job.snapshot().logs.at(-1), /took longer than 10 minutes/)
+  assert.match(job.snapshot().logs.at(-1), /timed out after 10 minutes/)
   assert.equal(children.length, 1, 'Flutter itself never starts')
 })

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
@@ -47,6 +47,17 @@ async function fixture(t) {
 }
 
 const flush = () => new Promise((resolve) => setImmediate(resolve))
+
+test('the l10n audit reads only the focused package', async (t) => {
+  const { session, root } = await fixture(t)
+  mkdirSync(join(root, 'lib/l10n'), { recursive: true })
+  writeFileSync(join(root, 'lib/l10n/app_en.arb'), '{"hello":"Hello","bye":"Bye"}')
+  writeFileSync(join(root, 'lib/l10n/app_ru.arb'), '{"hello":"Привет"}')
+  const result = await session.localizations()
+  assert.equal(result.workspaceId, 'A')
+  assert.equal(result.packageName, '.')
+  assert.deepEqual(result.locales[0].missing, ['bye'])
+})
 
 test('rerun repeats the previous kind only after a run and stops the current one first', async (t) => {
   const { session, children } = await fixture(t)
@@ -171,6 +182,22 @@ test('a failing preparation command never starts Flutter', async () => {
   await machine.closed
   assert.deepEqual(calls, ['./prepare'])
   assert.match(machine.error, /Pre-launch task/)
+})
+
+test('pre-launch tasks receive launch env and time out without starting Flutter', async () => {
+  const proc = child()
+  const calls = []
+  const machine = new FlutterMachine({ preCommand: './prepare', preCwd: '/tmp', env: { FLAVOR: 'demo' }, file: 'flutter', argv: [] }, () => {},
+    (file, args, options) => { calls.push({ file, args, options }); return proc }, 90_000, 15)
+  machine.start()
+  assert.equal(calls[0].options.env.FLAVOR, 'demo')
+  assert.equal(calls[0].options.cwd, '/tmp')
+  await new Promise((resolve) => setTimeout(resolve, 40))
+  assert.equal(machine.state, 'stopping')
+  proc.close(1)
+  await machine.closed
+  assert.match(machine.error, /Pre-launch task timed out/)
+  assert.equal(calls.length, 1)
 })
 
 test('stop during startup cancels the original child and releases the workspace', async (t) => {

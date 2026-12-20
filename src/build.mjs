@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
-import { join as joinPath } from 'node:path'
+import { existsSync, realpathSync, statSync } from 'node:fs'
+import { join as joinPath, sep } from 'node:path'
 import { launchPlan } from './launch-plan.mjs'
 
 // Every target Flutter builds locally, with the folder it needs in the project and where its output lands.
@@ -46,28 +47,33 @@ export function buildPlan(ws, config, target, mode, platform = process.platform,
       argv.push(value)
     }
   }
-  return { ...plan, argv, target, directory: spec.directory }
+  const directory = target === 'linux' || target === 'windows'
+    ? `build/${target}/x64/${mode}/bundle` : spec.directory
+  return { ...plan, argv, target, directory, artifactPath: joinPath(plan.cwd, directory) }
 }
 
 /** The builds remembered per workspace, newest first, one entry per target and mode (the latest). */
 export function rememberBuild(history, entry, limit = 10) {
   if (!entry?.target || !entry?.mode) return history ?? []
-  return [{ target: entry.target, mode: entry.mode, at: entry.at ?? Date.now(), state: entry.state ?? 'success' }, ...(history ?? []).filter((item) => !(item.target === entry.target && item.mode === entry.mode))].slice(0, limit)
+  const item = { target: entry.target, mode: entry.mode, at: entry.at ?? Date.now(), state: entry.state ?? 'success',
+    packageName: entry.packageName ?? null, configuration: entry.configuration ?? null, directory: entry.directory ?? null }
+  return [item, ...(history ?? []).filter((previous) => !(previous.target === item.target && previous.mode === item.mode && previous.packageName === item.packageName))].slice(0, limit)
 }
 
 export class LocalBuild {
-  constructor(plan, notify, start = spawn, preTimeout = 10 * 60_000) {
+  constructor(plan, notify, start = spawn, preTimeout = 10 * 60_000, artifactExists = existsSync) {
     this.plan = plan
     this.notify = notify
     this.spawn = start
     this.preTimeout = preTimeout
+    this.artifactExists = artifactExists
     this.state = 'building'
     this.lines = []
     this.finished = new Promise((resolve) => { this.resolve = resolve })
   }
 
   snapshot() {
-    return { target: this.plan.target, mode: this.plan.mode, state: this.state, logs: this.lines.slice(-24), directory: this.state === 'success' ? this.plan.directory : null }
+    return { target: this.plan.target, mode: this.plan.mode, state: this.state, logs: this.lines.slice(-24), directory: this.state === 'success' ? this.directory : null }
   }
 
   start(preparing = Boolean(this.plan.preCommand)) {
@@ -76,15 +82,17 @@ export class LocalBuild {
     clearTimeout(this.preTimer)
     if (preparing) {
       this.preTimer = setTimeout(() => {
-        if (this.child && this.state === 'building') this.finish('failed', 'Pre-launch task took longer than 10 minutes and was stopped.')
-        this.signal('SIGTERM')
+        if (this.child && this.state === 'building') {
+          this.timedOut = true
+          this.signal('SIGTERM')
+        }
       }, this.preTimeout)
       this.preTimer.unref()
     }
     const options = { windowsHide: true, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'] }
     let proc
     try {
-      proc = preparing ? this.spawn(preCommand, [], { ...options, cwd: preCwd, shell: true })
+      proc = preparing ? this.spawn(preCommand, [], { ...options, cwd: preCwd, env: { ...process.env, ...env }, shell: true })
         : this.spawn(file, argv, { ...options, cwd, env: { ...process.env, ...env } })
     } catch (error) { this.finish('failed', error.message); return }
     this.child = proc
@@ -101,6 +109,7 @@ export class LocalBuild {
     proc.once('error', (error) => { if (proc === this.child) this.finish('failed', error.message) })
     proc.once('close', (code) => {
       if (proc !== this.child) return
+      if (this.timedOut) return this.finish('failed', 'Pre-launch task timed out after 10 minutes.')
       if (this.state === 'cancelling') return this.finish('cancelled')
       if (code !== 0) return this.finish('failed', `${preparing ? 'Pre-launch task' : 'Build'} failed (exit ${code ?? 'signal'}).`)
       if (preparing) this.start(false)
@@ -116,7 +125,15 @@ export class LocalBuild {
     if (message) this.lines.push(message.slice(0, 400))
     this.state = state
     this.child = null
-    const { mode, target, directory } = this.plan
+    const { mode, target, directory, artifactPath, cwd } = this.plan
+    this.directory = null
+    if (state === 'success' && artifactPath) {
+      try {
+        const root = realpathSync(cwd)
+        const output = realpathSync(artifactPath)
+        if (this.artifactExists(artifactPath) && output.startsWith(root + sep) && statSync(output).isDirectory()) this.directory = artifactPath
+      } catch { /* output was removed during validation */ }
+    }
     this.plan = { mode, target, directory }
     this.notify()
     this.resolve(this.snapshot())

@@ -90,6 +90,7 @@ type TestSnapshot = {
 }
 type PubPackage = { name: string; dev: boolean; current: string | null; upgradable: string | null; latest: string | null; update: string; discontinued: boolean; replacedBy: string | null; retracted: boolean; advisory: boolean }
 type Problem = { severity: string; file: string; line: number; message: string; display: string }
+type Localizations = { workspaceId: string; packageName: string; template: string | null; notice: string | null; locales: { file: string; locale: string; total: number; missing: string[]; error?: string }[] }
 
 // DevTools routes in the order of the Dart-Code sidebar (mirrored in run.mjs DEVTOOLS_PAGES).
 // `needsSession`: greyed while nothing runs, as in the original.
@@ -116,7 +117,7 @@ const buildKind = atom('apk:debug')
 const signing = atom<Record<string, { workspaceId: string | null; checks: SigningCheck[] }>>({})
 const releaseTarget = (kind: string) => (kind.endsWith(':release') ? kind.split(':')[0] : '')
 type BuildOption = { target: string; modes: string[] }
-type BuildHistory = { target: string; mode: string; at: number; state: string }[]
+type BuildHistory = { target: string; mode: string; at: number; state: string; packageName: string | null; configuration: string | null; directory: string | null }[]
 const targetLabel = (target: string, t: (text: string) => string): string => {
   switch (target) {
     case 'aab': return t('Android App Bundle')
@@ -151,6 +152,7 @@ const testDevice = atom('')
 const testSelected = atom<string | null>(null)
 const testExpanded = atom<string[]>([])
 const pub = atom<{ workspaceId: string | null; packages: PubPackage[] } | null>(null)
+const localizations = atom<Localizations | null>(null)
 const pubLoading = atom(false)
 const pubSelected = atom<string | null>(null)
 const pubAddName = atom('')
@@ -163,6 +165,9 @@ const activePackage = atom<string | null>(null)
 const devices = atom<Device[]>([])
 const emulators = atom<Emulator[]>([])
 const selected = atom<string | null>(null)
+const gpsPreset = atom<string | null>(null)
+const nativeLogs = atom<{ workspaceId: string; id: string; source: string; lines: string[] } | null>(null)
+const logSearch = atom('')
 const session = atom<Snapshot['session']>(null)
 const project = atom<Project>({ platforms: [], extensions: [] })
 const problems = atom<Problem[] | null>(null)
@@ -436,6 +441,9 @@ async function loadWorkspace(rescan = false, name?: string) {
   set(signing, {})
   set(buildOptions, null)
   set(buildHistory, [])
+  set(gpsPreset, null)
+  set(nativeLogs, null)
+  set(logSearch, '')
   set(tests, null)
   set(testFiles, [])
   set(testSelected, null)
@@ -443,6 +451,7 @@ async function loadWorkspace(rescan = false, name?: string) {
   set(testDevice, '')
   set(pub, null)
   set(pubSelected, null)
+  set(localizations, null)
   set(packages, null)
   set(activePackage, null)
   set(configs, [])
@@ -482,13 +491,6 @@ export function setup(ctx: { subscriptions: unknown[] }): void {
     if (id === workspaceId && id !== null) return
     // With no id (a folder workspace, or no workspace focused) the worker says which one it acts on.
     workspaceId = id
-    set(configuration, null)
-    set(devices, [])
-    set(emulators, [])
-    set(selected, null)
-    set(session, null)
-    set(result, null)
-    void loadWorkspace()
     set(configuration, null)
     set(devices, [])
     set(emulators, [])
@@ -837,7 +839,7 @@ function BuildTab() {
       ))}
       {releaseTarget(read(buildKind)) ? <Text muted size="xs">{t('These checks warn before a store release; they do not prove that the artifact can be published.')}</Text> : null}
       <Row gap="xs">
-        <Button icon="hammer" disabled={locked} onPress={() => void guarded(async () => {
+        <Button icon="hammer" disabled={locked || !read(buildOptions)} onPress={() => void guarded(async () => {
           await plugin.request('flutter.build', { workspaceId, packageName: read(activePackage), configuration: read(configuration), target, mode: buildMode })
         })}>{t('Start build')}</Button>
         {building() ? <Button variant="outline" disabled={job?.state === 'cancelling'} onPress={() => void guarded(async () => {
@@ -846,18 +848,18 @@ function BuildTab() {
       </Row>
       {job?.directory ? <Text tone="success">{job.directory}</Text> : null}
       {job?.logs.length ? <Text size="xs" tone={job.state === 'failed' ? 'danger' : 'neutral'}>{job.logs.join('\n').slice(-6500)}</Text> : null}
+      <Button size="sm" variant="outline" onPress={() => void loadBuildOptions()}>{t('Refresh build history')}</Button>
       {history.length ? (
         <Collapsible title={t('Recent builds')}>
           <List label={t('Recent builds')}>
             {history.map((item) => (
-              <ListItem key={`${item.target}:${item.mode}`} icon={item.state === 'success' ? 'check' : item.state === 'failed' ? 'error' : 'info'}
+              <ListItem key={`${item.target}:${item.mode}:${item.packageName}`} icon={item.state === 'success' ? 'check' : item.state === 'failed' ? 'error' : 'info'}
                 title={buildKindLabel(`${item.target}:${item.mode}`, t)}
-                description={`${t(item.state)} · ${new Date(item.at).toLocaleString()}`}
-                onPress={() => { set(buildKind, `${item.target}:${item.mode}`); void loadSigning(`${item.target}:${item.mode}`); void guarded(async () => {
-                  await plugin.request('flutter.build', { workspaceId, packageName: read(activePackage), configuration: read(configuration), target: item.target, mode: item.mode })
-                }) }} />
+                description={`${t(item.state)} · ${new Date(item.at).toLocaleString()} · ${item.configuration ?? t('Default')}${item.directory ? ` · ${item.directory}` : ''}`}
+                onPress={() => { if (kinds.includes(`${item.target}:${item.mode}`)) { set(buildKind, `${item.target}:${item.mode}`); void loadSigning(`${item.target}:${item.mode}`) } }} />
             ))}
           </List>
+          <Text muted size="xs">{t('Selecting a past build does not start it. Repeat uses the current configuration.')}</Text>
         </Collapsible>
       ) : null}
     </Stack>
@@ -871,9 +873,28 @@ function Devices() {
   // As in the Dart-Code device picker: emulators that are not already running, as "Offline Emulators".
   const running = new Set(list.map((d) => d.emulatorId).filter(Boolean))
   const offline = read(emulators).filter((e) => !running.has(e.id))
+  const chosen = list.find((d) => d.id === read(selected))
+  const gpsCandidate = chosen && ((chosen.platformType === 'android' && /^emulator-[0-9]+$/.test(chosen.id)) ||
+    (chosen.platformType === 'ios' && /^[0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}$/.test(chosen.id)))
   return (
     <Stack gap="xs">
-      {!offline.length && !platforms.length ? <Text muted>{t('No additional devices')}</Text> : null}
+      {!offline.length && !platforms.length && !gpsCandidate ? <Text muted>{t('No additional devices')}</Text> : null}
+      {gpsCandidate ? <Collapsible title={t('Emulator GPS')}>
+        <Text muted size="xs">{t('Select a preset, then confirm. Physical devices are refused.')}</Text>
+        <Row gap="xs">
+          <Button size="sm" variant="outline" onPress={() => set(gpsPreset, 'cupertino')}>Cupertino</Button>
+          <Button size="sm" variant="outline" onPress={() => set(gpsPreset, 'london')}>London</Button>
+        </Row>
+        {read(gpsPreset) ? <Text size="xs">{t('Location')}: {read(gpsPreset) === 'cupertino' ? 'Cupertino (37.3349, -122.009)' : read(gpsPreset) === 'london' ? 'London (51.5074, -0.1278)' : t('Clear simulated location')}</Text> : null}
+        {chosen?.platformType === 'ios' ? <Button size="sm" variant="outline" onPress={() => set(gpsPreset, 'clear')}>{t('Clear simulated location')}</Button> : null}
+        <Button disabled={!read(gpsPreset)} onPress={() => void guarded(async () => {
+          const id = read(selected)
+          const preset = read(gpsPreset)
+          if (!id || !preset) return
+          await plugin.request('flutter.setGps', { workspaceId, id, preset })
+          set(gpsPreset, null)
+        })}>{t('Set GPS on selected emulator')}</Button>
+      </Collapsible> : null}
       <List label={t('Platforms')}>
         {platforms.map((p) => (
           <ListItem key={p} title={t('Enable {platform} for this project', { platform: p })} onPress={() => void enablePlatform(p)} />
@@ -1023,8 +1044,44 @@ function ToolList({ tools }: { tools: Tool[] }) {
 
 function ToolsTab() {
   const t = useText()
+  const audit = read(localizations)
+  const logs = read(nativeLogs)
+  const query = read(logSearch).trim().toLowerCase()
+  const emulator = read(devices).find((d) => d.id === read(selected))
+  const canReadLogs = emulator && ((emulator.platformType === 'android' && /^emulator-[0-9]+$/.test(emulator.id)) ||
+    (emulator.platformType === 'ios' && /^[0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}$/.test(emulator.id)))
   return (
     <Stack gap="xs">
+      <Collapsible title={t('Native logs')}>
+        <Text muted size="xs">{t('On-demand snapshot of device errors; may include other apps. Never sent to an agent.')}</Text>
+        <Button disabled={!canReadLogs} onPress={() => void guarded(async () => {
+          const request = generation
+          const id = read(selected)
+          const found = await plugin.request('flutter.deviceLogs', { workspaceId, id }, { timeoutMs: 20000 })
+          if (request === generation && found.workspaceId === workspaceId && found.id === read(selected)) set(nativeLogs, found)
+        })}>{t('Read native errors')}</Button>
+        {logs && logs.id === read(selected) ? <Stack gap="none">
+          <Text muted size="xs">{logs.source}</Text>
+          <Input label={t('Filter logs')} value={read(logSearch)} onChange={(v) => set(logSearch, v)} />
+          <Button size="sm" variant="outline" onPress={() => set(nativeLogs, null)}>{t('Clear logs')}</Button>
+          <Text size="xs">{logs.lines.filter((line) => !query || line.toLowerCase().includes(query)).slice(-40).join('\n').slice(-6500)}</Text>
+        </Stack> : null}
+      </Collapsible>
+      <Collapsible title={t('Localizations')}>
+        <Button onPress={() => void guarded(async () => {
+          const request = generation
+          const found = await plugin.request('flutter.localizations', {}, { timeoutMs: 30000 })
+          if (request === generation && found.workspaceId === workspaceId && found.packageName === read(activePackage)) set(localizations, found)
+        })}>{t('Audit ARB files')}</Button>
+        {audit?.notice ? <Text muted size="xs">{audit.notice}</Text> : null}
+        {audit?.template ? <Text muted size="xs">{audit.template}</Text> : null}
+        {audit?.locales.map((item) => (
+          <Stack key={item.file} gap="none">
+            <Text size="xs">{item.locale}: {item.error ?? `${item.total - item.missing.length}/${item.total}`}</Text>
+            {item.missing.length ? <Text tone="warning" size="xs">{t('Missing keys')}: {item.missing.join(', ')}</Text> : null}
+          </Stack>
+        ))}
+      </Collapsible>
       {TOOL_GROUPS.map((group) => (
         <Collapsible key={group.title} title={t(group.title)}>
           <ToolList tools={group.tools} />
