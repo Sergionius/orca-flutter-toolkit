@@ -14,11 +14,15 @@ export function deviceLogPlan(device) {
 
 // A safety net for accidental links and common credential-shaped strings. Not a guarantee of anonymization:
 // display native logs only on demand and never include them in plugin history or agent exports.
-export function nativeLogLines(stdout) {
-  return String(stdout ?? '').split(/\r?\n/).filter(Boolean).slice(-120).map((text) => text
+export function redactLine(text) {
+  return String(text ?? '')
     .replace(/(?:https?|wss?):\/\/\S+/gi, '[link]')
     .replace(/\bAuthorization\s*[:=]\s*Bearer\s+[^\s"',}]+/gi, 'Authorization: [redacted]')
     .replace(/\bBearer\s+[^\s"',}]+/gi, 'Bearer [redacted]')
     .replace(/(["']?(?:authorization|(?:x[-_])?api[-_]?key|(?:access|refresh)[-_]?token|token|password|secret)["']?\s*[=:]\s*["']?)[^\s"',}]+/gi, '$1[redacted]')
-    .slice(0, 360)).filter(Boolean)
+    .slice(0, 360)
+}
+
+export function nativeLogLines(stdout) {
+  return String(stdout ?? '').split(/\r?\n/).filter(Boolean).slice(-120).map(redactLine).filter(Boolean)
 }

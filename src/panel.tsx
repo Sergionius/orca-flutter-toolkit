@@ -177,6 +177,8 @@ type WidgetTreeData = { workspaceId: string | null; truncated: boolean; nodes: n
 const widgetTree = atom<WidgetTreeData | null>(null)
 const widgetSelected = atom<string | null>(null)
 const widgetExpanded = atom<string[]>([])
+type LogStream = { state: string; source: string; lines: string[]; dropped: number; error: string }
+const logStream = atom<LogStream | null>(null)
 const session = atom<Snapshot['session']>(null)
 const project = atom<Project>({ platforms: [], extensions: [] })
 const problems = atom<Problem[] | null>(null)
@@ -210,6 +212,7 @@ function apply(snapshot: Snapshot): void {
   set(logLines, snapshot.logs ?? [])
   set(canRerun, snapshot.canRerun === true)
   set(tests, snapshot.tests ?? null)
+  set(logStream, snapshot.logStream ?? null)
 }
 
 async function guarded(work: () => Promise<string | void>): Promise<void> {
@@ -1141,14 +1144,30 @@ function ToolsTab() {
   const t = useText()
   const audit = read(localizations)
   const logs = read(nativeLogs)
+  const stream = read(logStream)
   const query = read(logSearch).trim().toLowerCase()
   const emulator = read(devices).find((d) => d.id === read(selected))
   const canReadLogs = emulator && ((emulator.platformType === 'android' && /^emulator-[0-9]+$/.test(emulator.id)) ||
     (emulator.platformType === 'ios' && /^[0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}$/.test(emulator.id)))
+  const streamLines = stream ? stream.lines.filter((line) => !query || line.toLowerCase().includes(query)).slice(-60).join('\n').slice(-6500) : ''
+  const startStream = () => void guarded(async () => {
+    const id = read(selected)
+    if (!id) return
+    return (await plugin.request('flutter.startLogStream', { workspaceId, id }, { timeoutMs: 60000 })).message
+  })
+  const stopStream = () => void guarded(async () =>
+    (await plugin.request('flutter.stopLogStream', { workspaceId }, { timeoutMs: 30000 })).message)
   return (
     <Stack gap="xs">
       <Collapsible title={t('Native logs')}>
         <Text muted size="xs">{t('On-demand snapshot of device errors; may include other apps. Never sent to an agent.')}</Text>
+        <Row gap="xs">
+          <Button size="sm" variant="outline" disabled={!canReadLogs || (stream !== null && stream.state !== 'stopped')} onPress={startStream}>{t('Stream native errors')}</Button>
+          {stream && stream.state !== 'stopped' ? <Button size="sm" variant="outline" onPress={stopStream}>{t('Stop stream')}</Button> : null}
+        </Row>
+        {stream && stream.state !== 'stopped' ? <Text muted size="xs">{stream.source} · {t('streaming')}</Text> : null}
+        {stream?.error ? <Text tone="warning" size="xs">{stream.error}</Text> : null}
+        {stream?.dropped ? <Text muted size="xs">{t('{count} older lines dropped', { count: stream.dropped })}</Text> : null}
         <Button disabled={!canReadLogs} onPress={() => void guarded(async () => {
           const request = generation
           const id = read(selected)
@@ -1160,6 +1179,11 @@ function ToolsTab() {
           <Input label={t('Filter logs')} value={read(logSearch)} onChange={(v) => set(logSearch, v)} />
           <Button size="sm" variant="outline" onPress={() => set(nativeLogs, null)}>{t('Clear logs')}</Button>
           <Text size="xs">{logs.lines.filter((line) => !query || line.toLowerCase().includes(query)).slice(-40).join('\n').slice(-6500)}</Text>
+        </Stack> : null}
+        {stream && (stream.state === 'running' || stream.lines.length) ? <Stack gap="none">
+          <Text muted size="xs">{stream.source}{stream.dropped ? ` · ${t('{count} older lines dropped', { count: stream.dropped })}` : ''}</Text>
+          {!read(nativeLogs) ? <Input label={t('Filter logs')} value={read(logSearch)} onChange={(v) => set(logSearch, v)} /> : null}
+          <Text size="xs">{streamLines}</Text>
         </Stack> : null}
       </Collapsible>
       <Collapsible title={t('Localizations')}>

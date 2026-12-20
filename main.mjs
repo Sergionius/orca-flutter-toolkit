@@ -148,6 +148,8 @@ export default async function activate(orca) {
   orca.panels.handle('flutter.setGps', async (input) => ({ message: await session.setGps(input) }))
   orca.panels.handle('flutter.deviceLogs', (input) => session.deviceLogs(input))
   orca.panels.handle('flutter.widgetTree', () => session.widgetTree())
+  orca.panels.handle('flutter.startLogStream', (input) => session.startLogStream(input))
+  orca.panels.handle('flutter.stopLogStream', ({ workspaceId }) => session.stopLogStream(workspaceId))
   orca.panels.handle('flutter.openDevToolsPage', ({ page }) => panelAction(() => session.openDevToolsPage({ page })))
   orca.panels.handle('flutter.project', (input) => session.project(input?.platformTypes))
   orca.panels.handle('flutter.enablePlatform', async ({ platform }) => ({ message: await session.enablePlatform(platform) }))

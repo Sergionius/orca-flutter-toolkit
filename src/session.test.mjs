@@ -95,6 +95,52 @@ test('GPS and native logs revalidate the selected live emulator and reject stale
   await assert.rejects(session.setGps({ workspaceId: 'A', id, preset: 'london' }), /Workspace changed/)
 })
 
+test('the native log stream is owned by the worker, bounded and stops on demand', async (t) => {
+  const id = 'emulator-5554'
+  let online = true
+  const spawned = []
+  const deviceCommands = {
+    listDevices: async () => online ? [{ id, name: 'Android Emulator', platformType: 'android' }] : [],
+    execFile: async (file, args) => (args.includes('getprop') ? { stdout: '1' } : { stdout: '' }),
+    spawn: () => {
+      const proc = Object.assign(new EventEmitter(), { pid: 4242 + spawned.length, stdout: new PassThrough(), stderr: new PassThrough() })
+      spawned.push(proc)
+      return proc
+    }
+  }
+  const { session, focus } = await fixture(t, { deviceCommands })
+  await assert.rejects(session.startLogStream({ workspaceId: 'A', id }), /Select an emulator/)
+  await session.selectDevice(id, 'A')
+  const started = await session.startLogStream({ workspaceId: 'A', id })
+  assert.match(started, /never sent/)
+  assert.equal(session.snapshot().logStream.state, 'running')
+  await assert.rejects(session.startLogStream({ workspaceId: 'A', id }), /already running/)
+  const child = spawned[0]
+  child.stdout.write('Bearer secret123\nAndroidRuntime: crash\n')
+  await new Promise((resolve) => setTimeout(resolve, 400))
+  const snap = session.snapshot().logStream
+  assert.deepEqual(snap.lines, ['Bearer [redacted]', 'AndroidRuntime: crash'])
+  assert.equal(snap.dropped, 0)
+  assert.match(await session.stopLogStream('A'), /stopped/)
+  assert.equal(session.snapshot().logStream.state, 'stopping')
+  child.emit('exit')
+  await flush()
+  assert.equal(session.snapshot().logStream.state, 'stopped')
+  assert.equal(session.snapshot().logStream.lines.length, 2, 'lines stay readable after stop')
+  online = false
+  await assert.rejects(session.startLogStream({ workspaceId: 'A', id }), /no longer connected/)
+  online = true
+  const again = await session.startLogStream({ workspaceId: 'A', id })
+  assert.match(again, /never sent/)
+  assert.equal(session.snapshot().logStream.lines.length, 0)
+  spawned[1].emit('exit')
+  focus('B')
+  assert.equal(session.snapshot().logStream, null, 'another workspace does not inherit the stream')
+  focus('A')
+  await assert.rejects(session.startLogStream({ workspaceId: 'B', id }), /Workspace changed/)
+  await assert.rejects(session.stopLogStream('B'), /No log stream is running/)
+})
+
 test('AVD creation prepares an unexecuted terminal command for an installed image', async (t) => {
   const sdk = mkdtempSync(join(tmpdir(), 'avd-sdk-'))
   t.after(() => rmSync(sdk, { recursive: true, force: true }))

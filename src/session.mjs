@@ -29,6 +29,7 @@ import { buildTargets, rememberBuild } from './build.mjs'
 import { auditArb } from './arb.mjs'
 import { locationPlan } from './device-tools.mjs'
 import { deviceLogPlan, nativeLogLines } from './device-logs.mjs'
+import { logStreamPlan, NativeLogStream } from './log-stream.mjs'
 import { fetchWidgetTree } from './widgets.mjs'
 import { avdCreatePlan, installedImages } from './avd.mjs'
 import { launchPlan } from './launch-plan.mjs'
@@ -156,6 +157,7 @@ export function createSession(orca, onChange, spawnFlutter = spawn, onLaunch = n
   const runs = new Map()
   const builds = new Map()
   const testRuns = new Map()
+  const logStreams = new Map()
   const building = (id) => ['building', 'cancelling'].includes(builds.get(id)?.state)
   const lastKind = new Map()
   const launching = new Set()
@@ -203,6 +205,7 @@ export function createSession(orca, onChange, spawnFlutter = spawn, onLaunch = n
       state: run?.state ?? 'idle', progress: run?.progress ?? '', error: output?.error ?? '',
       canRerun: lastKind.has(workspaceId),
       tests: testRuns.get(workspaceId)?.snapshot() ?? null,
+      logStream: logStreams.get(workspaceId)?.snapshot() ?? null,
       logs: output?.logs.slice(-25).map((line) => line.slice(0, 400)) ?? [],
       session: run ? { title: run.title, device: run.device, mode: run.mode, canReload: run.supportsRestart !== false } : null
     }
@@ -480,6 +483,30 @@ export function createSession(orca, onChange, spawnFlutter = spawn, onLaunch = n
     const { stdout } = await (deviceCommands.execFile ?? execFileAsync)(file, args, { timeout: 15_000, maxBuffer: 128 * 1024, windowsHide: true })
     if ((await orca.host.call('workspace.readContext', {}))?.workspaceId !== ws.id || workspaceId !== ws.id || preferences.get(ws.id)?.device?.id !== id) throw new Error('Workspace or emulator changed. Try again.')
     return { workspaceId: ws.id, id, source, lines: nativeLogLines(stdout) }
+  }
+
+  // A live native log stream owned by the worker; stopped on demand, on dispose and after the device leaves.
+  async function startLogStream({ workspaceId: expectedId, id } = {}) {
+    const ws = await focusedWorkspace(orca)
+    if (ws.id !== expectedId) throw new Error('Workspace changed. Try again.')
+    const current = logStreams.get(ws.id)
+    if (current && current.state !== 'stopped') throw new Error('A log stream is already running in this workspace. Stop it first.')
+    const device = await verifiedEmulator(ws, id)
+    const plan = logStreamPlan(device)
+    const stream = new NativeLogStream(plan, { spawn: deviceCommands.spawn ?? spawn, notify: () => {
+      if (workspaceId === ws.id && logStreams.get(ws.id) === stream) onChange()
+    } })
+    logStreams.set(ws.id, stream)
+    stream.start()
+    if (stream.state !== 'running') throw new Error(stream.error || 'The log stream could not start.')
+    return 'Streaming native errors from the emulator. Device logs may include other apps and are never sent to an agent.'
+  }
+
+  async function stopLogStream(id) {
+    const stream = logStreams.get(id ?? workspaceId)
+    if (!stream || stream.state === 'stopped') throw new Error('No log stream is running in this workspace.')
+    stream.stop()
+    return 'Log stream stopped. The lines stay until the next stream.'
   }
 
   // Read-only signing checks for a store release target; a warning, not a certificate.
@@ -1058,6 +1085,7 @@ export function createSession(orca, onChange, spawnFlutter = spawn, onLaunch = n
   function dispose() {
     for (const build of builds.values()) build.cancel()
     for (const run of testRuns.values()) run.cancel()
+    for (const stream of logStreams.values()) stream.stop()
     for (const run of runs.values()) if (!run.done) run.signal('SIGTERM')
     if (preview) killTree(preview.child.pid)
     tooling?.then((t) => t.stop()).catch(() => {})
@@ -1082,6 +1110,8 @@ export function createSession(orca, onChange, spawnFlutter = spawn, onLaunch = n
     setGps,
     deviceLogs,
     widgetTree,
+    startLogStream,
+    stopLogStream,
     startRun,
     startBuild,
     cancelBuild,
