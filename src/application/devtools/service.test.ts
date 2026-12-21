@@ -3,6 +3,47 @@ import test from 'node:test'
 import { createDevToolsService } from './service.ts'
 import { createDebugSession, createDevToolsFixture } from './devtools.test-support.ts'
 
+test('context invalidation releases tooling and preview without another DevTools request', async () => {
+  const fixture = createDevToolsFixture()
+  const service = createDevToolsService(fixture.ports)
+
+  await service.widgetPreview()
+  service.invalidateContext()
+  await new Promise((resolve) => setImmediate(resolve))
+
+  assert.equal(fixture.toolingStops.get('tooling-1'), 1)
+  assert.equal(fixture.previewStops.get('preview-1'), 1)
+  assert.deepEqual(fixture.stopOrder, ['preview-1', 'tooling-1'])
+  service.dispose()
+})
+
+test('context invalidation leaves the previous workspace Run untouched', async () => {
+  const fixture = createDevToolsFixture()
+  const run = { root: '/tmp/devtools-one', mode: 'debug', state: 'running' as const, deviceId: 'phone', links: {} }
+  fixture.setCurrentRun(run)
+  const service = createDevToolsService(fixture.ports)
+
+  await service.ensureTooling()
+  service.invalidateContext()
+  await new Promise((resolve) => setImmediate(resolve))
+
+  assert.strictEqual(fixture.ports.currentRun('one'), run)
+  assert.equal(fixture.toolingStops.get('tooling-1'), 1)
+  service.dispose()
+})
+
+test('unchanged context keeps the existing tooling session', async () => {
+  const fixture = createDevToolsFixture()
+  const service = createDevToolsService(fixture.ports)
+
+  await service.ensureTooling()
+  await service.ensureTooling()
+
+  assert.equal(fixture.toolingStarts.length, 1)
+  assert.equal(fixture.toolingStops.size, 0)
+  service.dispose()
+})
+
 test('devtools service reuses tooling for the same workspace and stops stale tooling', async () => {
   const fixture = createDevToolsFixture()
   const service = createDevToolsService(fixture.ports)
@@ -19,6 +60,25 @@ test('devtools service reuses tooling for the same workspace and stops stale too
   service.dispose()
   await new Promise((resolve) => setImmediate(resolve))
   assert.equal(fixture.toolingStops.get('tooling-2'), 1)
+})
+
+test('context invalidation rejects a pending tooling operation and permits a fresh request', async () => {
+  const fixture = createDevToolsFixture({ toolingStart: 'controlled' })
+  const service = createDevToolsService(fixture.ports)
+
+  const stale = service.ensureTooling()
+  while (!fixture.toolingGate) await new Promise((resolve) => setImmediate(resolve))
+  service.invalidateContext()
+  fixture.resolveTooling(fixture.toolingStarts[0])
+  await assert.rejects(stale, /context changed|disposed or tooling was replaced/i)
+
+  const fresh = service.ensureTooling()
+  while (!fixture.toolingGate) await new Promise((resolve) => setImmediate(resolve))
+  fixture.resolveTooling(fixture.toolingStarts[1])
+  await fresh
+  assert.equal(fixture.toolingStarts.length, 2)
+  assert.equal(fixture.toolingStops.get('tooling-1'), 1)
+  service.dispose()
 })
 
 test('devtools service coalesces concurrent tooling and restarts after connection closes', async () => {
@@ -123,6 +183,72 @@ test('sidebar, DevTools page and preview share one ready tooling and preview', a
   assert.equal(fixture.toolingStarts.length, 1)
   assert.equal(fixture.previewStarts.length, 1)
   assert.equal(fixture.previewStarts.filter((resource) => resource.running).length, 1)
+  service.dispose()
+})
+
+test('returning A after B creates fresh tooling instead of reusing released infrastructure', async () => {
+  const fixture = createDevToolsFixture()
+  const service = createDevToolsService(fixture.ports)
+
+  await service.widgetPreview()
+  fixture.setWorkspace(fixture.workspaces.two)
+  service.invalidateContext()
+  await new Promise((resolve) => setImmediate(resolve))
+  await service.ensureTooling()
+  fixture.setWorkspace(fixture.workspaces.one)
+  service.invalidateContext()
+  await new Promise((resolve) => setImmediate(resolve))
+  await service.ensureTooling()
+
+  assert.equal(fixture.toolingStarts.length, 3)
+  assert.equal(fixture.toolingStarts[0].id, 'tooling-1')
+  assert.equal(fixture.toolingStarts[2].id, 'tooling-3')
+  assert.equal(fixture.toolingStops.get('tooling-1'), 1)
+  assert.equal(fixture.toolingStops.get('tooling-2'), 1)
+  service.dispose()
+})
+
+test('context invalidation releases package P1 infrastructure before switching to P2', async () => {
+  const fixture = createDevToolsFixture()
+  const service = createDevToolsService(fixture.ports)
+
+  fixture.setWorkspace(fixture.workspaces.packages[0])
+  await service.widgetPreview()
+  fixture.setWorkspace(fixture.workspaces.packages[1])
+  service.invalidateContext()
+  await new Promise((resolve) => setImmediate(resolve))
+
+  assert.equal(fixture.toolingStarts[0].workspaceId, 'package-one')
+  assert.equal(fixture.toolingStops.get('tooling-1'), 1)
+  assert.equal(fixture.previewStops.get('preview-1'), 1)
+  service.dispose()
+})
+
+test('context invalidation releases active infrastructure when focus becomes null', async () => {
+  const fixture = createDevToolsFixture()
+  const service = createDevToolsService(fixture.ports)
+
+  await service.widgetPreview()
+  service.invalidateContext()
+  await new Promise((resolve) => setImmediate(resolve))
+
+  assert.equal(fixture.toolingStops.get('tooling-1'), 1)
+  assert.equal(fixture.previewStops.get('preview-1'), 1)
+  service.dispose()
+})
+
+test('context invalidation stops workspace A infrastructure before focus moves to B', async () => {
+  const fixture = createDevToolsFixture()
+  const service = createDevToolsService(fixture.ports)
+
+  await service.widgetPreview()
+  fixture.setWorkspace(fixture.workspaces.two)
+  service.invalidateContext()
+  await new Promise((resolve) => setImmediate(resolve))
+
+  assert.equal(fixture.toolingStarts.length, 1)
+  assert.equal(fixture.toolingStops.get('tooling-1'), 1)
+  assert.equal(fixture.previewStops.get('preview-1'), 1)
   service.dispose()
 })
 

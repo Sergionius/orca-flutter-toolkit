@@ -53,6 +53,7 @@ export type DevToolsFixture = {
   setOpenTabError: (error?: Error) => void
   setCurrentRun: (run: ReturnType<DevToolsPorts['currentRun']>) => void
   syncCalls: Array<{ toolingId: string; deviceId: string | null; sessions: DebugSession[]; previous?: DebugSession }>
+  stopOrder: string[]
 }
 
 function deferred<T>(): Deferred<T> {
@@ -94,6 +95,7 @@ export function createDevToolsFixture(options: DevToolsFixtureOptions = {}): Dev
   const syncCalls: DevToolsFixture['syncCalls'] = []
   const previewToolingIds = new Map<string, string>()
   const tabs: DevToolsFixture['tabs'] = []
+  const stopOrder: string[] = []
 
   const toolingById = new Map<string, FakeTooling>()
   const previewById = new Map<string, FakePreview>()
@@ -115,6 +117,7 @@ export function createDevToolsFixture(options: DevToolsFixtureOptions = {}): Dev
       },
       stop: () => {
         open = false
+        stopOrder.push(id)
         toolingStops.set(id, (toolingStops.get(id) ?? 0) + 1)
       },
       sync: async (deviceId, sessions, previous) => {
@@ -144,6 +147,7 @@ export function createDevToolsFixture(options: DevToolsFixtureOptions = {}): Dev
         if (!previewRunning.get(id)) return
         running = false
         previewRunning.set(id, false)
+        stopOrder.push(id)
         previewStops.set(id, (previewStops.get(id) ?? 0) + 1)
       }
     }
@@ -223,7 +227,8 @@ export function createDevToolsFixture(options: DevToolsFixtureOptions = {}): Dev
     },
     setOpenTabError: (error) => { openTabError = error },
     setCurrentRun: (run) => { currentRun = run },
-    syncCalls
+    syncCalls,
+    stopOrder
   }
 }
 

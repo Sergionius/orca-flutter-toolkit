@@ -139,7 +139,7 @@ export function createApplication(
     discover: discoverProjects,
     onChange,
     onContextChange: () => {
-      void devtoolsService?.syncTooling().catch(() => {})
+      devtoolsService?.invalidateContext()
     }
   })
   const preferences = { get: (id: string) => workspaceManager.preference(id) }

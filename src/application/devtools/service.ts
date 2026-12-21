@@ -14,6 +14,7 @@ export type DevToolsService = {
   screenshot: () => Promise<string>
   vm: (name: string) => Promise<string>
   copyUri: (what: string) => Promise<string>
+  invalidateContext: () => void
   dispose: () => void
 }
 
@@ -42,6 +43,7 @@ export function createDevToolsService(ports: DevToolsPorts): DevToolsService {
   let announced = ''
   let previousSession: DebugSession | undefined
   let syncGeneration = 0
+  let contextGeneration = 0
   let disposed = false
 
   const releaseTooling = (entry: ToolingRequest | null): Promise<void> => {
@@ -60,10 +62,12 @@ export function createDevToolsService(ports: DevToolsPorts): DevToolsService {
   }
 
   const ensureTooling = (): Promise<Tooling> => {
+    const requestedContext = contextGeneration
     if (ensureInFlight) return ensureInFlight
     const operation = ensureQueue.then(async () => {
       if (disposed) throw new Error('DevTools service is disposed')
       const ws = await ports.workspace()
+      if (requestedContext !== contextGeneration) throw new Error('DevTools context changed')
       if (!ws.path) throw new Error('DevTools needs a local workspace')
       const key = `${ws.id}:${ws.path}`
       const currentRequest = tooling
@@ -98,7 +102,7 @@ export function createDevToolsService(ports: DevToolsPorts): DevToolsService {
       })
       tooling = request
       const value = await request.request
-      if (disposed || request.released || tooling !== request) {
+      if (disposed || requestedContext !== contextGeneration || request.released || tooling !== request) {
         await releaseTooling(request)
         throw new Error('DevTools service is disposed or tooling was replaced')
       }
@@ -205,6 +209,21 @@ export function createDevToolsService(ports: DevToolsPorts): DevToolsService {
     }
   }
 
+  const invalidateContext = () => {
+    if (disposed) return
+    contextGeneration++
+    ensureInFlight = null
+    if (tooling) {
+      void releaseTooling(tooling)
+      return
+    }
+    toolingGeneration++
+    syncGeneration++
+    announced = ''
+    previousSession = undefined
+    releasePreview(preview)
+  }
+
   return {
     ensureTooling,
     syncTooling,
@@ -279,6 +298,7 @@ export function createDevToolsService(ports: DevToolsPorts): DevToolsService {
       if (!value) throw new Error(what === 'dtd' ? 'No DTD' : 'No VM service. Run the app first.')
       await ports.copyUri(value); return 'URI copied'
     },
+    invalidateContext,
     dispose() {
       if (disposed) return
       disposed = true
