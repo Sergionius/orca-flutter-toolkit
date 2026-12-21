@@ -2,7 +2,12 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { killTree } from './dtd.ts'
 
 export type PreviewSession = { child: ChildProcessWithoutNullStreams; url: string; root: string }
-export type PreviewPorts = { spawn?: typeof spawn; kill?: (pid: number | undefined) => void }
+export type PreviewPorts = {
+  spawn?: typeof spawn
+  kill?: (pid: number | undefined) => void
+  registerPid?: (pid: number | undefined) => void | Promise<void>
+  unregisterPid?: (pid: number | undefined) => void | Promise<void>
+}
 
 export async function startPreview(
   flutter: string,
@@ -14,6 +19,8 @@ export async function startPreview(
   const child = (ports.spawn ?? spawn)(`${flutter} widget-preview start --machine --web-server --dtd-url ${dtdUri} --devtools-server-address ${devToolsUrl}`, {
     cwd, shell: true, windowsHide: true, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe']
   }) as unknown as ChildProcessWithoutNullStreams
+  await ports.registerPid?.(child.pid)
+  child.once('exit', () => { void ports.unregisterPid?.(child.pid) })
   const url = await new Promise<string>((resolve, reject) => {
     let buffer = ''
     const timer = setTimeout(() => reject(new Error('The widget preview did not start in 3 minutes')), 180_000)

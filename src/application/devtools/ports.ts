@@ -16,7 +16,6 @@ export type DevToolsPorts = {
   currentDevice: () => string | null
   debugSessions: (workspaceId: string) => unknown[]
   startTooling: (workspace: { id: string; path: string; workspaceRoot: string | null; dart: string }) => Promise<Tooling>
-  addPids: (pids: Array<number | undefined>) => Promise<void>
   openTab: (url: string, options: { split?: string; worktree?: string | null; title?: string }) => Promise<void>
   pageUrl: (base: string, page: string, options?: { vmServiceUri?: string; dtdUri?: string; ide?: boolean }) => string | null
   vm: (name: string) => Promise<string>

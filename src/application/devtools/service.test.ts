@@ -12,7 +12,7 @@ test('devtools service reuses tooling for the same workspace and stops stale too
     currentDevice: () => null,
     debugSessions: () => [],
     startTooling: async (ws) => { starts++; return tooling(ws.id) },
-    addPids: async () => {}, openTab: async () => {}, pageUrl: (base, page) => `${base}${page}`,
+    openTab: async () => {}, pageUrl: (base, page) => `${base}${page}`,
     vm: async () => '', widgetTree: async () => ({ workspaceId: current.id, truncated: false, nodes: 0, root: null }),
     preview: async () => { throw new Error('not used') }, screenshot: async () => '', copyUri: async () => {}
   })

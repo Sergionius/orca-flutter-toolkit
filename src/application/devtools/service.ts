@@ -26,9 +26,7 @@ export function createDevToolsService(ports: DevToolsPorts): DevToolsService {
     if (current?.workspaceId === ws.id && current.root === ws.path && current.open) return current
     current?.stop(); tooling = null; announced = ''
     tooling = ports.startTooling({ id: ws.id, path: ws.path, workspaceRoot: ws.workspaceRoot, dart: ws.dart }).catch((error) => { tooling = null; throw error })
-    const started = await tooling
-    await ports.addPids([])
-    return started
+    return await tooling
   }
 
   const syncTooling = async () => {

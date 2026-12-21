@@ -14,6 +14,5 @@ export type LogsPorts = {
   verifyDevice: (workspaceId: string, id: string | undefined) => Promise<DeviceLike & { id: string }>
   execute: (file: string, args: string[], options?: { timeout?: number; windowsHide?: boolean; maxBuffer?: number }) => Promise<{ stdout: string }>
   createStream: (plan: NativeLogPlan, workspaceId: string, onChange: () => void) => LogStreamHandle
-  addPid: (pid: number | undefined) => Promise<void>
   onChange: () => void
 }

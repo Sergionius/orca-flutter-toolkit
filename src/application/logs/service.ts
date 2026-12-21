@@ -35,7 +35,6 @@ export function createLogsService(ports: LogsPorts) {
       const handle = ports.createStream(plan, workspace.id, ports.onChange)
       streams.set(workspace.id, handle)
       handle.start()
-      await ports.addPid(handle.child?.pid)
       if (handle.state !== 'running') throw new Error('error' in handle.snapshot() ? handle.snapshot().error || 'The log stream could not start.' : 'The log stream could not start.')
       return 'Streaming native errors from the emulator. Device logs may include other apps and are never sent to an agent.'
     } catch (error) { if (key && streams.get(key) === STARTING) streams.delete(key); throw error }

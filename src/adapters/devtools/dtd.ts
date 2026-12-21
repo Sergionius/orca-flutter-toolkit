@@ -257,8 +257,15 @@ export type ToolingSession = {
 
 // Starts DTD, connects to it and starts the DevTools server that uses it (`--allow-embedding` lets pages be framed).
 // `dart` is `dart` or `fvm dart`. Returns what is needed to build page urls, and `stop`.
-export async function startTooling({ dart, cwd }: { dart: string; cwd: string }): Promise<ToolingSession> {
+export async function startTooling({ dart, cwd, registerPid, unregisterPid }: {
+  dart: string
+  cwd: string
+  registerPid?: (pid: number | undefined) => void | Promise<void>
+  unregisterPid?: (pid: number | undefined) => void | Promise<void>
+}): Promise<ToolingSession> {
   const dtdProcess = spawnUntil<DtdDetails>(`${dart} tooling-daemon --machine`, cwd, parseDtdLine)
+  await registerPid?.(dtdProcess.child.pid)
+  dtdProcess.child.once('exit', () => { void unregisterPid?.(dtdProcess.child.pid) })
   let devTools: SpawnedUntil<DevToolsServer> | undefined
   try {
     const dtd = await dtdProcess.found
@@ -266,6 +273,8 @@ export async function startTooling({ dart, cwd }: { dart: string; cwd: string })
     if (!/^ws:\/\/127\.0\.0\.1:\d+\/[A-Za-z0-9_=+/-]*$/.test(dtd.uri)) throw new Error(`Unexpected DTD uri: ${dtd.uri}`)
     const client = await new DtdClient(dtd.uri, dtd.secret).connect()
     devTools = spawnUntil<DevToolsServer>(`${dart} devtools --machine --allow-embedding --dtd-uri ${dtd.uri}`, cwd, parseDevToolsLine)
+    await registerPid?.(devTools.child.pid)
+    devTools.child.once('exit', () => { void unregisterPid?.(devTools?.child.pid) })
     const server = await devTools.found
     const pids = [dtdProcess.child.pid, devTools.child.pid]
     const stop = () => {

@@ -394,7 +394,12 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
   }
 
   const deviceExecutor = createDeviceToolsAdapter(deviceCommands.execFile ?? execFileAsync)
-  const streamAdapter = createLogStreamAdapter({ spawn: deviceCommands.spawn ?? spawn, kill: deviceCommands.killStream ?? killTree })
+  const streamAdapter = createLogStreamAdapter({
+    spawn: deviceCommands.spawn ?? spawn,
+    kill: deviceCommands.killStream ?? killTree,
+    addPid: (pid) => managedPids.add(pid),
+    removePid: (pid) => managedPids.remove(pid)
+  })
   const verifyDevice = async (id: string, selected: string | undefined) => verifiedEmulator(await focusedWorkspace(), selected)
   const currentWorkspace = async () => ({ id: (await focusedWorkspace()).id })
   deviceToolsService = createDeviceToolsService({ currentWorkspace, verifyDevice: async (id, selected) => verifyDevice(id, selected), execute: deviceExecutor.execute })
@@ -403,7 +408,6 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
     verifyDevice: async (id, selected) => verifyDevice(id, selected),
     execute: deviceExecutor.execute,
     createStream: (plan, _workspaceId, notify) => streamAdapter.create(plan, notify),
-    addPid: (pid) => managedPids.add(pid),
     onChange
   })
 
@@ -564,8 +568,12 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
     }
     tooling = (async () => {
       const root = ws.path as string
-      const t = await startTooling({ dart: ws.dart, cwd: root })
-      await managedPids.replace((t as { pids: number[] }).pids)
+      const t = await startTooling({
+        dart: ws.dart,
+        cwd: root,
+        registerPid: (pid) => managedPids.add(pid),
+        unregisterPid: (pid) => managedPids.remove(pid)
+      })
       try {
         await registerEditor(t as { client: { registerService: (service: string, method: string, handler: unknown, options?: unknown) => void; setWorkspaceRoots: (roots: string[]) => void } }, { ...ws, path: root })
       } catch (error) {
@@ -700,7 +708,6 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
       const current = await ensureTooling() as { client: { open: boolean; postEvent: (kind: string, data: unknown) => void; registerVmService?: (uri: string, name: string) => Promise<unknown>; unregisterVmService?: (uri: string) => Promise<unknown> }; baseUrl: string; dtd: { uri: string }; stop: () => void }
       return { workspaceId: ws.id, root: ws.path, workspaceRoot: ws.workspaceRoot, baseUrl: current.baseUrl, dtdUri: current.dtd.uri, open: current.client.open, stop: current.stop, sync: async (selected, sessions) => { current.client.postEvent('deviceSelected', { deviceId: selected }); const active = (sessions as Array<{ vmServiceUri?: string; name?: string }>)[0]; if (active?.vmServiceUri) await current.client.registerVmService?.(active.vmServiceUri, active.name ?? 'Flutter') } }
     },
-    addPids: async () => {},
     openTab: openOrcaTab,
     pageUrl,
     vm: (name) => vm(name),
@@ -709,8 +716,12 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
       const ws = await focusedWorkspace()
       if (!ws.path) throw new Error('Widget preview needs a local workspace')
       const tooling = await devtoolsService.ensureTooling()
-      const started = await startPreview(ws.flutter, ws.path, tooling.dtdUri, tooling.baseUrl, { spawn: deviceCommands.spawn, kill: killTree })
-      await managedPids.add(started.child.pid)
+      const started = await startPreview(ws.flutter, ws.path, tooling.dtdUri, tooling.baseUrl, {
+        spawn: deviceCommands.spawn,
+        kill: killTree,
+        registerPid: (pid) => managedPids.add(pid),
+        unregisterPid: (pid) => managedPids.remove(pid)
+      })
       return { url: started.url, root: started.root, stop: () => killTree(started.child.pid) }
     },
     screenshot: () => screenshot(),

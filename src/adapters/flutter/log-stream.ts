@@ -17,6 +17,8 @@ export class NativeLogStream {
   spawn: SpawnFn
   notify: () => void
   kill: KillFn
+  addPid?: (pid: number | undefined) => void | Promise<void>
+  removePid?: (pid: number | undefined) => void | Promise<void>
   maxLines: number
   state: LogStreamState = 'starting'
   lines: string[] = []
@@ -26,11 +28,13 @@ export class NativeLogStream {
   notifyTimer: NodeJS.Timeout | null = null
   killTimer: NodeJS.Timeout | null = null
 
-  constructor(plan: LogStreamPlan, options: { spawn?: SpawnFn; notify?: () => void; maxLines?: number; kill?: KillFn } = {}) {
+  constructor(plan: LogStreamPlan, options: { spawn?: SpawnFn; notify?: () => void; maxLines?: number; kill?: KillFn; addPid?: (pid: number | undefined) => void | Promise<void>; removePid?: (pid: number | undefined) => void | Promise<void> } = {}) {
     this.plan = plan
     this.spawn = options.spawn ?? nodeSpawn
     this.notify = options.notify ?? (() => {})
     this.kill = options.kill ?? (killTree as KillFn)
+    this.addPid = options.addPid
+    this.removePid = options.removePid
     this.maxLines = options.maxLines ?? MAX_STREAM_LINES
   }
 
@@ -39,6 +43,7 @@ export class NativeLogStream {
     try { child = this.spawn(this.plan.file, this.plan.args, { windowsHide: true, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'] }) as unknown as ChildProcessWithoutNullStreams }
     catch (error) { this.state = 'stopped'; this.error = String((error as Error).message ?? error); return }
     this.child = child
+    void this.addPid?.(child.pid)
     child.once('error', () => { if (this.child === child) this.finish() })
     child.once('exit', () => { if (this.child === child) this.finish() })
     for (const stream of [child.stdout, child.stderr]) createInterface({ input: stream, crlfDelay: Infinity }).on('line', (line: string) => {
@@ -67,7 +72,9 @@ export class NativeLogStream {
     if (this.notifyTimer) clearTimeout(this.notifyTimer)
     this.killTimer = null
     this.notifyTimer = null
+    const pid = this.child?.pid
     this.child = null
+    void this.removePid?.(pid)
     if (this.lines.length === 0 && this.state !== 'stopping' && !this.error) this.error = 'The log stream ended immediately. Is the emulator still connected?'
     this.state = 'stopped'
     this.notify()
@@ -76,7 +83,7 @@ export class NativeLogStream {
   snapshot(): LogStreamSnapshot { return { state: this.state, source: this.plan.source, lines: [...this.lines], dropped: this.dropped, error: this.error ?? '' } }
 }
 
-export function createLogStreamAdapter(options: { spawn?: SpawnFn; kill?: KillFn } = {}) {
+export function createLogStreamAdapter(options: { spawn?: SpawnFn; kill?: KillFn; addPid?: (pid: number | undefined) => void | Promise<void>; removePid?: (pid: number | undefined) => void | Promise<void> } = {}) {
   return { create: (plan: NativeLogPlan, notify: () => void) => new NativeLogStream(plan, { ...options, notify }) }
 }
 export type { DeviceLike }
