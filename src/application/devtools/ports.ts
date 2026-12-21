@@ -55,7 +55,7 @@ export type DevToolsRun = {
   readonly mode: string
   readonly state: MachineState
   readonly deviceId: string | null
-  readonly links: { readonly vmService?: string }
+  readonly links: { readonly vmService?: string; readonly vmServiceSource?: string }
   readonly executable?: string
   readonly log?: (text: string) => void
 }

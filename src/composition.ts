@@ -453,7 +453,8 @@ export function createApplication(
         title: run.title,
         appId: run.appId,
         done: run.done,
-        vmServiceUri: run.links.vmService
+        vmServiceUri: run.links.vmService,
+        vmServiceUriSource: run.links.vmServiceSource
       } : null
     },
     vmServiceUri: vmWsUrl

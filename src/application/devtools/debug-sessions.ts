@@ -8,6 +8,7 @@ type DebugSessionRun = {
   appId: string | null
   done: boolean
   vmServiceUri?: string
+  vmServiceUriSource?: string
 }
 
 export type DebugSessionsPorts = {
@@ -24,7 +25,7 @@ export function createDebugSessions(ports: DebugSessionsPorts) {
       id: run.appId,
       name: run.title,
       vmServiceUri: run.vmServiceUri ? (ports.vmServiceUri(run.vmServiceUri) ?? undefined) : undefined,
-      vmServiceUriSource: run.vmServiceUri ?? undefined,
+      vmServiceUriSource: run.vmServiceUriSource ?? run.vmServiceUri ?? undefined,
       flutterMode: run.mode,
       flutterDeviceId: run.deviceId,
       debuggerType: 'Flutter',

@@ -7,15 +7,16 @@ import { pathToFileURL } from 'node:url'
 import { PassThrough } from 'node:stream'
 import test from 'node:test'
 import { createApplication } from './composition.ts'
+import { createDevToolsTestSupport } from './devtools.test-support.ts'
 import { FlutterMachine } from './adapters/flutter/machine.ts'
 import { installTestSdk } from './test-sdk-fixture.ts'
 
 installTestSdk()
 
 function child() {
-  const proc = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), sent: [] })
+  const proc = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), sent: [], events: [] })
   proc.stdin.on('data', (data) => proc.sent.push(JSON.parse(data)[0]))
-  proc.event = (event, params = {}) => proc.stdout.write(`${JSON.stringify([{ event, params }])}\n`)
+  proc.event = (event, params = {}) => { proc.events.push({ event, params }); proc.stdout.write(`${JSON.stringify([{ event, params }])}\n`) }
   proc.reply = (result, id = proc.sent.at(-1).id) => proc.stdout.write(`${JSON.stringify([{ id, result }])}\n`)
   proc.ready = (appId, mode = 'debug') => {
     proc.event('app.start', { appId, mode, deviceId: appId })
@@ -50,7 +51,8 @@ async function fixture(t, options = {}) {
       return proc
     },
     deviceCommands: options.deviceCommands,
-    widgetConnect: options.widgetConnect ?? null
+    widgetConnect: options.widgetConnect ?? null,
+    devtools: options.devtools
   })
   await session.init()
   t.after(() => children.forEach((c) => c.close()))
@@ -105,6 +107,86 @@ test('createApplication keeps the public Run lifecycle wired to its fake process
   run.close()
   await stop
   assert.equal(session.snapshot().state, 'idle')
+})
+
+test('Run → DevTools → VM → Restart → Stop uses the public application path', async (t) => {
+  const devtools = createDevToolsTestSupport()
+  const { session, children, root } = await fixture(t, { devtools })
+  await session.startRun()
+  const run = children[0]
+  run.ready('app-A')
+  const sourceUri = 'http://127.0.0.1:1234/token/'
+  run.event('app.debugPort', { appId: 'app-A', wsUri: sourceUri })
+  assert.deepEqual(run.events.map(({ event }) => event), ['app.start', 'app.started', 'app.debugPort'])
+  assert.equal(session.snapshot().state, 'running')
+
+  await session.openDevToolsPage({ page: 'inspector', requiresDebugSession: true })
+  await flush()
+  await flush()
+  assert.equal(devtools.toolingSessions.length, 1)
+  assert.equal(devtools.dtd.closeCount, 0)
+  assert.ok(devtools.dtd.handlers.has('Editor.getDevices'))
+  assert.ok(devtools.dtd.handlers.has('Editor.getDebugSessions'))
+  assert.deepEqual(devtools.dtd.workspaceRoots, [[pathToFileURL(root).toString()]])
+  assert.ok(devtools.dtd.events.some(({ kind }) => kind === 'debugSessionStarted'))
+
+  const sessions = await devtools.dtd.invoke('Editor', 'getDebugSessions')
+  assert.equal(sessions.debugSessions[0].vmServiceUri, 'ws://127.0.0.1:1234/token/ws')
+  assert.equal(devtools.dtd.vmRegistrations[0].action, 'register')
+  assert.equal(devtools.dtd.vmRegistrations[0].uri, sourceUri)
+
+  const restart = session.control('restart')
+  await flush()
+  assert.equal(run.sent.at(-1).method, 'app.restart')
+  run.reply({ code: 0 })
+  await restart
+  run.event('app.debugPort', { appId: 'app-A', wsUri: sourceUri })
+  await flush()
+  assert.equal(devtools.dtd.vmRegistrations.filter(({ action }) => action === 'register').length, 1)
+
+  const nextUri = 'http://127.0.0.1:5678/next/'
+  run.event('app.debugPort', { appId: 'app-A', wsUri: nextUri })
+  await flush()
+  await flush()
+  assert.deepEqual(devtools.dtd.vmRegistrations.slice(-2).map(({ action, uri }) => `${action}:${uri}`), [
+    `unregister:${sourceUri}`, `register:${nextUri}`
+  ])
+  assert.ok(devtools.dtd.events.some(({ kind, data }) => kind === 'debugSessionChanged' && data.debugSession.vmServiceUri === 'ws://127.0.0.1:5678/next/ws'))
+
+  const stop = session.control('stop')
+  await flush()
+  assert.equal(run.sent.at(-1).method, 'app.stop')
+  run.reply(true)
+  run.event('app.stop', { appId: 'app-A' })
+  run.close()
+  await stop
+  await flush()
+  await flush()
+  assert.equal(session.snapshot().state, 'idle')
+  assert.ok(devtools.dtd.events.some(({ kind, data }) => kind === 'debugSessionStopped' && data.debugSessionId === 'app-A'))
+  assert.equal(devtools.dtd.vmRegistrations.at(-1)?.action, 'unregister')
+  assert.equal((await devtools.dtd.invoke('Editor', 'getDebugSessions')).debugSessions.length, 0)
+  session.dispose()
+  await flush()
+  assert.equal(devtools.toolingStops.length, 1)
+})
+
+test('DevTools can open before Run and Run remains independent when DevTools is absent', async (t) => {
+  const devtools = createDevToolsTestSupport()
+  const first = await fixture(t, { devtools })
+  await first.session.openDevToolsPage({ page: 'editorSidebar' })
+  await flush()
+  assert.equal(devtools.toolingSessions.length, 1)
+  await first.session.startRun()
+  first.children[0].ready('app-before')
+  first.children[0].close()
+
+  const secondTools = createDevToolsTestSupport()
+  const second = await fixture(t, { devtools: secondTools })
+  await second.session.startRun()
+  second.children[0].ready('app-without-devtools')
+  assert.equal(secondTools.toolingSessions.length, 0)
+  assert.equal(second.session.snapshot().state, 'running')
 })
 
 test('Run refuses a selected macOS device when the project has no macos platform', async (t) => {

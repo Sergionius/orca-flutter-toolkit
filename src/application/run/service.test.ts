@@ -39,6 +39,20 @@ test('Run control rejects a stale registration before touching the process', asy
   assert.equal(restarts, 0)
 })
 
+test('Run control forwards restart and returns the machine confirmation', async () => {
+  const { result, runs } = service()
+  await result.startRun()
+  let restarts = 0
+  runs[0].restart = async (fullRestart, reason) => {
+    restarts++
+    assert.equal(fullRestart, true)
+    assert.equal(reason, undefined)
+    return 'Hot restart complete'
+  }
+  assert.equal(await result.control('restart', 'A'), 'Hot restart complete')
+  assert.equal(restarts, 1)
+})
+
 test('Run service keeps reload bound to the original process and root', async () => {
   const { result, runs } = service()
   await result.startRun()

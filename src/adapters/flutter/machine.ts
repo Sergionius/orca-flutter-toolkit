@@ -40,7 +40,7 @@ export class FlutterMachine implements ManagedRun {
   state: MachineState
   progress: string
   logs: string[]
-  links: { vmService?: string }
+  links: { vmService?: string; vmServiceSource?: string }
   error: string
   sequence: number
   pending: Map<string | number, PendingEntry>
@@ -167,7 +167,10 @@ export class FlutterMachine implements ManagedRun {
         break
       case 'app.debugPort': {
         const uri = event.uri ? vmWsUrl(event.uri) : null
-        if (uri) this.links.vmService = uri
+        if (uri) {
+          this.links.vmServiceSource = event.uri ?? undefined
+          this.links.vmService = uri
+        }
         break
       }
       case 'app.started':

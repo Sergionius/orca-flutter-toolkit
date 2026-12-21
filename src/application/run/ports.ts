@@ -18,7 +18,7 @@ export type ManagedRun = {
   readonly started: boolean
   readonly supportsRestart: boolean
   readonly done: boolean
-  readonly links: { readonly vmService?: string }
+  readonly links: { readonly vmService?: string; readonly vmServiceSource?: string }
   readonly closed: Promise<void>
   readonly plan?: unknown
   log?(text: string): void
