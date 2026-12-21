@@ -1,14 +1,13 @@
-import { exec, execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { exec, execFile, spawn } from 'node:child_process'
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import type { OrcaAPI } from './orca-ambient.ts'
-import { validDeviceId } from './domain/devices/devices.ts'
 import { enablablePlatforms, PLATFORMS } from './domain/devices/platforms.ts'
 import { isInside } from './domain/projects/analysis.ts'
 import { packageRoots, parseExtensionName, projectInfo, findProjectFolders, isFlutterProject, projectDirectories, hasPubspec, filePathFromUri } from './adapters/node/project-files.ts'
 import { killStale, killTree, pageUrl } from './adapters/devtools/dtd.ts'
-import { callExtension, cancelInspect, toggle as toggleVm, vmWsUrl, type VmClient } from './adapters/devtools/vm.ts'
+import { vmWsUrl, callExtension, cancelInspect, toggle as toggleVm } from './adapters/devtools/vm.ts'
 import { openOrcaTab, TabUnavailable } from './adapters/orca/tabs.ts'
 export { openOrcaTab, TabUnavailable } from './adapters/orca/tabs.ts'
 import { launchPlan } from './adapters/flutter/launch-plan.ts'
@@ -35,7 +34,9 @@ import { createLogStreamAdapter } from './adapters/flutter/log-stream.ts'
 import { createDeviceToolsService } from './application/devices/tools.ts'
 import { createLogsService, type LogsService } from './application/logs/service.ts'
 import { createManagedPidStore } from './adapters/storage/managed-pids.ts'
-import { fetchWidgetTree, type WidgetTreeNode } from './adapters/devtools/widgets.ts'
+import { fetchWidgetTree } from './adapters/devtools/widgets.ts'
+import { takeScreenshot } from './adapters/devtools/screenshot.ts'
+import { copyToClipboard } from './adapters/node/clipboard.ts'
 import { avdCreatePlan, installedImages } from './adapters/flutter/avd.ts'
 import { createFlutterDevicesAdapter } from './adapters/flutter/devices.ts'
 import { createDevicesService } from './application/devices/service.ts'
@@ -518,61 +519,12 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
     files: { directories: projectDirectories, hasPubspec, fromFileUri: filePathFromUri }
   })
 
-  async function screenshot() {
-    const run = activeRun()
-    if (!run?.deviceId || !validDeviceId(run.deviceId)) throw new Error('Run Flutter on a device first.')
-    const plan = run.plan as MachinePlan
-    const { stdout } = await execFileAsync(plan.file, [...(plan.file === 'fvm' ? ['flutter'] : []), 'screenshot', '-d', run.deviceId], { cwd: run.root, timeout: 30000 })
-    return stdout.trim() || 'Screenshot saved'
-  }
 
-  async function vm(name: string) {
-    const uri = activeRun()?.links.vmService
-    if (!uri) throw new Error('Nothing is running. Run the app first.')
-    if (name === 'dumpWidgets' || name === 'dumpRenderTree') {
-      const run = activeRun()
-      if (!run) throw new Error('Nothing is running. Run the app first.')
-      const result = (await callExtension(uri, name === 'dumpWidgets' ? 'ext.flutter.debugDumpApp' : 'ext.flutter.debugDumpRenderTree', {})) as { data?: unknown } | undefined
-      for (const line of String(result?.data ?? '').split('\n')) run.log?.(line)
-      return 'See Run output'
-    }
-    if (name === 'cancelInspectWidget') {
-      await cancelInspect(uri)
-      return 'Widget inspection off'
-    }
-    return `${name}: ${await toggleVm(uri, name)}`
-  }
 
-  // Read-only widget summary tree of the running app; the source jump happens in the panel via openFile.
-  // Nodes outside the workspace (Flutter SDK, pub cache) keep their location but never open in the editor.
-  async function widgetTree() {
-    const run = activeRun()
-    const uri = run?.links.vmService
-    if (!uri) throw new Error('Nothing is running. Run the app first.')
-    if (run.mode === 'release') throw new Error('The widget tree needs a debug or profile run.')
-    const ws = await focusedWorkspace()
-    const tree = await fetchWidgetTree(uri, widgetConnect ? { connect: widgetConnect as (uri: string) => Promise<VmClient> } : {})
-    const mark = (node: WidgetTreeNode) => {
-      if (node.file) node.inside = typeof ws.path === 'string' && isInside(ws.path, node.file)
-      for (const child of node.children) mark(child)
-    }
-    if (tree.root) mark(tree.root)
-    return { workspaceId: workspaceManager.id, truncated: tree.truncated, nodes: tree.nodes, root: tree.root }
-  }
 
   // Dart-Code dart.rerunLastDebugSession: stop the run (if any) and start the same kind again.
   const rerun = () => runService.rerun()
 
-  async function copyUri(value: string) {
-    const platform = process.platform as 'darwin' | 'win32' | 'linux' | 'aix' | 'android' | 'freebsd' | 'haiku' | 'netbsd' | 'openbsd' | 'sunos' | 'cygwin'
-    const tool = ({ darwin: ['pbcopy', []], win32: ['clip', []] } as Record<string, [string, string[]]>)[platform] ?? ['xclip', ['-selection', 'clipboard']]
-    await new Promise<void>((resolve, reject) => {
-      const child = spawn(tool[0], tool[1], { stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true }) as unknown as ChildProcessWithoutNullStreams
-      child.on('error', reject)
-      child.on('exit', (code: number) => (code === 0 ? resolve() : reject(new Error(`${tool[0]} exited with ${code}`))))
-      child.stdin.end(value)
-    })
-  }
 
   const toolingAdapter = createToolingAdapter({
     editor: (workspace) => editorService.registration(workspace),
@@ -588,11 +540,16 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
     startTooling: (ws) => toolingAdapter.start(ws),
     openTab: openOrcaTab,
     pageUrl,
-    vm: (name) => vm(name),
-    widgetTree: () => widgetTree(),
+    currentRun: (id) => activeRun(id),
+    vm: { callExtension, toggle: async (uri, name) => String(await toggleVm(uri, name)), cancelInspect },
+    widgetTree: async (uri) => {
+      const tree = await fetchWidgetTree(uri, widgetConnect ? { connect: widgetConnect as (uri: string) => Promise<import('./adapters/devtools/vm.ts').VmClient> } : {})
+      return { workspaceId: null, truncated: tree.truncated, nodes: tree.nodes, root: tree.root }
+    },
+    isInside,
     preview: (input) => toolingAdapter.preview({ ...input, spawn: deviceCommands.spawn }),
-    screenshot: () => screenshot(),
-    copyUri: (value) => copyUri(value)
+    screenshot: (file, root, deviceId) => takeScreenshot(file, root, deviceId),
+    copyUri: (value) => copyToClipboard(value)
   })
 
   const allProjects = (task: string) => projectsService.allProjects(task)
@@ -628,7 +585,7 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
     prepareAvd,
     setGps,
     deviceLogs,
-    widgetTree,
+    widgetTree: devtoolsService.widgetTree,
     startLogStream,
     stopLogStream,
     sdkInfo,

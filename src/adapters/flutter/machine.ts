@@ -32,6 +32,7 @@ export class FlutterMachine implements ManagedRun {
   timeout: number
   preTimeout: number
   root: string
+  executable: string
   mode: string
   title: string
   deviceId: string | null
@@ -63,6 +64,7 @@ export class FlutterMachine implements ManagedRun {
     this.timeout = timeout
     this.preTimeout = preTimeout
     this.root = plan.cwd
+    this.executable = plan.file
     this.mode = plan.mode
     this.title = plan.attach ? 'Attach' : 'Run'
     this.deviceId = plan.deviceId ?? null

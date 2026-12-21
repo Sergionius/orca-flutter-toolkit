@@ -1,5 +1,6 @@
 import type { WidgetTreeSnapshot } from '../../contracts/devtools.ts'
 import type { DebugSession } from '../../domain/devtools/debug-session.ts'
+import type { MachineState } from '../../domain/run/machine-state.ts'
 
 export type EditorPorts = {
   devices: (workspaceId: string) => Promise<Array<{ id: string; name: string; platform?: string; platformType?: string }>>
@@ -44,16 +45,32 @@ export type Tooling = {
   sync: (deviceId: string | null, sessions: DebugSession[], previous?: DebugSession) => Promise<void>
 }
 
+export type DevToolsRun = {
+  readonly root: string
+  readonly mode: string
+  readonly state: MachineState
+  readonly deviceId: string | null
+  readonly links: { readonly vmService?: string }
+  readonly executable?: string
+  readonly log?: (text: string) => void
+}
+
 export type DevToolsPorts = {
   workspace: () => Promise<{ id: string; path: string | null; workspaceRoot: string | null; dart: string; flutter: string }>
   currentDevice: () => string | null
+  currentRun: (workspaceId: string) => DevToolsRun | null
   debugSessions: (workspaceId: string) => DebugSession[]
   startTooling: (workspace: { id: string; root: string; workspaceRoot: string | null; dart: string }) => Promise<Tooling>
   openTab: (url: string, options: { split?: string; worktree?: string | null; title?: string }) => Promise<void>
   pageUrl: (base: string, page: string, options?: { vmServiceUri?: string; dtdUri?: string; ide?: boolean }) => string | null
-  vm: (name: string) => Promise<string>
-  widgetTree: () => Promise<WidgetTreeSnapshot>
+  vm: {
+    callExtension: (uri: string, method: string, params?: Record<string, unknown>) => Promise<unknown>
+    toggle: (uri: string, name: string) => Promise<string>
+    cancelInspect: (uri: string) => Promise<unknown>
+  }
+  widgetTree: (uri: string) => Promise<WidgetTreeSnapshot>
+  isInside: (root: string, file: string) => boolean
   preview: (input: { workspace: { id: string; path: string; workspaceRoot: string | null; flutter: string }; tooling: Tooling }) => Promise<PreviewSession>
-  screenshot: () => Promise<string>
+  screenshot: (file: string, root: string, deviceId: string) => Promise<string>
   copyUri: (value: string) => Promise<void>
 }

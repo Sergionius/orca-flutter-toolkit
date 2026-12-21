@@ -1,4 +1,6 @@
 import { DEVTOOLS_PAGES, STATIC_DEVTOOLS_PAGES, pageTitle } from '../../domain/devtools/pages.ts'
+import type { WidgetTreeSnapshot, WidgetTreeNode } from '../../contracts/devtools.ts'
+import { validDeviceId } from '../../domain/devices/devices.ts'
 import type { DebugSession } from '../../domain/devtools/debug-session.ts'
 import type { DevToolsPorts, Tooling } from './ports.ts'
 
@@ -8,7 +10,7 @@ export type DevToolsService = {
   openSidebar: () => Promise<string>
   openDevToolsPage: (options?: { page?: string; debugSessionId?: string; requiresDebugSession?: boolean }) => Promise<string>
   widgetPreview: () => Promise<string>
-  widgetTree: () => Promise<unknown>
+  widgetTree: () => Promise<WidgetTreeSnapshot>
   screenshot: () => Promise<string>
   vm: (name: string) => Promise<string>
   copyUri: (what: string) => Promise<string>
@@ -152,9 +154,45 @@ export function createDevToolsService(ports: DevToolsPorts): DevToolsService {
       }
       return 'Opened the widget preview'
     },
-    widgetTree: () => ports.widgetTree(),
-    screenshot: () => ports.screenshot(),
-    vm: (name) => ports.vm(name),
+    async widgetTree() {
+      const ws = await ports.workspace()
+      const run = ports.currentRun(ws.id)
+      const uri = run?.links.vmService
+      if (!run || !uri) throw new Error('Nothing is running. Run the app first.')
+      if (run.mode === 'release') throw new Error('The widget tree needs a debug or profile run.')
+      const tree = await ports.widgetTree(uri)
+      const current = await ports.workspace()
+      if (current.id !== ws.id || ports.currentRun(ws.id) !== run) throw new Error('Flutter session changed. Try again.')
+      const mark = (node: WidgetTreeNode) => {
+        if (node.file) node.inside = typeof ws.path === 'string' && ports.isInside(ws.path, node.file)
+        for (const child of node.children) mark(child)
+      }
+      if (tree.root) mark(tree.root)
+      return { workspaceId: ws.id, truncated: tree.truncated, nodes: tree.nodes, root: tree.root }
+    },
+    async screenshot() {
+      const ws = await ports.workspace()
+      const run = ports.currentRun(ws.id)
+      if (!run?.deviceId || !validDeviceId(run.deviceId) || !run.executable) throw new Error('Run Flutter on a device first.')
+      return ports.screenshot(run.executable, run.root, run.deviceId)
+    },
+    async vm(name) {
+      const ws = await ports.workspace()
+      const run = ports.currentRun(ws.id)
+      const uri = run?.links.vmService
+      if (!run || !uri) throw new Error('Nothing is running. Run the app first.')
+      if (name === 'dumpWidgets' || name === 'dumpRenderTree') {
+        const method = name === 'dumpWidgets' ? 'ext.flutter.debugDumpApp' : 'ext.flutter.debugDumpRenderTree'
+        const result = await ports.vm.callExtension(uri, method, {}) as { data?: unknown } | undefined
+        for (const line of String(result?.data ?? '').split('\\n')) run.log?.(line)
+        return 'See Run output'
+      }
+      if (name === 'cancelInspectWidget') {
+        await ports.vm.cancelInspect(uri)
+        return 'Widget inspection off'
+      }
+      return `${name}: ${await ports.vm.toggle(uri, name)}`
+    },
     async copyUri(what) {
       const t = await ensureTooling()
       const sessions = ports.debugSessions(t.workspaceId) as Array<{ vmServiceUri?: string }>

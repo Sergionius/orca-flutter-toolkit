@@ -13,6 +13,7 @@ export type ManagedRun = {
   readonly title: string
   readonly deviceId: string | null
   readonly device: string | null
+  readonly executable?: string
   readonly appId: string | null
   readonly started: boolean
   readonly supportsRestart: boolean
