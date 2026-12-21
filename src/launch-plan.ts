@@ -31,6 +31,11 @@ export type LaunchPlan = {
   attach: boolean
 }
 
+/** Returns only user launch arguments, excluding Flutter's managed protocol flags. */
+export function launchArguments(plan: LaunchPlan): string[] {
+  return plan.argv.slice(plan.argv.indexOf('--machine') + 1)
+}
+
 // Only expand variables whose values we know. Never pass unresolved commands or prompts to a shell.
 export function launchPlan(
   config: LaunchConfig,
