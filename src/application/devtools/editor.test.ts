@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createEditorService } from './editor.ts'
+import type { EditorPorts } from './ports.ts'
 import { registerEditor } from '../../adapters/devtools/editor.ts'
 
 test('editor registration preserves devices and coordinates workspace actions', async () => {
   let workspace = 'one'
   const calls: string[] = []
-  const service = createEditorService({
+  const ports: EditorPorts = {
     currentWorkspaceId: () => workspace,
     devices: async () => [{ id: 'emulator-5554', name: 'Pixel sdk gphone', platform: 'Android', platformType: 'android' }],
     selectedDevice: () => 'emulator-5554',
@@ -17,8 +18,9 @@ test('editor registration preserves devices and coordinates workspace actions', 
     hotRestart: async () => { calls.push('restart') },
     navigateToCode: async (file) => { calls.push(`file:${file}`) },
     openDevToolsPage: async () => { calls.push('devtools') },
-    files: { directories: () => ['android'], hasPubspec: () => true, fromFileUri: (uri) => '/workspace/lib/main.dart' }
-  })
+    files: { directories: () => ['android'], hasPubspec: () => true, fromFileUri: () => '/workspace/lib/main.dart' }
+  }
+  const service = createEditorService(ports)
   const registration = service.registration({ id: 'one', path: '/workspace' })
   assert.deepEqual(await registration.devices(), {
     devices: [{ id: 'emulator-5554', name: 'Pixel sdk gphone', platform: 'Android', platformType: 'android', category: 'mobile', emulator: true, ephemeral: false, supported: true }],
@@ -53,12 +55,13 @@ test('editor transport reports registration failures', async () => {
 })
 
 test('editor registration rejects unsupported and external file URIs', async () => {
-  const service = createEditorService({
+  const ports: EditorPorts = {
     currentWorkspaceId: () => 'one', devices: async () => [], selectedDevice: () => undefined, debugSessions: () => [],
     selectDevice: async () => {}, enablePlatform: async () => {}, hotReload: async () => {}, hotRestart: async () => {},
     navigateToCode: async () => {}, openDevToolsPage: async () => {},
     files: { directories: () => [], hasPubspec: () => true, fromFileUri: () => '/outside/file.dart' }
-  })
+  }
+  const service = createEditorService(ports)
   const registration = service.registration({ id: 'one', path: '/workspace' })
   await assert.rejects(() => registration.navigateToCode('https://example.com/file.dart'), /Unsupported URI scheme/)
   await assert.rejects(() => registration.navigateToCode('file:///outside/file.dart'), /not in the focused workspace/)
