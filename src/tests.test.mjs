@@ -39,6 +39,7 @@ test('a test run takes files, a name or the failed tests, and coverage or a devi
   assert.deepEqual(testPlan({ files: ['integration_test/app_test.dart'], device: 'emulator-5554' }).argv, ['test', '--machine', 'integration_test/app_test.dart', '-d', 'emulator-5554'])
   assert.equal(testPlan({ sdk: 'fvm flutter' }).file, 'fvm')
   assert.deepEqual(testPlan({ sdk: 'fvm flutter' }).argv.slice(0, 2), ['flutter', 'test'])
+  assert.deepEqual(testPlan({ sdk: { file: '/Flutter SDK/bin/flutter', prefix: [] } }).file, '/Flutter SDK/bin/flutter')
   assert.throws(() => testPlan({ files: ['/abs_test.dart'] }), /Invalid test file list/)
   assert.throws(() => testPlan({ files: ['../x_test.dart'] }), /Invalid test file list/)
   assert.throws(() => testPlan({ name: 'two\nlines' }), /Invalid test name/)

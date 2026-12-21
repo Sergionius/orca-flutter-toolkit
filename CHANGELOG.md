@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.1
+
+- Fix Flutter SDK discovery when Orca's worker does not inherit the terminal's PATH. An optional SDK root setting takes precedence over `FLUTTER_ROOT`, PATH and common local installs; invalid paths report an actionable error. Preserve FVM pins and pass SDK paths with spaces as a single executable argument for run, build and test.
+- Show package names from `pubspec.yaml` instead of relative paths such as `.`. Hide macOS and Web from runnable devices when the package has no matching platform folder, while keeping their "Enable platform" actions; require an explicit supported device selection before Run.
+- Remove four redundant new-file template shortcuts and their unused template files. Flutter agent and CLI workflows remain available.
+
 ## 1.3.0
 
 - **DevTools**: a read-only widget summary tree of the running app. Load it, expand the top levels, and open a node's source file; nodes outside the workspace keep their location but never open. Bounded to 1200 nodes with an honest truncation mark; the inspector object group is disposed even when parsing fails.

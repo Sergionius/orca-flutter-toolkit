@@ -6,10 +6,13 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { launchPlan } from './launch-plan.mjs'
 import { launchConfigurations } from './launch.mjs'
+import { installTestSdk } from './test-sdk-fixture.mjs'
 
-function plan(fields, path = process.cwd(), args = 'run') {
+installTestSdk()
+
+function plan(fields, path = process.cwd(), args = 'run', sdkPath = '') {
   const [config] = launchConfigurations(JSON.stringify({ configurations: [{ name: 'test', type: 'dart', ...fields }] }))
-  return launchPlan(config, { path }, { args, mode: args === 'run --release' ? 'release' : 'debug' }, { id: 'ios' }, 'flutter')
+  return launchPlan(config, { path }, { args, mode: args === 'run --release' ? 'release' : 'debug' }, { id: 'ios' }, 'flutter', sdkPath)
 }
 
 test('launch command reaches a stand-in flutter process with cwd, env and literal arguments', { skip: process.platform === 'win32' }, (t) => {
@@ -25,6 +28,18 @@ test('launch command reaches a stand-in flutter process with cwd, env and litera
   const result = execFileSync(file, argv, { cwd, env: { ...env, PATH: `${root}:${process.env.PATH}` }, encoding: 'utf8' })
   assert.equal(mode, 'profile')
   assert.deepEqual(result.trim().split('\n'), [fields.env.LABEL, realpathSync(join(root, 'mobile')), 'run', '--machine', '--profile', '--flavor', 'dev', '--dart-define=NAME=a b', '--target', fields.program, '-d', 'chrome'])
+})
+
+test('an explicit SDK with spaces is passed as one executable, not split on spaces', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'flutter path '))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const sdk = join(root, 'My Flutter SDK')
+  mkdirSync(join(sdk, 'bin'), { recursive: true })
+  writeFileSync(join(sdk, 'bin', 'flutter'), '#!/bin/sh\nprintf "%s\\n" "$@"\n', { mode: 0o755 })
+  writeFileSync(join(sdk, 'bin', 'dart'), '', { mode: 0o755 })
+  const actual = plan({ args: ['--flavor', 'a b'] }, root, 'run', sdk)
+  assert.equal(actual.file, join(sdk, 'bin', 'flutter'))
+  assert.deepEqual(execFileSync(actual.file, actual.argv, { encoding: 'utf8' }).trim().split('\n'), ['run', '--machine', '--flavor', 'a b', '-d', 'ios'])
 })
 
 test('explicit flags win, and attach does not inherit the run target', () => {

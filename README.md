@@ -22,15 +22,15 @@ Run Flutter apps in separate [Orca](https://orca.dev) workspaces, switch between
 | Status bar | Selected device and run state (idle, starting, running, reloading, restarting). |
 | Problems | `dart analyze` results in a list. Clicking a problem opens the file. Dart Fix and Dart Format buttons. |
 | Project | Pub get, upgrade, outdated and add (and add dev), build_runner, gen-l10n, clean, get and clean for all projects, dart doc, tests and coverage, Flutter doctor, upgrade and create, open in Xcode and Android Studio, copy the VM service and DTD URIs. |
-| Files | Dart syntax highlighting, and New Dart file, StatelessWidget, StatefulWidget and AnimationController widget in the tab bar + menu. |
+| Files | Dart syntax highlighting; files and widgets can be created through the editor, CLI or an agent without duplicate plugin shortcuts. |
 
 ## FVM
 
-Every command runs through `fvm flutter` and `fvm dart` when the project pins a version with `.fvmrc` (or the legacy `.fvm/fvm_config.json`) in the project or a parent folder. Otherwise it uses `flutter` and `dart` from PATH. The `sdkMode` setting forces one or the other.
+Every command runs through `fvm flutter` and `fvm dart` when the project pins a version with `.fvmrc` (or the legacy `.fvm/fvm_config.json`) in the project or a parent folder. Otherwise it uses the optional `flutterSdkPath` setting (SDK root containing `bin/flutter`), then `FLUTTER_ROOT`, PATH, then conventional local install locations. Set the SDK path in the panel if Orca's worker cannot see the PATH of your terminal. The `sdkMode` setting forces FVM or direct Flutter.
 
 ## Install
 
-Install Orca 1.4.259 or newer and put Flutter or FVM on PATH. If switching from Orca Flutter, stop all managed apps and builds and unload the old plugin first: the plugins share command names, while their settings are separate.
+Install Orca 1.4.259 or newer and provide Flutter via an SDK path, `FLUTTER_ROOT`, a conventional local install or PATH (FVM must be on PATH when selected). If switching from Orca Flutter, stop all managed apps and builds and unload the old plugin first: the plugins share command names, while their settings are separate.
 
 ```sh
 orca plugin install Sergionius/orca-flutter-toolkit
@@ -79,6 +79,7 @@ Settings, in the panel's **Settings** tab or under the plugin in Orca's Settings
 | `hotReloadOnSave` | on | Reloads or restarts the matching debug app after an explicit save of a Dart file within its root. Autosave does not trigger it. |
 | `formatOnSave` | off | Runs `dart format` on a Dart file before an explicit save. |
 | `sdkMode` | auto | `auto` follows the FVM pin, `fvm` always uses FVM, `flutter` never does. |
+| `flutterSdkPath` | empty | Optional absolute SDK root. Used for direct Flutter/Dart, not FVM. |
 | `panelLanguage` | auto | Panel language: `auto` follows the Orca interface, `en` or `ru` forces one. |
 
 ## Local agents (macOS and Linux)
@@ -139,15 +140,15 @@ Orca has no contribution point for these, so they are not part of the plugin:
 
 - Breakpoints and stepping in the editor. DevTools has a debugger page, and it opens in a tab.
 - Completion, hover and quick fixes (no language server support).
-- Inline snippets. Templates for new files replace them.
+- Inline snippets and new-file templates. Create files directly or ask an agent instead.
 - Commands on the active editor file (go to super, imports, tests, sort members, toggle comment kind, fix all in workspace).
 - The Flutter Property Editor. The page needs the cursor position of the active editor (`Editor.getActiveLocation`) and the analysis server over DTD. Orca gives plugins no cursor events, so it loads and never shows a widget.
 - Panels inside the Orca sidebar for DevTools. A panel frame cannot embed a page (`frame-src 'none'`, no network), so DevTools, the sidebar and the widget preview are browser tabs opened with `orca tab create`. This needs the `orca` CLI; the plugin looks for `ORCA_CLI`, the macOS app bundle and `orca` on PATH.
 - DevTools pages and the sidebar need a local workspace, since the plugin starts `dart tooling-daemon` and `dart devtools` there. They stop when the worker restarts; pids are kept in plugin storage and stopped on the next start.
 
-Also not implemented: an explicit SDK path (PowerShell and cmd quote differently), creating emulators, opening in Android Studio or Xcode.
+Also not implemented: creating emulators, opening in Android Studio or Xcode. An explicit SDK path is supported; Windows `.bat` launchers remain untested.
 
-Managed sessions, device discovery and FVM detection require local workspaces. The worker must be able to start Flutter or FVM directly from PATH. Tested on macOS, not with Windows `.bat` launchers.
+Managed sessions, device discovery and FVM detection require local workspaces. The worker must be able to start Flutter from a configured or discoverable SDK, or FVM from PATH. Tested on macOS, not with Windows `.bat` launchers.
 
 ## Development
 
@@ -159,13 +160,12 @@ orca plugin validate .
 
 The tests check the parsers against real CLI output, `dart format` through the real `dart`, and that the manifest, the worker and the panel agree on command and request names.
 
-Run `node --test src/*.test.mjs` for the worker tests without Orca. Use `orca plugin release-entry .` to check the committed install tree without publishing a release. The repository includes the required grammar and templates directly.
+Run `node --test src/*.test.mjs` for the worker tests without Orca. Use `orca plugin release-entry .` to check the committed install tree without publishing a release. The repository includes the required Dart grammar directly.
 
 ## Credits and license
 
 Flutter Toolkit is independently maintained by [Sergionius](https://github.com/Sergionius). It is based on [Orca Flutter by Tiago Danin and contributors](https://github.com/TiagoDanin/Orca-Flutter), with the original history and [MIT license](LICENSE) preserved.
 
 - Dart grammar: [dart-lang/dart-syntax-highlight](https://github.com/dart-lang/dart-syntax-highlight), [BSD-3-Clause](syntaxes/dart-LICENSE.txt).
-- Widget templates: adapted from [Dart-Code snippets](https://github.com/Dart-Code/Dart-Code/blob/edbd25c36330a69c5f15b4631364208d2c69d7d0/snippets/flutter.json), [MIT](templates/dart-code-LICENSE.txt).
 
 Flutter is a trademark of Google LLC. This community plugin is not affiliated with or endorsed by Google or Orca.

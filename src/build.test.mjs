@@ -6,6 +6,9 @@ import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import test from 'node:test'
 import { buildPlan, buildTargets, LocalBuild, rememberBuild } from './build.mjs'
+import { installTestSdk } from './test-sdk-fixture.mjs'
+
+installTestSdk()
 
 const ws = { path: process.cwd(), mode: 'fvm' }
 const config = { program: 'lib/main demo.dart', toolArgs: ['--flavor', 'demo', '--no-dds'], args: ['--dart-define=VALUE=a b', '-d', 'chrome'], env: { STAGE: 'demo' } }

@@ -1,10 +1,10 @@
 import { realpathSync, statSync } from 'node:fs'
 import { basename, resolve } from 'node:path'
 import { isInside, validDeviceId } from './run.mjs'
-import { flutterCommand } from './sdk.mjs'
+import { sdkInvocation } from './sdk.mjs'
 
 // Only expand variables whose values we know. Never pass unresolved commands or prompts to a shell.
-export function launchPlan(config, ws, kind, device, sdkMode) {
+export function launchPlan(config, ws, kind, device, sdkMode, sdkPath = '') {
   const root = ws.path
   function expand(value) {
     if (typeof value !== 'string' || /[\0\r\n]/.test(value)) throw new Error('Invalid terminal argument in launch configuration')
@@ -41,7 +41,7 @@ export function launchPlan(config, ws, kind, device, sdkMode) {
   }))
   if (deviceId === 'all' || (deviceId != null && !validDeviceId(deviceId))) throw new Error('Select one Flutter device')
   if (args.some((arg) => /^--(?:no-?)?machine(?:=|$)/.test(arg))) throw new Error('The plugin manages --machine automatically.')
-  const [file, ...prefix] = flutterCommand(cwd, sdkMode).split(' ')
+  const { file, prefix } = sdkInvocation('flutter', cwd, sdkMode, sdkPath)
   const argv = [...prefix, verb, '--machine']
   if (!attach && mode !== 'debug') argv.push(`--${mode}`)
   argv.push(...args)

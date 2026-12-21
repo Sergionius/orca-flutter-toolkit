@@ -1,7 +1,24 @@
 import { lstat, readFile, readdir } from 'node:fs/promises'
-import { join, relative } from 'node:path'
+import { basename, join, relative } from 'node:path'
 
 const skip = new Set(['node_modules', 'build', 'Pods', 'vendor', 'submodules', 'target', 'dist', 'DerivedData'])
+
+// Keep relative paths as stable values; display the package's own name instead of ".".
+export async function flutterProjectNames(root, paths) {
+  const labels = await Promise.all(paths.map(async (path) => {
+    let name = null
+    try {
+      const file = join(root, path, 'pubspec.yaml')
+      if ((await lstat(file)).size < 1024 * 1024) {
+        const yaml = await readFile(file, 'utf8')
+        const value = /^name\s*:\s*([^\r\n#]+)/m.exec(yaml)?.[1]?.trim().replace(/^['"]|['"]$/g, '')
+        if (/^[a-z][a-z0-9_]*$/.test(value ?? '')) name = value
+      }
+    } catch { /* a package may have disappeared since discovery */ }
+    return [path, name ?? (path === '.' ? basename(root) : path)]
+  }))
+  return Object.fromEntries(labels)
+}
 
 // A Dart-only package also has a pubspec. Look for an SDK dependency, not an SDK version constraint.
 export async function flutterProjects(root) {
