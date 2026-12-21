@@ -22,13 +22,17 @@ import { launchPlan, type LaunchConfig } from './launch-plan.ts'
 import { dartCommand, flutterCommand, sdkInvocation, SDK_MODES } from './sdk.ts'
 import { configuredDevice, launchConfigurations as parseLaunchConfigurations, shellQuote, updateLaunchDocument, type LaunchConfiguration } from './launch.ts'
 import { FlutterMachine, type MachinePlan } from './machine.ts'
-import { releaseChecks as signingChecks } from './signing.ts'
+import { releaseChecks as signingChecks } from './adapters/node/signing.ts'
 import { createTestingService, type TestingService } from './application/testing/service.ts'
 import { findTestFiles } from './adapters/node/test-files.ts'
 import { TestRun } from './adapters/flutter/test-run.ts'
-import { parseOutdated, pubPlan } from './pub.ts'
+import { createPackagesService } from './application/quality/packages.ts'
+import { createLocalizationsService } from './application/quality/localizations.ts'
+import { createReleaseChecksService } from './application/quality/release-checks.ts'
+import { flutterPubCommand } from './adapters/flutter/pub.ts'
+import type { PubPlan } from './domain/quality/pub.ts'
 import { refreshMode } from './agent.ts'
-import { auditArb } from './arb.ts'
+import { auditArb } from './adapters/node/localizations.ts'
 import { locationPlan } from './device-tools.ts'
 import { deviceLogPlan, nativeLogLines } from './device-logs.ts'
 import { logStreamPlan, NativeLogStream } from './log-stream.ts'
@@ -621,12 +625,23 @@ const STARTING: { state: 'starting'; snapshot: () => { state: 'starting'; source
     return { workspaceId: ws.id, sdk: parseSdkVersion(stdout), fvm: fvmPin(ws.path) }
   }
 
-  // Read-only signing checks for a store release target; a warning, not a certificate.
-  async function releaseChecks(target: string, expectedId?: string) {
-    const ws = await focusedWorkspace()
-    if (expectedId && expectedId !== ws.id) throw new Error('Workspace changed. Check again.')
-    return { workspaceId: ws.id, target, checks: ws.path ? signingChecks(ws.path, target) : [] }
+  const qualityPorts = {
+    workspace: async () => {
+      const ws = await focusedWorkspace()
+      return { id: ws.id, path: ws.path, flutter: ws.flutter }
+    },
+    packageName,
+    runFlutter: async (ws: { path: string | null; flutter: string }, args: string[]) => (await runHere(`${ws.flutter} ${args.join(' ')}`, { ...ws, dart: ws.flutter }, { timeout: 110_000 })).stdout,
+    terminal: (plan: PubPlan) => runCommand(flutterPubCommand(plan)),
+    localizations: auditArb,
+    releaseChecks: signingChecks
   }
+  const packagesService = createPackagesService(qualityPorts)
+  const localizationsService = createLocalizationsService(qualityPorts)
+  const releaseChecksService = createReleaseChecksService(qualityPorts)
+
+  // Read-only signing checks for a store release target; a warning, not a certificate.
+  const releaseChecks = (target: string, expectedId?: string) => releaseChecksService.check(target, expectedId)
 
   const tests = () => testingService.tests()
   const startTests = (input: { workspaceId?: string; packageName?: string; scope: unknown; coverage?: boolean; device?: string | null }) => testingService.start(input)
@@ -635,24 +650,10 @@ const STARTING: { state: 'starting'; snapshot: () => { state: 'starting'; source
     return testingService.cancel(id)
   }
 
-  // Dependencies as pub sees them; the commands that change them run in a terminal the person watches.
-  async function pubOutdated() {
-    const ws = await focusedWorkspace()
-    if (!ws.path) throw new Error('Select a local Flutter project first.')
-    const { stdout } = await runHere(`${ws.flutter} pub outdated --json`, ws, { timeout: 110_000 })
-    return { workspaceId: ws.id, packages: parseOutdated(stdout) }
-  }
-
-  async function pub(action: string, input: unknown) {
-    await focusedWorkspace()
-    return runCommand(pubPlan(action, input as { names?: unknown; name?: unknown; dev?: unknown }))
-  }
-
-  async function localizations() {
-    const ws = await focusedWorkspace()
-    if (!ws.path || !packageName()) throw new Error('Select a local Flutter package first.')
-    return { workspaceId: ws.id, packageName: packageName(), ...auditArb(ws.path) }
-  }
+  // Dependencies as pub sees them; commands that change them run in a terminal the person watches.
+  const pubOutdated = () => packagesService.outdated()
+  const pub = (action: string, input: unknown) => packagesService.command(action, input as { names?: unknown; name?: unknown; dev?: unknown })
+  const localizations = () => localizationsService.audit()
 
   const buildOptions = () => buildService.options()
   const startBuild = (input: { workspaceId: string; packageName: string; target: string; mode: string; configuration: string | null }) => buildService.start(input)
