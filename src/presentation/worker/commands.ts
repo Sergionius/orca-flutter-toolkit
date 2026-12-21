@@ -1,5 +1,4 @@
 import type { OrcaAPI } from '../../orca-ambient.ts'
-import { TabUnavailable } from '../../adapters/orca/tabs.ts'
 
 export type TerminalCommand = { tool: string; title: string; args: string; enter?: boolean }
 
@@ -48,7 +47,7 @@ type WorkerSession = {
 
 export type WorkerActions = Record<string, () => unknown>
 
-export function createWorkerCommands(session: WorkerSession) {
+export function createWorkerCommands(session: WorkerSession, isTabUnavailable: (error: unknown) => error is { externalUrl?: string; message: string } = (_error): _error is never => false) {
   const actions: WorkerActions = {
     ...Object.fromEntries(Object.entries(TERMINAL_COMMANDS).map(([id, command]) => [id, () => session.runCommand(command)])),
     ...Object.fromEntries(VM_ACTIONS.map((id) => [id, () => session.vm(id)])),
@@ -77,7 +76,7 @@ export function createWorkerCommands(session: WorkerSession) {
     try {
       return { message: ((await action()) as string | null | undefined) ?? null }
     } catch (error) {
-      if (!(error instanceof TabUnavailable) || !error.externalUrl) throw error
+      if (!isTabUnavailable(error) || !error.externalUrl) throw error
       return { message: error.message, externalUrl: error.externalUrl }
     }
   }

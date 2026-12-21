@@ -1,6 +1,24 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
-import { basename, join } from 'node:path'
-import { packageRoots, parseExtensionName } from '../../run.ts'
+import { basename, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+export function parseExtensionName(yaml: string): string | null {
+  const match = /^name:\s*["']?([A-Za-z0-9_-]+)["']?\s*$/m.exec(yaml)
+  return match ? match[1] : null
+}
+
+export function packageRoots(configJson: string, configDir: string): string[] {
+  const roots: string[] = []
+  const parsed: unknown = JSON.parse(configJson)
+  const packages = parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+    ? (parsed as Record<string, unknown>).packages
+    : null
+  for (const pkg of (Array.isArray(packages) ? packages : []) as Array<Record<string, unknown>>) {
+    if (typeof pkg.rootUri !== 'string') continue
+    try { roots.push(pkg.rootUri.startsWith('file:') ? fileURLToPath(pkg.rootUri) : resolve(configDir, decodeURI(pkg.rootUri))) } catch { /* malformed URI */ }
+  }
+  return roots
+}
 
 export function projectInfo(root: string, requested: string[] = []) {
   if (!existsSync(join(root, 'pubspec.yaml'))) return { present: [], extensions: [] as string[] }

@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { fvmPin, parseSdkVersion } from './sdk-info.ts'
+import { fvmPin, parseSdkVersion } from './adapters/flutter/sdk.ts'
 
 // Recorded verbatim from `flutter --version --machine` (Flutter 3.50.1).
 const MACHINE_OUTPUT = `{

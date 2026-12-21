@@ -1,8 +1,5 @@
 import { dirname } from 'node:path'
 import type { OrcaAPI } from '../../orca-ambient.ts'
-import { formatDart } from '../../adapters/flutter/format.ts'
-import { dartCommand } from '../../sdk.ts'
-import { sdkMode } from '../../session.ts'
 
 type EditorSession = {
   reloadForSave(event: { workspaceId: string | null; path: string }): ((() => Promise<void>) & { fullRestart?: boolean; owner?: unknown }) | null
@@ -10,7 +7,12 @@ type EditorSession = {
 
 type SaveEvent = { workspaceId: string | null; path: string; text: string; [key: string]: unknown }
 
-export function registerEditorSave(orca: OrcaAPI, session: EditorSession) {
+export function registerEditorSave(orca: OrcaAPI, session: EditorSession, dependencies: {
+  formatDart: (dart: string, text: string, cwd: string) => Promise<string | null>
+  dartCommand: (dir: string | null, mode?: string, path?: string) => string
+  sdkMode: () => Promise<string>
+  sdkPath: () => Promise<string>
+}) {
   type Reload = Exclude<ReturnType<EditorSession['reloadForSave']>, null>
   const reloadTimers = new Map<string, { timer: NodeJS.Timeout; reload: Reload }>()
   orca.hooks.on('editor.save.before', async (event, next) => {
@@ -20,8 +22,8 @@ export function registerEditorSave(orca: OrcaAPI, session: EditorSession) {
     let result
     if (await orca.settings.get('formatOnSave') === true) {
       const dir = dirname(save.path)
-      const formatted = await formatDart(
-        dartCommand(dir, await sdkMode(orca), (await orca.settings.get('flutterSdkPath') as string | undefined) ?? ''),
+      const formatted = await dependencies.formatDart(
+        dependencies.dartCommand(dir, await dependencies.sdkMode(), await dependencies.sdkPath()),
         save.text,
         dir
       )

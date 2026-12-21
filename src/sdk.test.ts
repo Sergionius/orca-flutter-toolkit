@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { dartCommand, findFvmRoot, flutterCommand, sdkInvocation, sdkRoot } from './sdk.ts'
+import { dartCommand, findFvmRoot, flutterCommand, sdkInvocation, sdkRoot } from './adapters/flutter/sdk.ts'
 import { installTestSdk } from './test-sdk-fixture.ts'
 
 installTestSdk()

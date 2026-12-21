@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url'
 import { PassThrough } from 'node:stream'
 import test from 'node:test'
 import { createApplication } from './composition.ts'
-import { FlutterMachine } from './machine.ts'
+import { FlutterMachine } from './adapters/flutter/machine.ts'
 import { installTestSdk } from './test-sdk-fixture.ts'
 
 installTestSdk()

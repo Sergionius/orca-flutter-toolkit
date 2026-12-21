@@ -4,24 +4,22 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:pat
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
 import type { OrcaAPI } from './orca-ambient.ts'
-import {
-  DEVTOOLS_PAGES,
-  isInside,
-  enablablePlatforms,
-  packageRoots,
-  parseExtensionName,
-  PLATFORMS,
-  validDeviceId,
-} from './run.ts'
+import { validDeviceId } from './domain/devices/devices.ts'
+import { enablablePlatforms, PLATFORMS } from './domain/devices/platforms.ts'
+import { isInside } from './domain/projects/analysis.ts'
+import { DEVTOOLS_PAGES } from './domain/devtools/pages.ts'
+import { packageRoots, parseExtensionName, projectInfo, findProjectFolders, isFlutterProject } from './adapters/node/project-files.ts'
 import { killStale, killTree, pageUrl, startTooling } from './adapters/devtools/dtd.ts'
 import { callExtension, cancelInspect, toggle as toggleVm, vmWsUrl, type VmClient } from './adapters/devtools/vm.ts'
 import { openOrcaTab, TabUnavailable } from './adapters/orca/tabs.ts'
 export { openOrcaTab, TabUnavailable } from './adapters/orca/tabs.ts'
-import { launchPlan, type LaunchConfig } from './launch-plan.ts'
+import { launchPlan } from './adapters/flutter/launch-plan.ts'
 import { createConfigurationService } from './application/configuration/service.ts'
 import { createLaunchFiles } from './adapters/node/launch-files.ts'
-import { dartCommand, flutterCommand, sdkInvocation, SDK_MODES } from './sdk.ts'
-import { configuredDevice, shellQuote, type LaunchConfiguration } from './launch.ts'
+import { dartCommand, flutterCommand, sdkInvocation, SDK_MODES, fvmPin } from './adapters/flutter/sdk.ts'
+import { configuredDevice, type LaunchConfig } from './domain/configuration/launch.ts'
+import { shellQuote } from './domain/configuration/document.ts'
+import type { LaunchConfiguration } from './contracts/configuration.ts'
 import { FlutterMachine, type MachinePlan } from './adapters/flutter/machine.ts'
 import { releaseChecks as signingChecks } from './adapters/node/signing.ts'
 import { createTestingService, type TestingService } from './application/testing/service.ts'
@@ -32,16 +30,15 @@ import { createLocalizationsService } from './application/quality/localizations.
 import { createReleaseChecksService } from './application/quality/release-checks.ts'
 import { flutterPubCommand } from './adapters/flutter/pub.ts'
 import type { PubPlan } from './domain/quality/pub.ts'
-import { refreshMode } from './agent.ts'
+import { refreshMode } from './adapters/agent/refresh.ts'
 import { auditArb } from './adapters/node/localizations.ts'
 import { createDeviceToolsAdapter } from './adapters/flutter/device-tools.ts'
 import { createLogStreamAdapter } from './adapters/flutter/log-stream.ts'
 import { createDeviceToolsService } from './application/devices/tools.ts'
 import { createLogsService, type LogsService } from './application/logs/service.ts'
 import { createManagedPidStore } from './adapters/storage/managed-pids.ts'
-import { fetchWidgetTree, type WidgetTreeNode } from './widgets.ts'
-import { fvmPin } from './sdk-info.ts'
-import { avdCreatePlan, installedImages } from './avd.ts'
+import { fetchWidgetTree, type WidgetTreeNode } from './adapters/devtools/widgets.ts'
+import { avdCreatePlan, installedImages } from './adapters/flutter/avd.ts'
 import { createFlutterDevicesAdapter } from './adapters/flutter/devices.ts'
 import { createDevicesService } from './application/devices/service.ts'
 import { createSdkService } from './application/sdk/service.ts'
@@ -60,7 +57,6 @@ import { createProjectAnalysis } from './application/projects/analysis.ts'
 import { openTerminal as openOrcaTerminal } from './adapters/orca/terminal.ts'
 import { openEditorFile } from './adapters/orca/editor.ts'
 import { analyzeDart } from './adapters/flutter/analyze.ts'
-import { projectInfo, findProjectFolders, isFlutterProject } from './adapters/node/project-files.ts'
 import { openXcode, openAndroidStudio } from './adapters/node/external-ide.ts'
 import { createRunService, type RunServicePorts } from './application/run/service.ts'
 import type { RunService, ManagedRun } from './application/run/ports.ts'
@@ -392,7 +388,7 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
     if (!sdk) throw new Error('Android SDK system images are not installed locally.')
     const plan = avdCreatePlan(name ?? '', image ?? '', installedImages(sdk), sdk, process.env.HOME ?? '')
     if ((await orca.host.call('workspace.readContext', {}))?.workspaceId !== ws.id || workspaceId !== ws.id) throw new Error('Workspace changed. Try again.')
-    await openTerminal(orca, ws.id, 'Flutter: Create Android Emulator', `${shellQuote(plan.file)} ${plan.args.map(shellQuote).join(' ')}`, { enter: false })
+    await openTerminal(orca, ws.id, 'Flutter: Create Android Emulator', `${shellQuote(plan.file)} ${plan.args.map((value) => shellQuote(value)).join(' ')}`, { enter: false })
     return 'Review the AVD command in the terminal and press Enter to create it. No SDK packages will be installed.'
   }
 

@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process'
 import { existsSync, realpathSync, statSync } from 'node:fs'
 import { sep } from 'node:path'
 import { promisify } from 'node:util'
-import { isInside } from '../../run.ts'
+import { isInside } from '../../domain/projects/analysis.ts'
 import type { BuildDirectoryPort } from '../../application/build/ports.ts'
 
 const execFileAsync = promisify(execFile)

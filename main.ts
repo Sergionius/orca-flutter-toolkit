@@ -7,6 +7,10 @@ import { registerEditorSave } from './src/presentation/worker/editor.ts'
 import { registerLifecycle } from './src/adapters/node/lifecycle.ts'
 import { serveAgent } from './src/adapters/agent/server.ts'
 import { watchRefreshRequests } from './src/adapters/agent/refresh.ts'
+import { TabUnavailable } from './src/adapters/orca/tabs.ts'
+import { createSdkSettingsAdapter } from './src/adapters/orca/settings.ts'
+import { formatDart } from './src/adapters/flutter/format.ts'
+import { dartCommand } from './src/adapters/flutter/sdk.ts'
 
 export default async function activate(orca: OrcaAPI) {
   const session = createApplication(orca, changed, { onLaunch: async (run) => {
@@ -28,10 +32,16 @@ export default async function activate(orca: OrcaAPI) {
     statusBar()
   }
 
-  const commands = createWorkerCommands(session)
+  const commands = createWorkerCommands(session, (error): error is TabUnavailable => error instanceof TabUnavailable)
   commands.register(orca)
   registerWorkerRequests(orca, session, commands.actions, commands.panelAction)
-  const clearEditorTimers = registerEditorSave(orca, session)
+  const sdkSettings = createSdkSettingsAdapter(orca)
+  const clearEditorTimers = registerEditorSave(orca, session, {
+    formatDart,
+    dartCommand,
+    sdkMode: async () => await sdkSettings.sdkMode() ?? 'auto',
+    sdkPath: sdkSettings.sdkPath
+  })
   registerLifecycle({ dispose: () => { clearEditorTimers(); session.dispose() } })
 
   await session.init()

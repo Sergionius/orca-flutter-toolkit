@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { deviceLogPlan, nativeLogLines } from './device-logs.ts'
+import { deviceLogPlan, nativeLogLines } from './domain/devices/logs.ts'
 
 test('native error snapshots are finite and tied to a validated emulator id', () => {
   assert.deepEqual(deviceLogPlan({ id: 'emulator-5554', platformType: 'android', isEmulator: true }).args,

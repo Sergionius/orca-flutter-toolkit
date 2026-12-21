@@ -3,8 +3,8 @@
 // One throwaway connection and one throwaway object group per fetch, like the toggles in vm.ts.
 import { fileURLToPath } from 'node:url'
 import { createVmClient, extractValue, type VmClient } from './vm.ts'
-import type { WidgetTreeNode } from './contracts/devtools.ts'
-export type { WidgetTreeNode } from './contracts/devtools.ts'
+import type { WidgetTreeNode } from '../../contracts/devtools.ts'
+export type { WidgetTreeNode } from '../../contracts/devtools.ts'
 
 export const TREE_READY = 'ext.flutter.inspector.isWidgetTreeReady'
 export const SUMMARY_TREE = 'ext.flutter.inspector.getRootWidgetSummaryTree'

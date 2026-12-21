@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { androidSigning, iosSigning, releaseChecks } from './signing.ts'
+import { androidSigning, iosSigning, releaseChecks } from './adapters/node/signing.ts'
 
 function project(t, files) {
   const root = mkdtempSync(join(tmpdir(), 'signing-'))

@@ -5,7 +5,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import test from 'node:test'
-import { TestRun, createTestModel, findTestFiles, parseLcov, testPlan } from './tests.ts'
+import { TestRun } from './adapters/flutter/test-run.ts'
+import { findTestFiles } from './adapters/node/test-files.ts'
+import { createTestModel } from './domain/testing/model.ts'
+import { parseCoverage as parseLcov } from './domain/testing/coverage.ts'
+import { testPlan } from './domain/testing/plan.ts'
 
 const EVENTS = readFileSync(new URL('./tests.fixture.jsonl', import.meta.url), 'utf8').split('\n').filter(Boolean)
 const LCOV = readFileSync(new URL('./tests.lcov.fixture', import.meta.url), 'utf8')

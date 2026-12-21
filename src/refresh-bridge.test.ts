@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { watchRefreshRequests } from './refresh-bridge.ts'
+import { watchRefreshRequests } from './adapters/agent/refresh.ts'
 
 function project(t) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'bridge-')))

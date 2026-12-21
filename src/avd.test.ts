@@ -3,7 +3,7 @@ import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { avdCreatePlan, installedImages } from './avd.ts'
+import { avdCreatePlan, installedImages } from './adapters/flutter/avd.ts'
 
 test('only installed, package-backed images are offered and creation is a validated plan, not execution', (t) => {
   const sdk = mkdtempSync(join(tmpdir(), 'avd-sdk-'))

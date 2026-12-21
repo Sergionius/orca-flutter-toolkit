@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { locationPlan } from './device-tools.ts'
+import { locationPlan } from './domain/devices/tools.ts'
 
 test('Android adb geo fix takes longitude before latitude; iOS simctl takes latitude first', () => {
   assert.deepEqual(locationPlan({ id: 'emulator-5554', platformType: 'android', isEmulator: true }, 'cupertino'),

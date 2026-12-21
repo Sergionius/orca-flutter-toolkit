@@ -4,7 +4,9 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
 import { promisify } from 'node:util'
-import { refreshMode, requestAgent, serveAgent } from './agent.ts'
+import { refreshMode, watchRefreshRequests } from './adapters/agent/refresh.ts'
+import { requestAgent } from './adapters/agent/client.ts'
+import { serveAgent } from './adapters/agent/server.ts'
 
 const exec = promisify(execFile)
 

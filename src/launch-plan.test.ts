@@ -4,8 +4,8 @@ import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { launchPlan } from './launch-plan.ts'
-import { launchConfigurations } from './launch.ts'
+import { launchPlan } from './adapters/flutter/launch-plan.ts'
+import { launchConfigurations } from './domain/configuration/document.ts'
 import { installTestSdk } from './test-sdk-fixture.ts'
 
 installTestSdk()

@@ -1,6 +1,6 @@
 import { spawn as nodeSpawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { createInterface } from 'node:readline'
-import { killTree } from '../../dtd.ts'
+import { killTree } from '../devtools/dtd.ts'
 import { MAX_STREAM_LINES, redactLine, logStreamPlan, type DeviceLike, type NativeLogPlan } from '../../domain/devices/logs.ts'
 import type { LogStreamSnapshot } from '../../contracts/session.ts'
 

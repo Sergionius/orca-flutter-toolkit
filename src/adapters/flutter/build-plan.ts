@@ -1,7 +1,8 @@
 import { join as joinPath } from 'node:path'
 import { buildArguments } from '../../domain/build/plan.ts'
 import { artifactDirectory, buildTarget } from '../../domain/build/targets.ts'
-import { launchArguments, launchPlan, type LaunchConfig, type LaunchPlan } from '../../launch-plan.ts'
+import { launchPlan, type LaunchConfig, type LaunchPlan } from './launch-plan.ts'
+import { launchArguments } from '../../domain/configuration/launch.ts'
 
 export type BuildWorkspace = { path: string; mode: string; sdkPath?: string }
 export type BuildPlanResult = LaunchPlan & { target: string; directory: string; artifactPath: string }

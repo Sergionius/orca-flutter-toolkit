@@ -1,6 +1,7 @@
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
+import type { FvmPinData } from '../../contracts/quality.ts'
 
 export function findFvmRoot(dir: string): string | null {
   for (let current = dir; ; current = dirname(current)) {
@@ -51,3 +52,23 @@ export function dartCommand(dir: string | null, mode = 'auto', path = ''): strin
 
 export { parseSdkVersion } from '../../domain/devices/sdk.ts'
 export type { SdkVersionInfo } from '../../domain/devices/sdk.ts'
+
+export type FvmPin = FvmPinData
+export function fvmPin(dir: string): FvmPin {
+  const root = findFvmRoot(dir)
+  if (!root) return { pinned: false, version: null, root: null }
+  let version: string | null = null
+  for (const [file, keys] of [['.fvmrc', ['flutter', 'flutterSdkVersion', 'version']], [join('.fvm', 'fvm_config.json'), ['flutterSdkVersion', 'flutter', 'version']]] as Array<[string, string[]]>) {
+    try {
+      const parsed: unknown = JSON.parse(readFileSync(join(root, file), 'utf8'))
+      if (parsed && typeof parsed === 'object') {
+        for (const key of keys) {
+          const value = (parsed as Record<string, unknown>)[key]
+          if (typeof value === 'string' && value) { version = value.slice(0, 40); break }
+        }
+      }
+    } catch { /* a broken pin remains a pin */ }
+    if (version) break
+  }
+  return { pinned: true, version, root }
+}

@@ -108,7 +108,8 @@ function checkSerializableContracts(sourceFile, errors) {
 
 export function checkArchitecture(root = process.cwd()) {
   const srcRoot = path.join(root, 'src')
-  const files = sourceFiles(srcRoot).filter((file) => layerOf(file, srcRoot) && !file.endsWith('.test.ts') && !file.endsWith('.test.tsx'))
+  const files = sourceFiles(srcRoot).filter((file) => !file.endsWith('.test.ts') && !file.endsWith('.test.tsx') && !file.endsWith('.check.ts'))
+  const checkedFiles = files.filter((file) => layerOf(file, srcRoot))
   const fileSet = new Set(files.map((file) => path.resolve(file)))
   const errors = []
   const graph = new Map()
@@ -127,17 +128,27 @@ export function checkArchitecture(root = process.cwd()) {
       const resolved = resolveImport(file, specifier)
       if (resolved && fileSet.has(path.resolve(resolved))) edges.push(path.resolve(resolved))
       const layer = layerOf(file, srcRoot)
+      const targetLayer = resolved ? layerOf(resolved, srcRoot) : null
       if (layer === 'contracts' && (!specifier.startsWith('.') || !resolved || layerOf(resolved, srcRoot) !== 'contracts')) {
         report(errors, sourceFile, entry.node, 'contracts may depend only on contracts')
       }
       if ((layer === 'domain' || layer === 'application') && isInfrastructureSpecifier(specifier)) {
         report(errors, sourceFile, entry.node, `infrastructure import ${specifier} is not allowed in ${layer}`)
       }
+      if (layer === 'presentation' && targetLayer === 'adapters') {
+        report(errors, sourceFile, entry.node, 'presentation may not import adapters directly; compose dependencies at the root')
+      }
+      if (layer === 'presentation' && targetLayer === null && resolved && path.extname(resolved) === '.tsx') {
+        report(errors, sourceFile, entry.node, 'worker presentation may not import panel TSX')
+      }
+      if (layer === 'presentation' && file.includes(`${path.sep}presentation${path.sep}panel${path.sep}`) && resolved && targetLayer === null) {
+        const targetRelative = path.relative(srcRoot, resolved)
+        if (targetRelative !== 'i18n.ts') report(errors, sourceFile, entry.node, 'panel presentation may not import worker modules')
+      }
       if ((layer === 'domain' || layer === 'application') && !specifier.startsWith('.') && specifier !== 'typescript') {
         report(errors, sourceFile, entry.node, `external import ${specifier} is not allowed in ${layer}`)
       }
       if ((layer === 'domain' || layer === 'application') && specifier.startsWith('.') && resolved) {
-        const targetLayer = layerOf(resolved, srcRoot)
         const targetRelative = path.relative(srcRoot, resolved)
         const targetTop = targetRelative.split(path.sep)[0]
         if (targetTop && !LAYERS.has(targetTop)) report(errors, sourceFile, entry.node, `legacy module ${targetRelative} is not allowed in ${layer}`)
@@ -163,7 +174,7 @@ export function checkArchitecture(root = process.cwd()) {
   }
 
   // Catch re-export and legacy-module bypasses transitively, not only on direct imports.
-  for (const file of files) {
+  for (const file of checkedFiles) {
     const layer = layerOf(file, srcRoot)
     if (layer !== 'domain' && layer !== 'application') continue
     const seen = new Set([file])
@@ -186,6 +197,22 @@ export function checkArchitecture(root = process.cwd()) {
       queue.push(...(graph.get(target) ?? []))
     }
   }
+  // Production dependency graphs must be acyclic, including composition and presentation.
+  const visiting = new Set()
+  const visited = new Set()
+  function visitCycle(file, trail = []) {
+    if (visiting.has(file)) {
+      const cycle = [...trail, file].map((item) => path.relative(srcRoot, item)).join(' -> ')
+      errors.push(`${cycle} cyclic dependency`)
+      return
+    }
+    if (visited.has(file)) return
+    visiting.add(file)
+    for (const target of graph.get(file) ?? []) visitCycle(target, [...trail, file])
+    visiting.delete(file)
+    visited.add(file)
+  }
+  for (const file of files) visitCycle(file)
   return [...new Set(errors)].sort()
 }
 

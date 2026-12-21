@@ -5,7 +5,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import test from 'node:test'
-import { buildPlan, buildTargets, LocalBuild, rememberBuild } from './build.ts'
+import { buildPlan } from './adapters/flutter/build-plan.ts'
+import { LocalBuild } from './adapters/flutter/local-build.ts'
+import { buildTargets } from './domain/build/targets.ts'
+import { rememberBuild } from './domain/build/history.ts'
 import { installTestSdk } from './test-sdk-fixture.ts'
 
 installTestSdk()

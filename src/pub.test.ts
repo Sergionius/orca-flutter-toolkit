@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { parseOutdated, pubLinks, pubPlan } from './pub.ts'
+import { parseOutdated, pubLinks, pubPlan } from './domain/quality/pub.ts'
 
 test('pub outdated becomes a sorted list of direct and dev dependencies with the update they allow', () => {
   const recorded = JSON.parse(readFileSync(new URL('./pub.fixture.json', import.meta.url), 'utf8'))

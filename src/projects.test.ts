@@ -3,7 +3,9 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
-import { flutterProjects, flutterProjectNames } from './projects.ts'
+import { discoverFlutterProjects, discoverProjectNames } from './adapters/node/project-discovery.ts'
+const flutterProjects = discoverFlutterProjects
+const flutterProjectNames = discoverProjectNames
 import { createProjectsService } from './application/projects/service.ts'
 
 test('project service preserves Problems file opening and IDE actions', async () => {

@@ -3,14 +3,10 @@ import { execSync } from 'node:child_process'
 import { join, resolve } from 'node:path'
 import { test } from 'node:test'
 import { pathToFileURL } from 'node:url'
-import { formatDart } from './format.ts'
-import {
-  isInside,
-  parseAnalyze,
-  parseDevices,
-  parseEmulators,
-  validDeviceId
-} from './run.ts'
+import { formatDart } from './adapters/node/format.ts'
+import { isInside, parseAnalyze } from './domain/projects/analysis.ts'
+import { parseDevices, validDeviceId } from './domain/devices/devices.ts'
+import { parseEmulators } from './domain/devices/emulators.ts'
 
 test('device ids with shell characters are refused', () => {
   for (const id of ['emulator-5554', 'chrome', '00008030-001A:0E', 'a.b_c']) assert.ok(validDeviceId(id), id)
@@ -83,8 +79,10 @@ test('formatDart formats through the real dart and leaves broken code alone', { 
   assert.equal(await formatDart('definitely-not-a-command', 'x', process.cwd()), null)
 })
 
-import { pageUrl, parseDevToolsLine, parseDtdLine } from './dtd.ts'
-import { DEVTOOLS_PAGES, enablablePlatforms, platformTypeOf, packageRoots, parseExtensionName } from './run.ts'
+import { pageUrl, parseDevToolsLine, parseDtdLine } from './adapters/devtools/dtd.ts'
+import { DEVTOOLS_PAGES } from './domain/devtools/pages.ts'
+import { enablablePlatforms, platformTypeOf } from './domain/devices/platforms.ts'
+import { packageRoots, parseExtensionName } from './adapters/node/project-files.ts'
 
 test('pageUrl builds DevTools page urls for a server root and for the flutter run link', () => {
   assert.equal(pageUrl('http://127.0.0.1:9101/', 'memory', { vmServiceUri: 'http://127.0.0.1:5000/abc=/' }),
@@ -132,7 +130,7 @@ test('packageRoots resolves relative and file uris', () => {
   assert.deepEqual(packageRoots(json, resolve('/app/.dart_tool')), [resolve('/app'), absolute, resolve('/x y')])
 })
 
-import { extractValue, nextValue, TOGGLES, vmWsUrl } from './vm.ts'
+import { extractValue, nextValue, TOGGLES, vmWsUrl } from './adapters/devtools/vm.ts'
 
 test('vmWsUrl turns the flutter run uri into the websocket', () => {
   assert.equal(vmWsUrl('http://127.0.0.1:50374/7J-ZfKQdDhI=/'), 'ws://127.0.0.1:50374/7J-ZfKQdDhI=/ws')

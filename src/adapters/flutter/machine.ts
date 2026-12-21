@@ -1,6 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams, type SpawnOptions } from 'node:child_process'
 import { createInterface } from 'node:readline'
-import { vmWsUrl } from '../../vm.ts'
+import { vmWsUrl } from '../devtools/vm.ts'
 import { cleanMachineText, completedRestartState, interpretMachineMessage, restartState, type MachineMessage, type MachineState } from '../../domain/run/machine-state.ts'
 import { machineRequest, restartSucceeded, type RestartResult } from '../../domain/run/requests.ts'
 import type { ManagedRun } from '../../application/run/ports.ts'

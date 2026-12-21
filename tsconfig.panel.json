@@ -25,7 +25,6 @@
     "src/orca-ambient.d.ts",
     "src/panel.tsx",
     "src/i18n.ts",
-    "src/config-form.ts",
     "src/contracts/**/*.ts",
     "src/presentation/panel/**/*.ts",
     "src/presentation/panel/**/*.tsx"
