@@ -45,7 +45,6 @@ function roleOf(file, root) {
   if (relative === 'src/i18n.ts') return 'panel-shared'
   if (relative === 'src/orca-ambient.ts') return 'shared-types'
   if (relative.startsWith('src/presentation/shared/')) return 'presentation-shared'
-  if (relative === 'src/presentation/worker/requests.ts') return 'rpc-boundary'
   if (relative.startsWith('src/presentation/panel/')) return 'panel'
   if (relative.startsWith('src/presentation/worker/')) return 'worker-presentation'
   if (relative.startsWith('src/contracts/')) return 'contracts'
@@ -153,10 +152,6 @@ function workerRole(role) {
   return ['worker', 'worker-presentation', 'worker-entrypoint', 'composition', 'cli'].includes(role)
 }
 
-function panelAllowedSharedRole(role) {
-  return role === 'panel-shared' || role === 'presentation-shared' || role === 'rpc-boundary'
-}
-
 function checkDependency(source, target, entry, sourceFile, root, errors) {
   const from = roleOf(source, root)
   const to = target ? roleOf(target, root) : null
@@ -172,7 +167,6 @@ function checkDependency(source, target, entry, sourceFile, root, errors) {
   if (panelRole(from)) {
     if (to === 'adapters') report(errors, sourceFile, entry.node, 'panel may not import adapters directly')
     if (['application', 'composition', 'worker-entrypoint', 'worker', 'worker-presentation'].includes(to)) report(errors, sourceFile, entry.node, `panel may not import ${to}`)
-    if (to === 'rpc-boundary' && !panelAllowedSharedRole(to)) report(errors, sourceFile, entry.node, 'panel may not import worker presentation')
     if (isNodeInfrastructure(specifier)) report(errors, sourceFile, entry.node, `Node.js import ${specifier} is not allowed in panel UI`)
   }
   if (from === 'worker-presentation' && ['panel', 'panel-entrypoint', 'adapters'].includes(to)) report(errors, sourceFile, entry.node, `worker presentation may not import ${to}`)

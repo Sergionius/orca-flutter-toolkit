@@ -97,3 +97,66 @@ test('accepts static require and rejects node imports in clean and UI layers', (
   assert.match(result, /domain\/node\.ts.*infrastructure import node:fs/)
   assert.match(result, /panel\/view\.tsx.*Node\.js import node:fs/)
 })
+
+test('rejects worker RPC requests importing adapters', () => {
+  const result = errors({
+    'src/presentation/worker/requests.ts': "import { adapter } from '../../adapters/fs.ts'\nexport const request = adapter\n",
+    'src/adapters/fs.ts': 'export const adapter = 1\n',
+  })
+  assert.match(result, /worker presentation may not import adapters/)
+})
+
+test('rejects panel shared requests importing worker requests', () => {
+  const result = errors({
+    'src/presentation/panel/shared/requests.ts': "import { request } from '../../../presentation/worker/requests.ts'\nexport const panelRequest = request\n",
+    'src/presentation/worker/requests.ts': 'export const request = 1\n',
+  })
+  assert.match(result, /panel may not import worker-presentation/)
+})
+
+test('rejects application importing worker requests', () => {
+  const result = errors({
+    'src/application/service.ts': "import { request } from '../presentation/worker/requests.ts'\nexport const service = request\n",
+    'src/presentation/worker/requests.ts': 'export const request = 1\n',
+  })
+  assert.match(result, /application may not import worker-presentation/)
+})
+
+test('rejects adapters importing worker requests', () => {
+  const result = errors({
+    'src/adapters/fs.ts': "import { request } from '../presentation/worker/requests.ts'\nexport const adapter = request\n",
+    'src/presentation/worker/requests.ts': 'export const request = 1\n',
+  })
+  assert.match(result, /adapters may not import worker-presentation/)
+})
+
+test('rejects worker requests importing panel presentation', () => {
+  const result = errors({
+    'src/presentation/worker/requests.ts': "import { view } from '../panel/view.tsx'\nexport const request = view\n",
+    'src/presentation/panel/view.tsx': 'export const view = 1\n',
+  })
+  assert.match(result, /worker presentation may not import panel/)
+})
+
+test('restricts shared presentation to clean shared dependencies', () => {
+  const result = errors({
+    'src/presentation/shared/validation.ts': [
+      "import { worker } from '../worker/requests.ts'",
+      "import { adapter } from '../../adapters/fs.ts'",
+      "import fs from 'node:fs'",
+      'export const value = worker + adapter + fs',
+    ].join('\n'),
+    'src/presentation/worker/requests.ts': 'export const worker = 1\n',
+    'src/adapters/fs.ts': 'export const adapter = 1\n',
+  })
+  assert.match(result, /presentation\/shared may depend only on contracts or presentation\/shared/)
+})
+
+test('accepts one clean shared validator used by worker and panel', () => {
+  const root = fixture({
+    'src/presentation/shared/validation.ts': 'export const valid = (value: unknown) => typeof value === \'string\'\n',
+    'src/presentation/worker/requests.ts': "import { valid } from '../shared/validation.ts'\nexport const request = valid\n",
+    'src/presentation/panel/shared/requests.ts': "import { valid } from '../../shared/validation.ts'\nexport const panelRequest = valid\n",
+  })
+  try { assert.deepEqual(checkArchitecture(root), []) } finally { rmSync(root, { recursive: true, force: true }) }
+})
