@@ -320,11 +320,23 @@ export function createDevToolsService(ports: DevToolsPorts): DevToolsService {
       return `${name}: ${await ports.vm.toggle(uri, name)}`
     },
     async copyUri(what) {
-      const t = await ensureTooling()
-      const sessions = ports.debugSessions(t.workspaceId) as Array<{ vmServiceUri?: string }>
-      const value = what === 'dtd' ? t.dtdUri : sessions[0]?.vmServiceUri
-      if (!value) throw new Error(what === 'dtd' ? 'No DTD' : 'No VM service. Run the app first.')
-      await ports.copyUri(value); return 'URI copied'
+      const ws = await ports.workspace()
+      if (what === 'dtd') {
+        const t = await ensureTooling()
+        const current = await ports.workspace()
+        if (current.id !== ws.id || !currentTooling(t)) throw new Error('DevTools session changed.')
+        if (!t.dtdUri) throw new Error('No DTD')
+        await ports.copyUri(t.dtdUri)
+        return 'URI copied'
+      }
+
+      const run = ports.currentRun(ws.id)
+      const value = run?.links.vmService
+      if (!run || !value) throw new Error('No VM service. Run the app first.')
+      const current = await ports.workspace()
+      if (current.id !== ws.id || ports.currentRun(ws.id) !== run) throw new Error('Flutter session changed.')
+      await ports.copyUri(value)
+      return 'URI copied'
     },
     invalidateContext,
     dispose() {

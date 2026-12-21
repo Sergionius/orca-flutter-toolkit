@@ -458,3 +458,48 @@ test('opening pages rejects a missing URL without opening a tab', async () => {
   assert.equal(fixture.tabs.length, 0)
   service.dispose()
 })
+
+test('copy VM URI uses the original HTTP Run link, not the WebSocket debug session URI', async () => {
+  const fixture = createDevToolsFixture()
+  fixture.setCurrentRun({
+    root: '/tmp/devtools-one', mode: 'debug', state: 'running', deviceId: 'phone',
+    links: { vmService: 'http://127.0.0.1:50374/token=/' }
+  })
+  fixture.ports.debugSessions = () => [{
+    id: 'app', name: 'Flutter', vmServiceUri: 'ws://127.0.0.1:50374/token=/ws',
+    vmServiceUriSource: 'http://127.0.0.1:50374/token=/', flutterMode: 'debug', flutterDeviceId: 'phone',
+    debuggerType: 'Flutter', projectRootPath: '/tmp/devtools-one'
+  }]
+  const service = createDevToolsService(fixture.ports)
+
+  assert.equal(await service.copyUri('vm'), 'URI copied')
+  assert.deepEqual(fixture.copiedUris, ['http://127.0.0.1:50374/token=/'])
+  service.dispose()
+})
+
+test('copy DTD URI uses the active tooling and does not use the VM URI', async () => {
+  const fixture = createDevToolsFixture()
+  fixture.setCurrentRun({
+    root: '/tmp/devtools-one', mode: 'debug', state: 'running', deviceId: 'phone',
+    links: { vmService: 'http://127.0.0.1:50374/token=/' }
+  })
+  const service = createDevToolsService(fixture.ports)
+
+  assert.equal(await service.copyUri('dtd'), 'URI copied')
+  assert.deepEqual(fixture.copiedUris, ['ws://127.0.0.1:1/dtd'])
+  service.dispose()
+})
+
+test('copy URI preserves missing Run and DTD errors without substituting another URI', async () => {
+  const fixture = createDevToolsFixture()
+  const service = createDevToolsService(fixture.ports)
+
+  await assert.rejects(service.copyUri('vm'), /No VM service/)
+  fixture.ports.startTooling = async () => ({
+    workspaceId: 'one', root: '/tmp/devtools-one', workspaceRoot: '/tmp/devtools-one', baseUrl: 'http://127.0.0.1:1/', dtdUri: '',
+    client: { open: true, postEvent: () => {} }, stop: () => {}, sync: async () => {}
+  })
+  await assert.rejects(service.copyUri('dtd'), /No DTD/)
+  assert.deepEqual(fixture.copiedUris, [])
+  service.dispose()
+})

@@ -42,6 +42,7 @@ export type DevToolsFixture = {
   previewStops: Map<string, number>
   previewToolingIds: Map<string, string>
   tabs: Array<{ url: string; workspace: string | null; options: { split?: string; worktree?: string | null; title?: string } }>
+  copiedUris: string[]
   toolingGate: Deferred<FakeTooling> | null
   previewGate: Deferred<FakePreview> | null
   resolveTooling: (tooling: FakeTooling) => void
@@ -95,6 +96,7 @@ export function createDevToolsFixture(options: DevToolsFixtureOptions = {}): Dev
   const syncCalls: DevToolsFixture['syncCalls'] = []
   const previewToolingIds = new Map<string, string>()
   const tabs: DevToolsFixture['tabs'] = []
+  const copiedUris: string[] = []
   const stopOrder: string[] = []
 
   const toolingById = new Map<string, FakeTooling>()
@@ -184,7 +186,7 @@ export function createDevToolsFixture(options: DevToolsFixtureOptions = {}): Dev
     isInside: (root, file) => file === root || file.startsWith(`${root}/`),
     preview,
     screenshot: async () => '',
-    copyUri: async () => {}
+    copyUri: async (value) => { copiedUris.push(value) }
   }
 
   return {
@@ -202,6 +204,7 @@ export function createDevToolsFixture(options: DevToolsFixtureOptions = {}): Dev
     previewStops,
     previewToolingIds,
     tabs,
+    copiedUris,
     get toolingGate() { return toolingGate },
     get previewGate() { return previewGate },
     resolveTooling: (value) => { toolingGate?.resolve(value); toolingGate = null },

@@ -144,6 +144,13 @@ test('vmWsUrl turns the flutter run uri into the websocket', () => {
   assert.equal(vmWsUrl('nope'), null)
 })
 
+test('the source VM URI remains distinct from the URI used by DevTools', () => {
+  const source = 'http://127.0.0.1:50374/7J-ZfKQdDhI=/'
+  const websocket = vmWsUrl(source)
+  assert.equal(websocket, 'ws://127.0.0.1:50374/7J-ZfKQdDhI=/ws')
+  assert.notEqual(source, websocket)
+})
+
 test('vmWsUrl only connects to this machine, because the uri comes from the app output', () => {
   assert.equal(vmWsUrl('http://localhost:1/x=/'), 'ws://localhost:1/x=/ws')
   assert.equal(vmWsUrl('http://[::1]:1/x=/'), 'ws://[::1]:1/x=/ws')
