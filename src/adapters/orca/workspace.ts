@@ -1,10 +1,12 @@
 import type { OrcaAPI } from '../../orca-ambient.ts'
-import { dartCommand, flutterCommand, SDK_MODES } from '../../sdk.ts'
+import { dartCommand, flutterCommand, SDK_MODES } from '../flutter/sdk.ts'
+import { createSdkSettingsAdapter } from './settings.ts'
 import type { WorkspaceContext, WorkspaceHost } from '../../application/session/ports.ts'
 
 type HostWorkspace = { id: string; hostId: string | null; path: string | null }
 
 export function createOrcaWorkspaceHost(orca: OrcaAPI): WorkspaceHost {
+  const settings = createSdkSettingsAdapter(orca)
   return {
     async context() {
       return await orca.host.call('workspace.readContext', {})
@@ -17,9 +19,9 @@ export function createOrcaWorkspaceHost(orca: OrcaAPI): WorkspaceHost {
       const workspaces = await this.list()
       const ws = workspaces.find((item) => item.id === id)
       const path = !ws?.hostId || ws.hostId === 'local' ? (ws?.path ?? null) : null
-      const configuredMode = await orca.settings.get('sdkMode')
+      const configuredMode = await settings.sdkMode()
       const mode = SDK_MODES.includes(String(configuredMode)) ? String(configuredMode) : 'auto'
-      const sdkPath = String(await orca.settings.get('flutterSdkPath') ?? '')
+      const sdkPath = await settings.sdkPath()
       return { id, path, mode, sdkPath, flutter: flutterCommand(path, mode, sdkPath), dart: dartCommand(path, mode, sdkPath) }
     }
   }

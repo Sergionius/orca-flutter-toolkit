@@ -1,7 +1,7 @@
 import { realpathSync, statSync } from 'node:fs'
 import { basename, resolve } from 'node:path'
 import { isInside } from '../../run.ts'
-import { sdkInvocation } from '../../sdk.ts'
+import { sdkInvocation } from './sdk.ts'
 import { createLaunchPlan, type LaunchPlanInput } from '../../domain/configuration/plan.ts'
 import type { LaunchConfig, LaunchDevice, LaunchKind, LaunchPlan } from '../../domain/configuration/launch.ts'
 

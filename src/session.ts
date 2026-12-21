@@ -12,9 +12,7 @@ import {
   parseExtensionName,
   PLATFORMS,
   parseAnalyze,
-  parseDevices,
-  parseEmulators,
-  validDeviceId
+  validDeviceId,
 } from './run.ts'
 import { killStale, killTree, pageUrl, startTooling } from './dtd.ts'
 import { callExtension, cancelInspect, toggle as toggleVm, vmWsUrl, type VmClient } from './vm.ts'
@@ -41,8 +39,11 @@ import { createDeviceToolsService } from './application/devices/tools.ts'
 import { createLogsService, type LogsService } from './application/logs/service.ts'
 import { createManagedPidStore } from './adapters/storage/managed-pids.ts'
 import { fetchWidgetTree, type WidgetTreeNode } from './widgets.ts'
-import { fvmPin, parseSdkVersion } from './sdk-info.ts'
+import { fvmPin } from './sdk-info.ts'
 import { avdCreatePlan, installedImages } from './avd.ts'
+import { createFlutterDevicesAdapter } from './adapters/flutter/devices.ts'
+import { createDevicesService } from './application/devices/service.ts'
+import { createSdkService } from './application/sdk/service.ts'
 import { discoverProjects } from './adapters/node/project-discovery.ts'
 import { createOrcaWorkspaceHost } from './adapters/orca/workspace.ts'
 import { createPreferencesStore } from './adapters/storage/preferences.ts'
@@ -325,12 +326,23 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
     return text
   }
 
-  async function devices(workspace?: { id: string; path: string | null; flutter: string; dart: string }): Promise<Device[]> {
-    const ws = workspace ?? await focusedWorkspace()
-    if (deviceCommands.listDevices) return deviceCommands.listDevices(ws) as Device[]
-    const { stdout } = await runHere(`${ws.flutter} devices --machine`, ws)
-    return parseDevices(stdout)
-  }
+  const devicesAdapter = createFlutterDevicesAdapter(
+    (command, ws) => runHere(command, ws),
+    deviceCommands.listDevices
+  )
+  const devicesService = createDevicesService({
+    workspace: async () => {
+      const ws = await focusedWorkspace()
+      return { id: ws.id, path: ws.path, flutter: ws.flutter, dart: ws.dart }
+    },
+    list: (ws) => devicesAdapter.list(ws),
+    emulators: (ws) => devicesAdapter.emulators(ws),
+    remember: async (id, value) => remember(id, { device: value }),
+    selected: (id) => preferences.get(id)?.device,
+    launch: (ws, id) => runCommand({ tool: 'flutter', title: 'Flutter: Launch Emulator', args: `emulators --launch ${id}` })
+  })
+  const devices = async (workspace?: { id: string; path: string | null; flutter: string; dart: string }): Promise<Device[]> =>
+    devicesService.devices() as Promise<Device[]>
 
   const configurationService = createConfigurationService({
     workspace: { current: async () => { const ws = await focusedWorkspace(); return { id: ws.id, path: ws.path } } },
@@ -390,32 +402,14 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
   const writeLaunchConfiguration = (input: Parameters<typeof configurationService.writeLaunchConfiguration>[0]) => configurationService.writeLaunchConfiguration(input)
   const selectConfiguration = (name: string, expectedId?: string) => configurationService.selectConfiguration(name, expectedId)
 
-  async function choose(ws: { id: string }, next: { id: string; name: string }) {
-    await remember(ws.id, { device: { id: next.id, name: next.name } })
-    return `Device: ${next.name}`
-  }
-
-  async function selectDevice(id: string, expectedId?: string) {
-    const ws = await focusedWorkspace()
-    if (expectedId && expectedId !== ws.id) throw new Error('Workspace changed. Select the device again.')
-    const found = (await devices(ws)).find((d: Device) => d.id === id)
-    if (!found) throw new Error(`Device not found: ${id}`)
-    return choose(ws, found)
-  }
-
-  async function nextDevice() {
-    const ws = await focusedWorkspace()
-    const list = await devices(ws)
-    if (list.length === 0) throw new Error('No devices found. Start an emulator or connect a device.')
-    const at = list.findIndex((d) => d.id === preferences.get(ws.id)?.device?.id)
-    return choose(ws, list[(at + 1) % list.length])
-  }
-
-  async function emulators() {
-    const ws = await focusedWorkspace()
-    const { stdout } = await runHere(`${ws.flutter} emulators`, ws)
-    return parseEmulators(stdout)
-  }
+  const selectDevice = (id: string, expectedId?: string) => devicesService.selectDevice(id, expectedId)
+  const nextDevice = () => devicesService.nextDevice()
+  const emulators = () => devicesService.emulators()
+  const sdkService = createSdkService({
+    workspace: async () => { const ws = await focusedWorkspace(); return { id: ws.id, path: ws.path, flutter: ws.flutter } },
+    runVersion: async (ws) => (await runHere(`${ws.flutter} --version --machine`, { ...ws, dart: ws.flutter }, { timeout: 90_000 })).stdout,
+    fvmPin
+  })
 
   function sdkRoot(): string | null {
     if (deviceCommands.sdkRoot) return deviceCommands.sdkRoot()
@@ -442,10 +436,7 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
     return 'Review the AVD command in the terminal and press Enter to create it. No SDK packages will be installed.'
   }
 
-  async function launchEmulator(id: string) {
-    if (!validDeviceId(id)) throw new Error(`Invalid emulator id: ${id}`)
-    return runCommand({ tool: 'flutter', title: 'Flutter: Launch Emulator', args: `emulators --launch ${id}` })
-  }
+  const launchEmulator = (id: string) => devicesService.launchEmulator(id)
 
   async function verifiedEmulator(ws: { id: string; path: string | null; flutter: string; dart: string }, id: string | undefined) {
     if (!ws.path || preferences.get(ws.id)?.device?.id !== id) throw new Error('Select an emulator in the current workspace first.')
@@ -486,12 +477,7 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
   const stopLogStream = (id: string | undefined) => logsService.stop(id ?? workspaceId ?? undefined)
 
   // Read-only SDK facts for the Tools tab; upgrade and doctor stay terminal commands.
-  async function sdkInfo() {
-    const ws = await focusedWorkspace()
-    if (!ws.path) throw new Error('Select a local Flutter project first.')
-    const { stdout } = await runHere(`${ws.flutter} --version --machine`, ws, { timeout: 90_000 })
-    return { workspaceId: ws.id, sdk: parseSdkVersion(stdout), fvm: fvmPin(ws.path) }
-  }
+  const sdkInfo = () => sdkService.info()
 
   const qualityPorts = {
     workspace: async () => {

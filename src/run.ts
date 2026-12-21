@@ -2,45 +2,11 @@
 // No Orca or process access, so they are unit tested.
 import { isAbsolute, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import type { AvailableDevice } from './contracts/devices.ts'
-export type FlutterDevice = AvailableDevice & { platformType: string | null; emulatorId: string | null }
-
-// Device and emulator ids are typed into a shell command, so only plain id characters pass
-// (adb serials, UDIDs, `chrome`, `windows`, AVD names).
-export const validDeviceId = (id: unknown): id is string =>
-  typeof id === 'string' && /^[A-Za-z0-9._:-]+$/.test(id)
-
-// `flutter devices --machine` prints a JSON array; take it from the first [ to the last ] in case a banner precedes it.
-export function parseDevices(stdout: string): FlutterDevice[] {
-  const start = stdout.indexOf('[')
-  const end = stdout.lastIndexOf(']')
-  if (start < 0 || end < start) throw new Error('flutter devices returned no JSON')
-  const parsed: unknown = JSON.parse(stdout.slice(start, end + 1))
-  if (!Array.isArray(parsed)) throw new Error('flutter devices returned no JSON')
-  return parsed
-    .filter((d: Record<string, unknown>) => d.isSupported !== false && validDeviceId(d.id))
-    .map((d: Record<string, unknown>) => ({
-      id: d.id as string,
-      name: String(d.name ?? d.id),
-      platform: String(d.targetPlatform ?? ''),
-      platformType: platformTypeOf(d.targetPlatform),
-      emulatorId: typeof d.emulatorId === 'string' ? d.emulatorId : null
-    }))
-}
-
-export type EmulatorInfo = { id: string; name: string; platform: string; platformType: string }
-
-// `flutter emulators` prints a table: "Id • Name • Manufacturer • Platform", then help text without bullets.
-export function parseEmulators(stdout: string): EmulatorInfo[] {
-  const rows: EmulatorInfo[] = []
-  for (const line of stdout.split(/\r?\n/)) {
-    const cells = line.split('•').map((cell) => cell.trim())
-    if (cells.length === 4 && cells[0] !== 'Id' && validDeviceId(cells[0])) {
-      rows.push({ id: cells[0], name: cells[1], platform: cells[3], platformType: cells[3] })
-    }
-  }
-  return rows
-}
+import { parseDevices, validDeviceId, type Device as FlutterDevice } from './domain/devices/devices.ts'
+import { parseEmulators, type Emulator as EmulatorInfo } from './domain/devices/emulators.ts'
+import { enablablePlatforms, platformTypeOf, PLATFORMS } from './domain/devices/platforms.ts'
+export { parseDevices, validDeviceId, parseEmulators, platformTypeOf, enablablePlatforms, PLATFORMS }
+export type { FlutterDevice, EmulatorInfo }
 
 // `dart analyze --format=machine`: SEVERITY|TYPE|CODE|FILE|LINE|COL|LENGTH|MESSAGE, with \\ and \| escaped.
 function splitMachineLine(line: string): string[] {
@@ -100,29 +66,6 @@ export const DEVTOOLS_PAGES: DevToolsPage[] = [
   { id: 'deep-links', title: 'Deep Links', icon: 'link' },
   { id: 'dtd', title: 'DTD Tools', icon: 'settings' }
 ]
-
-export const PLATFORMS: string[] = ['android', 'ios', 'web', 'macos', 'linux', 'windows', 'fuchsia']
-
-// `flutter devices --machine` has targetPlatform only (android-arm64, darwin, web-javascript...); the Dart-Code
-// daemon adds platformType (android, macos, web...). Same mapping, by prefix.
-export function platformTypeOf(targetPlatform: unknown): string | null {
-  const t = String(targetPlatform ?? '')
-  if (t.startsWith('android')) return 'android'
-  if (t.startsWith('ios')) return 'ios'
-  if (t === 'darwin') return 'macos'
-  if (t.startsWith('web')) return 'web'
-  if (t.startsWith('linux')) return 'linux'
-  if (t.startsWith('windows')) return 'windows'
-  if (t.startsWith('fuchsia')) return 'fuchsia'
-  return null
-}
-
-// Dart-Code device_manager.ts: "Enable <p> for this project" is offered for the platform types of the devices and
-// emulators that the project does not support. `present` is the folder names of the project (android, web...).
-export function enablablePlatforms(present: string[], platformTypes: string[]): string[] {
-  const have = new Set(present)
-  return [...new Set(platformTypes)].filter((p) => PLATFORMS.includes(p) && !have.has(p))
-}
 
 // A DevTools extension of a package lives in `extension/devtools/config.yaml` and has a `name:` key.
 export function parseExtensionName(yaml: string): string | null {
