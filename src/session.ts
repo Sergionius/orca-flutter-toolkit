@@ -40,6 +40,8 @@ import { discoverProjects } from './adapters/node/project-discovery.ts'
 import { createOrcaWorkspaceHost } from './adapters/orca/workspace.ts'
 import { createPreferencesStore } from './adapters/storage/preferences.ts'
 import { createWorkspaceManager } from './application/session/workspace.ts'
+import { createActivityCoordinator, type ActivityCoordinator, type ActivityReservation } from './application/session/activity.ts'
+import { projectSessionSnapshot, type SnapshotRun } from './application/session/snapshot.ts'
 import type { WorkspaceManager } from './application/session/ports.ts'
 import type { AvailableDevice, SelectedDevice } from './contracts/devices.ts'
 import type { SessionSnapshot } from './contracts/session.ts'
@@ -200,7 +202,7 @@ function runHere(command: string, ws: { path: string | null; flutter: string; da
 }
 
 // Inactive workspaces keep their own Flutter process. Only the focused one updates the panel.
-export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter = spawn, onLaunch: ((run: FlutterMachine) => void) | null = null, deviceCommands: DeviceCommands = {}, widgetConnect: unknown = null) {
+export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter = spawn, onLaunch: ((run: FlutterMachine) => void) | null = null, deviceCommands: DeviceCommands = {}, widgetConnect: unknown = null, activities: ActivityCoordinator = createActivityCoordinator()) {
   let device: SelectedDevice | null = null
   const runs = new Map<string, FlutterMachine>()
   const builds = new Map<string, LocalBuild>()
@@ -208,8 +210,6 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
   const logStreams = new Map<string, NativeLogStream>()
   const building = (id: string) => ['building', 'cancelling'].includes(builds.get(id)?.state as string)
   const lastKind = new Map<string, string>()
-  const launching = new Set<string>()
-
   let workspaceId: string | null = null
   const preferences = { get: (id: string) => workspaceManager.preference(id) }
   const workspaceManager: WorkspaceManager = createWorkspaceManager({
@@ -253,18 +253,28 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
     return run && !run.done ? run : null
   }
   function snapshot(): SessionSnapshot {
-    const run = activeRun()
     const output = runs.get(workspaceId ?? '')
-    return {
-      workspaceId, projects, projectNames, packageName: packageName() ?? null, device, configuration,
+    const run: SnapshotRun | null = output ? {
+      state: output.state,
+      progress: output.progress,
+      error: output.error,
+      title: output.title,
+      device: output.device,
+      mode: output.mode,
+      supportsRestart: output.supportsRestart !== false,
+      done: output.done,
+      logs: output.logs
+    } : null
+    const workspace = workspaceManager.snapshotState()
+    return projectSessionSnapshot({
+      ...workspace,
+      packageName: workspace.packageName ?? null,
       build: builds.get(workspaceId ?? '')?.snapshot() ?? null,
-      state: run?.state ?? 'idle', progress: run?.progress ?? '', error: output?.error ?? '',
+      run,
       canRerun: lastKind.has(workspaceId ?? ''),
       tests: testRuns.get(workspaceId ?? '')?.snapshot() ?? null,
-      logStream: logStreams.get(workspaceId ?? '')?.snapshot() ?? null,
-      logs: output?.logs.slice(-25).map((line: string) => line.slice(0, 400)) ?? [],
-      session: run ? { title: run.title, device: run.device, mode: run.mode, canReload: run.supportsRestart !== false } : null
-    }
+      logStream: logStreams.get(workspaceId ?? '')?.snapshot() ?? null
+    })
   }
   let tooling: Promise<unknown> | null = null // Promise of { client, dtd, baseUrl, root, stop }: DTD + DevTools server, started on first use
   let preview: { child: ChildProcess; url: string; root: string } | null = null // { child, url } of `flutter widget-preview start`
@@ -629,23 +639,31 @@ const STARTING: { state: 'starting'; snapshot: () => { state: 'starting'; source
   }
 
   async function startBuild(input: { workspaceId: string; packageName: string; target: string; mode: string; configuration: string }) {
-    const ws = await focusedWorkspace()
-    const name = preferences.get(ws.id)?.configuration ?? null
-    if (!ws.path || !packageName() || ws.id !== input.workspaceId || packageName() !== input.packageName || name !== input.configuration) {
-      throw new Error('Project or configuration changed. Refresh and try again.')
+    const reservation = activities.reserve(input.workspaceId, 'build')
+    try {
+      const ws = await focusedWorkspace()
+      const name = preferences.get(ws.id)?.configuration ?? null
+      if (!ws.path || !packageName() || ws.id !== input.workspaceId || packageName() !== input.packageName || name !== input.configuration) {
+        throw new Error('Project or configuration changed. Refresh and try again.')
+      }
+      if (building(ws.id) || activeRun(ws.id)) throw new Error('Stop the current run or build first.')
+      const config = name ? launchList(ws).find((c) => c.name === name) : { args: [] }
+      if (!config) throw new Error('Select an existing launch configuration.')
+      const plan = buildPlan({ ...ws, path: ws.path }, config as LaunchConfig, input.target, input.mode, process.platform, existsSync)
+      const job = new LocalBuild(plan, () => {
+        if (workspaceId === ws.id && builds.get(ws.id) === job) onChange()
+      }, spawnFlutter)
+      builds.set(ws.id, job)
+      const builtPackage = packageName() as string
+      void job.finished.then(async (result: BuildSnapshot) => {
+        try { await rememberBuildResult(ws.id, builtPackage, name, result) } finally { reservation.release() }
+      }, () => reservation.release())
+      job.start()
+      return job.snapshot()
+    } catch (error) {
+      reservation.release()
+      throw error
     }
-    if (building(ws.id) || launching.has(ws.id) || activeRun(ws.id)) throw new Error('Stop the current run or build first.')
-    const config = name ? launchList(ws).find((c) => c.name === name) : { args: [] }
-    if (!config) throw new Error('Select an existing launch configuration.')
-    const plan = buildPlan({ ...ws, path: ws.path }, config as LaunchConfig, input.target, input.mode, process.platform, existsSync)
-    const job = new LocalBuild(plan, () => {
-      if (workspaceId === ws.id && builds.get(ws.id) === job) onChange()
-    }, spawnFlutter)
-    builds.set(ws.id, job)
-    const builtPackage = packageName() as string
-    void job.finished.then((result: BuildSnapshot) => rememberBuildResult(ws.id, builtPackage, name, result))
-    job.start()
-    return job.snapshot()
   }
 
   // One entry per target and mode, newest build first, kept across worker restarts.
@@ -674,26 +692,27 @@ const STARTING: { state: 'starting'; snapshot: () => { state: 'starting'; source
 
   function cancelBuild(id: string | undefined) {
     if (!id || id !== workspaceId || !building(id)) throw new Error('No active build in this workspace.')
-    builds.get(id)!.cancel()
-    return builds.get(id)!.snapshot()
+    activities.setPhase(id, 'cancelling')
+    const build = builds.get(id)!
+    build.cancel()
+    return build.snapshot()
   }
 
   async function startRun(kindId = 'run') {
     const id = workspaceId
     if (!id) throw new Error('Focus a Flutter workspace first.')
-    if (building(id)) throw new Error('Wait for the local build to finish.')
-    if (launching.has(id) || activeRun(id)) throw new Error('Flutter is already active in this workspace.')
-    launching.add(id)
+    const reservation = activities.reserve(id, 'run')
     try {
       const ws = await focusedWorkspace()
       if (ws.id !== id || !ws.path || !packageName()) throw new Error('Select a local Flutter project first.')
-      return await launch({ ...ws, path: ws.path }, kindId)
-    } finally {
-      launching.delete(id)
+      return await launch({ ...ws, path: ws.path }, kindId, reservation)
+    } catch (error) {
+      reservation.release()
+      throw error
     }
   }
 
-  async function launch(ws: { id: string; path: string; workspaceRoot: string | null; mode: string; sdkPath: string; flutter: string; dart: string }, kindId: string) {
+  async function launch(ws: { id: string; path: string; workspaceRoot: string | null; mode: string; sdkPath: string; flutter: string; dart: string }, kindId: string, reservation: ActivityReservation) {
     const kind = RUN_KINDS[kindId]
     const { configuration, device: prefDevice } = preferences.get(ws.id) ?? {}
     const chosen = configuration ? launchList(ws).find((c) => c.name === configuration) : null
@@ -712,7 +731,13 @@ const STARTING: { state: 'starting'; snapshot: () => { state: 'starting'; source
       throw new Error('This project is already running on that device.')
     }
     const run = new FlutterMachine(plan, () => {
-      if (runs.get(ws.id) !== run || workspaceId !== ws.id) return
+      if (runs.get(ws.id) !== run) {
+        reservation.release()
+        return
+      }
+      if (run.done) reservation.release()
+      else reservation.setPhase(run.state === 'running' ? 'running' : 'starting')
+      if (workspaceId !== ws.id) return
       onChange()
       void syncTooling()
     }, spawnFlutter)

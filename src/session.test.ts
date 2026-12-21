@@ -301,6 +301,20 @@ test('double Run is guarded and failed builds free the slot without parsing logs
   assert.equal(session.snapshot().state, 'running')
 })
 
+test('Run and Build reserve one workspace while allowing another workspace to proceed', async (t) => {
+  const { session, children, focus, root } = await fixture(t, { buildSpawn: true })
+  mkdirSync(join(root, 'android'))
+  await session.startBuild({ workspaceId: 'A', packageName: '.', configuration: null, target: 'apk', mode: 'debug' })
+  await assert.rejects(session.startRun(), /local build/)
+  focus('B')
+  await session.context()
+  await session.startRun()
+  assert.equal(children.length, 2)
+  await assert.rejects(session.startBuild({ workspaceId: 'B', packageName: '.', configuration: null, target: 'apk', mode: 'debug' }), /current run or build/)
+  children[0].close(1)
+  children[1].close(1)
+})
+
 test('the widget summary tree comes from the focused running app only', async (t) => {
   // A scripted VM service connection, in the shape recorded on a live app.
   const calls = []

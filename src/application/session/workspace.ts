@@ -26,6 +26,17 @@ export function createWorkspaceManager(options: Options): WorkspaceManager {
     get id() { return workspaceId },
     get projects() { return projects },
     get projectNames() { return projectNames },
+    snapshotState() {
+      const saved = stored.get(workspaceId ?? '')
+      return {
+        workspaceId,
+        projects,
+        projectNames,
+        packageName: packageName(),
+        device: saved?.device ?? null,
+        configuration: saved?.configuration ?? null
+      }
+    },
 
     async init() {
       const saved = await options.preferences.load()

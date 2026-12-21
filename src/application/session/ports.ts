@@ -28,10 +28,20 @@ export type PreferencesStore = {
   save(value: Record<string, PreferencesValue>): Promise<void>
 }
 
+export type WorkspaceProjection = {
+  workspaceId: string | null
+  projects: string[]
+  projectNames: Record<string, string>
+  packageName: string | undefined
+  device: SelectedDevice | null
+  configuration: string | null
+}
+
 export type WorkspaceManager = {
   readonly id: string | null
   readonly projects: string[]
   readonly projectNames: Record<string, string>
+  snapshotState(): WorkspaceProjection
   init(): Promise<void>
   focus(id: string | null, force?: boolean): void
   context(rescan?: boolean): Promise<unknown>
