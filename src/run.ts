@@ -9,20 +9,7 @@ export { parseDevices, validDeviceId, parseEmulators, platformTypeOf, enablableP
 export type { FlutterDevice, EmulatorInfo }
 export { isInside, parseAnalyze, type AnalyzeProblem } from './domain/projects/analysis.ts'
 
-export type DevToolsPage = { id: string; title: string; icon: string }
-
-// DevTools pages, in the order of the Dart-Code sidebar. `id` is the DevTools route.
-export const DEVTOOLS_PAGES: DevToolsPage[] = [
-  { id: 'inspector', title: 'Flutter Inspector', icon: 'search' },
-  { id: 'performance', title: 'Performance', icon: 'activity' },
-  { id: 'cpu-profiler', title: 'CPU Profiler', icon: 'gauge' },
-  { id: 'memory', title: 'Memory', icon: 'database' },
-  { id: 'network', title: 'Network', icon: 'globe' },
-  { id: 'logging', title: 'Logging', icon: 'file-text' },
-  { id: 'app-size', title: 'App Size', icon: 'package' },
-  { id: 'deep-links', title: 'Deep Links', icon: 'link' },
-  { id: 'dtd', title: 'DTD Tools', icon: 'settings' }
-]
+export { DEVTOOLS_PAGES, type DevToolsPage } from './domain/devtools/pages.ts'
 
 // A DevTools extension of a package lives in `extension/devtools/config.yaml` and has a `name:` key.
 export function parseExtensionName(yaml: string): string | null {

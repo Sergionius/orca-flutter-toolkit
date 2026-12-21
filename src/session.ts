@@ -13,8 +13,10 @@ import {
   PLATFORMS,
   validDeviceId,
 } from './run.ts'
-import { killStale, killTree, pageUrl, startTooling } from './dtd.ts'
-import { callExtension, cancelInspect, toggle as toggleVm, vmWsUrl, type VmClient } from './vm.ts'
+import { killStale, killTree, pageUrl, startTooling } from './adapters/devtools/dtd.ts'
+import { callExtension, cancelInspect, toggle as toggleVm, vmWsUrl, type VmClient } from './adapters/devtools/vm.ts'
+import { openOrcaTab, TabUnavailable } from './adapters/orca/tabs.ts'
+export { openOrcaTab, TabUnavailable } from './adapters/orca/tabs.ts'
 import { launchPlan, type LaunchConfig } from './launch-plan.ts'
 import { createConfigurationService } from './application/configuration/service.ts'
 import { createLaunchFiles } from './adapters/node/launch-files.ts'
@@ -63,6 +65,8 @@ import { openXcode, openAndroidStudio } from './adapters/node/external-ide.ts'
 import { createRunService, type RunServicePorts } from './application/run/service.ts'
 import type { RunService, ManagedRun } from './application/run/ports.ts'
 import { projectSessionSnapshot, type SnapshotRun } from './application/session/snapshot.ts'
+import { createDevToolsService, type DevToolsService } from './application/devtools/service.ts'
+import { startPreview } from './adapters/devtools/preview.ts'
 import type { WorkspaceManager } from './application/session/ports.ts'
 import type { AvailableDevice, SelectedDevice } from './contracts/devices.ts'
 import type { SessionSnapshot } from './contracts/session.ts'
@@ -75,8 +79,6 @@ const execFileAsync = promisify(execFile) as (
   options?: { timeout?: number; windowsHide?: boolean; maxBuffer?: number; encoding?: 'utf8'; cwd?: string }
 ) => Promise<{ stdout: string; stderr: string }>
 
-// The `orca` CLI opens a browser tab inside Orca (`orca tab create`). Where it lives depends on the install.
-const ORCA_CLIS = [process.env.ORCA_CLI, '/Applications/Orca.app/Contents/Resources/bin/orca', 'orca'].filter((cli): cli is string => Boolean(cli))
 
 // Tab titles like the Dart-Code views: "Flutter DevTools: Inspector", extensions by name.
 const pageTitle = (page: string): string => {
@@ -114,69 +116,6 @@ export type DeviceCommands = {
   execFile?: typeof execFileAsync
   spawn?: typeof spawn
   killStream?: (pid: number | undefined) => void
-}
-
-// Runs the orca CLI (see ORCA_CLIS) and returns its stdout.
-async function orcaCli(args: string[]): Promise<string> {
-  let last: unknown
-  for (const cli of ORCA_CLIS) {
-    try {
-      return (await execFileAsync(cli, args, { timeout: 20_000, windowsHide: true }) as unknown as { stdout: string }).stdout
-    } catch (error) {
-      // Only retry discovery. A CLI that responded has already attempted the command.
-      if (error instanceof Error && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-      last = error
-    }
-  }
-  throw last ?? new Error('orca CLI not found')
-}
-
-// A browser tab shows the page title, and DevTools pages have none (the tab would show the url). Waits for the
-// page to load, then sets the title and keeps it when the page tries to change it.
-async function titleTab(pageId: string, worktree: string | null | undefined, title: string): Promise<void> {
-  const where = worktree ? ['--worktree', `path:${worktree}`] : []
-  for (let i = 0; i < 40; i++) {
-    await new Promise((resolve) => setTimeout(resolve, 750))
-    const reply = JSON.parse(await orcaCli(['tab', 'list', ...where, '--json']))
-    const tabs = reply.result?.tabs ?? []
-    const tab = tabs.find((t: { browserPageId: string; loaded: boolean; active: boolean }) => t.browserPageId === pageId)
-    if (!tab) return // closed meanwhile
-    if (!tab.loaded) continue
-    if (!tab.active) await orcaCli(['tab', 'switch', '--page', pageId, ...where])
-    const expression = `(() => { const t = ${JSON.stringify(title)}; const set = () => { if (document.title !== t) document.title = t }; set(); new MutationObserver(set).observe(document.head, { childList: true, subtree: true, characterData: true }) })()`
-    await orcaCli(['eval', '--expression', expression, ...where])
-    return
-  }
-}
-
-// `worktree` is the workspace folder: without it Orca uses the worktree of the calling process, which is not ours.
-// `title` names the tab; it is set after the page loads, without making the caller wait.
-export async function openOrcaTab(url: string, opts: { split?: string; worktree?: string | null; title?: string } = {}, cli = orcaCli): Promise<void> {
-  const { split, worktree, title } = opts
-  const args = ['tab', 'create', '--url', url, '--json', ...(split ? ['--split', split] : []), ...(worktree ? ['--worktree', `path:${worktree}`] : [])]
-  let id: string | undefined
-  try {
-    const reply = JSON.parse(await cli(args))
-    if (!reply.ok) throw new Error(reply.error?.code as string)
-    id = reply.result?.browserPageId
-  } catch (error) {
-    const err = error as Error & { stdout?: unknown; stderr?: unknown }
-    const disabled = [err.stdout, err.stderr, err.message].some((text) => typeof text === 'string' && text.includes('browser_use_disabled'))
-    throw new TabUnavailable(url, disabled)
-  }
-  if (title && id) void titleTab(id, worktree, title).catch(() => {})
-}
-
-// Keep VM service tokens out of error messages, logs and panel text. The user must click to open the link.
-export class TabUnavailable extends Error {
-  externalUrl: string | undefined
-  constructor(url: string, disabled: boolean) {
-    super(disabled ? 'Agent Browser Use is off in Orca.' : 'Orca could not open a browser tab.')
-    let target: { protocol: string; hostname: string; port: string; username: string; password: string; href: string } | null = null
-    try { target = new URL(url) } catch {}
-    if (target?.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(target.hostname) &&
-        target.port && !target.username && !target.password) this.externalUrl = target.href
-  }
 }
 
 // The panel can override the mode configured in launch.json.
@@ -289,7 +228,8 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
       logStream: logsService?.snapshot(workspaceId) ?? null
     })
   }
-  let tooling: Promise<unknown> | null = null // Promise of { client, dtd, baseUrl, root, stop }: DTD + DevTools server, started on first use
+  let tooling: Promise<unknown> | null = null // legacy infrastructure handle, accessed through the DevTools application service
+  let devtoolsService: DevToolsService
   let preview: { child: ChildProcess; url: string; root: string } | null = null // { child, url } of `flutter widget-preview start`
   let configuration: string | null = null // name of the .vscode/launch.json entry Run appends args from
   let announced = '' // the debug session last sent to DTD, to send only changes
@@ -304,18 +244,19 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
     await workspaceManager.init()
     syncWorkspaceState()
     await context(true)
+    void devtoolsService?.syncTooling()
   }
 
   function focus(id: string | null, force = false) {
     workspaceManager.focus(id, force)
     syncWorkspaceState()
-    void syncTooling()
+    void devtoolsService?.syncTooling()
   }
 
   async function remember(id: string, patch: Partial<PreferencesValue>) {
     await workspaceManager.remember(id, patch)
     syncWorkspaceState()
-    if (workspaceId === id) void syncTooling()
+    if (workspaceId === id) void devtoolsService?.syncTooling()
   }
 
   async function runCommand({ tool, title, args, enter }: { tool: string; title: string; args: string; enter?: boolean }) {
@@ -625,7 +566,7 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
       client.registerService(
         'Editor',
         'openDevToolsPage',
-        async (params: unknown) => (await openDevToolsPage(params as { page?: string; debugSessionId?: string; requiresDebugSession?: boolean }), ok),
+        async (params: unknown) => (await devtoolsService.openDevToolsPage(params as { page?: string; debugSessionId?: string; requiresDebugSession?: boolean }), ok),
         { supportsForceExternal: true }
       )
     ])
@@ -661,54 +602,6 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
       throw error
     })
     return tooling
-  }
-
-  // Tells DTD about the selected device and the debug session, so the sidebar and DevTools follow them.
-  async function syncTooling() {
-    if (!tooling) return
-    let t: { workspaceId: string; client: { postEvent: (name: string, data: unknown) => void; unregisterVmService?: (uri: string) => Promise<void>; registerVmService?: (uri: string, name: string) => Promise<void> } }
-    try {
-      t = await tooling as { workspaceId: string; client: { postEvent: (name: string, data: unknown) => void; unregisterVmService?: (uri: string) => Promise<void>; registerVmService?: (uri: string, name: string) => Promise<void> } }
-    } catch {
-      return
-    }
-    if (t.workspaceId !== workspaceId) return
-    const state = JSON.stringify({ d: device?.id, s: debugSessions() })
-    if (state === announced) return
-    const before = announced ? JSON.parse(announced) as { s: { id: string }[] } : { s: [] }
-    announced = state
-    t.client.postEvent('deviceSelected', { deviceId: device?.id })
-    const [now] = debugSessions()
-    const [was] = before.s
-    if (now && !was) t.client.postEvent('debugSessionStarted', { debugSession: now })
-    else if (now) t.client.postEvent('debugSessionChanged', { debugSession: now })
-    else if (was) t.client.postEvent('debugSessionStopped', { debugSessionId: was.id })
-    const vm = now?.vmServiceUri ?? null
-    if (vm !== registeredVm) {
-      const old = registeredVm
-      registeredVm = vm
-      if (old) await t.client.unregisterVmService?.(old).catch(() => {})
-      if (vm) await t.client.registerVmService?.(vm, now.name).catch((e: Error) => orca.log(String(e.message ?? e)))
-    }
-  }
-
-  async function openSidebar() {
-    const t = await ensureTooling() as { baseUrl: string; workspaceRoot: string }
-    await openOrcaTab(pageUrl(t.baseUrl, 'editorSidebar', { ide: true }) as string, { split: 'right', worktree: t.workspaceRoot, title: 'Flutter Sidebar' })
-    return 'Opened the Flutter sidebar'
-  }
-
-  // `page` is a DevTools route: inspector, memory, ..., or <extension>_ext.
-  async function openDevToolsPage(opts: { page?: string; debugSessionId?: string; requiresDebugSession?: boolean } = {}) {
-    const { page = 'inspector', debugSessionId, requiresDebugSession } = opts
-    if (typeof page !== 'string' || !/^[A-Za-z0-9_-]+$/.test(page)) throw new Error(`Invalid DevTools page: ${String(page)}`)
-    const t = await ensureTooling() as { workspaceId: string; baseUrl: string; workspaceRoot: string }
-    const run = activeRun(t.workspaceId)
-    if (t.workspaceId !== workspaceId || (debugSessionId && debugSessionId !== run?.appId)) throw new Error('Flutter session changed.')
-    const vm = STATIC_PAGES.includes(page) || !run?.links.vmService ? undefined : (vmWsUrl(run.links.vmService) ?? undefined)
-    if (requiresDebugSession && !vm) throw new Error('Run the app first')
-    await openOrcaTab(pageUrl(t.baseUrl, page, { vmServiceUri: vm }) as string, { worktree: t.workspaceRoot, title: pageTitle(page) })
-    return `Opened DevTools ${page}`
   }
 
   // Dart-Code widget_preview_server.ts: the preview is served by `flutter widget-preview start --machine --web-server`
@@ -821,6 +714,33 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
     return 'URI copied'
   }
 
+  // DevTools application facade. The legacy callbacks below remain only as infrastructure bridges while
+  // the remaining Run integration is migrated; lifecycle and workspace checks are owned by this service.
+  devtoolsService = createDevToolsService({
+    workspace: async () => { const ws = await focusedWorkspace(); return { id: ws.id, path: ws.path, workspaceRoot: ws.workspaceRoot, dart: ws.dart, flutter: ws.flutter } },
+    currentDevice: () => device?.id ?? null,
+    debugSessions: (id) => debugSessions(id),
+    startTooling: async (ws) => {
+      const current = await ensureTooling() as { client: { open: boolean; postEvent: (kind: string, data: unknown) => void; registerVmService?: (uri: string, name: string) => Promise<unknown>; unregisterVmService?: (uri: string) => Promise<unknown> }; baseUrl: string; dtd: { uri: string }; stop: () => void }
+      return { workspaceId: ws.id, root: ws.path, workspaceRoot: ws.workspaceRoot, baseUrl: current.baseUrl, dtdUri: current.dtd.uri, open: current.client.open, stop: current.stop, sync: async (selected, sessions) => { current.client.postEvent('deviceSelected', { deviceId: selected }); const active = (sessions as Array<{ vmServiceUri?: string; name?: string }>)[0]; if (active?.vmServiceUri) await current.client.registerVmService?.(active.vmServiceUri, active.name ?? 'Flutter') } }
+    },
+    addPids: async () => {},
+    openTab: openOrcaTab,
+    pageUrl,
+    vm: (name) => vm(name),
+    widgetTree: () => widgetTree(),
+    preview: async () => {
+      const ws = await focusedWorkspace()
+      if (!ws.path) throw new Error('Widget preview needs a local workspace')
+      const tooling = await devtoolsService.ensureTooling()
+      const started = await startPreview(ws.flutter, ws.path, tooling.dtdUri, tooling.baseUrl, { spawn: deviceCommands.spawn, kill: killTree })
+      await managedPids.add(started.child.pid)
+      return { url: started.url, root: started.root, stop: () => killTree(started.child.pid) }
+    },
+    screenshot: () => screenshot(),
+    copyUri: async (value) => { await copyUri(value === activeRun()?.links.vmService ? 'vm' : 'dtd') }
+  })
+
   const allProjects = (task: string) => projectsService.allProjects(task)
   const openInXcode = () => projectsService.openInXcode()
   const openInAndroidStudio = () => projectsService.openInAndroidStudio()
@@ -831,6 +751,7 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
     logsService?.dispose()
     runService.dispose()
     if (preview) killTree(preview.child.pid)
+    devtoolsService.dispose()
     tooling?.then((t: unknown) => (t as { stop: () => void }).stop()).catch(() => {})
   }
 
@@ -875,13 +796,13 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
     openFile,
     project,
     enablePlatform,
-    widgetPreview,
-    openSidebar,
-    openDevToolsPage,
-    vm,
-    screenshot,
+    widgetPreview: devtoolsService.widgetPreview,
+    openSidebar: devtoolsService.openSidebar,
+    openDevToolsPage: devtoolsService.openDevToolsPage,
+    vm: devtoolsService.vm,
+    screenshot: devtoolsService.screenshot,
     rerun,
-    copyUri,
+    copyUri: devtoolsService.copyUri,
     allProjects,
     openInXcode,
     openInAndroidStudio,

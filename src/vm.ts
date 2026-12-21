@@ -1,25 +1,8 @@
 // Flutter service extensions over the Dart VM service, for the toggles `flutter run` has no key for.
 // Same extensions and values as Dart-Code (extension/flutter/vm_service_extensions.ts, shared/enums.ts).
 
-export type ToggleSpec = {
-  method: string
-  key: string
-  first: boolean | string | number
-  second: boolean | string | number
-}
-
-// name: the panel and command id. first: the value picked when the current one is not it; second: the other.
-export const TOGGLES: Record<string, ToggleSpec> = {
-  inspectWidget: { method: 'ext.flutter.inspector.show', key: 'enabled', first: true, second: false },
-  debugPaint: { method: 'ext.flutter.debugPaint', key: 'enabled', first: true, second: false },
-  performanceOverlay: { method: 'ext.flutter.showPerformanceOverlay', key: 'enabled', first: true, second: false },
-  overridePlatform: { method: 'ext.flutter.platformOverride', key: 'value', first: 'android', second: 'iOS' },
-  toggleBrightness: { method: 'ext.flutter.brightnessOverride', key: 'value', first: 'Brightness.dark', second: 'Brightness.light' },
-  repaintRainbow: { method: 'ext.flutter.repaintRainbow', key: 'enabled', first: true, second: false },
-  slowAnimations: { method: 'ext.flutter.timeDilation', key: 'timeDilation', first: 1, second: 5 },
-  debugBanner: { method: 'ext.flutter.debugAllowBanner', key: 'enabled', first: true, second: false },
-  paintBaselines: { method: 'ext.flutter.debugPaintBaselinesEnabled', key: 'enabled', first: true, second: false }
-}
+import { TOGGLES, extractValue, nextValue, type ToggleSpec, type ToggleValue } from './domain/devtools/toggles.ts'
+export { TOGGLES, type ToggleSpec, type ToggleValue, extractValue, nextValue } from './domain/devtools/toggles.ts'
 
 // The VM service uri `flutter run` prints is http://127.0.0.1:PORT/TOKEN=/ ; the socket is the same path + ws.
 // The uri is read from the terminal, where the app's own output also lands, so only this machine is accepted.
@@ -39,19 +22,6 @@ export function vmWsUrl(uri: string): string | null {
     return null
   }
 }
-
-// Extension answers are strings: {"enabled":"true"} or {"timeDilation":"1.0"}.
-export function extractValue(raw: unknown): boolean | number | string | null | undefined {
-  if (raw === 'true') return true
-  if (raw === 'false') return false
-  const number = Number(raw)
-  return raw !== '' && raw !== null && raw !== undefined && !Number.isNaN(number) ? number : (raw as string | null | undefined)
-}
-
-export type ToggleValue = boolean | string | number
-
-export const nextValue = (spec: ToggleSpec, current: ToggleValue | null | undefined): ToggleValue =>
-  (current !== spec.first ? spec.first : spec.second)
 
 export type VmClient = {
   call: (method: string, params?: Record<string, unknown>) => Promise<unknown>
