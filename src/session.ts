@@ -1,5 +1,4 @@
 import { exec, execFile, spawn, ChildProcess, type ChildProcessWithoutNullStreams } from 'node:child_process'
-import { createHash } from 'node:crypto'
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -27,7 +26,6 @@ import { releaseChecks as signingChecks } from './signing.ts'
 import { TestRun, findTestFiles, testPlan, type TestPlanOptions } from './tests.ts'
 import { parseOutdated, pubPlan } from './pub.ts'
 import { refreshMode } from './agent.ts'
-import { buildTargets, rememberBuild, type BuildHistoryEntry, type BuildSnapshot } from './build.ts'
 import { auditArb } from './arb.ts'
 import { locationPlan } from './device-tools.ts'
 import { deviceLogPlan, nativeLogLines } from './device-logs.ts'
@@ -35,11 +33,15 @@ import { logStreamPlan, NativeLogStream } from './log-stream.ts'
 import { fetchWidgetTree, type WidgetTreeNode } from './widgets.ts'
 import { fvmPin, parseSdkVersion } from './sdk-info.ts'
 import { avdCreatePlan, installedImages } from './avd.ts'
-import { buildPlan, LocalBuild } from './build.ts'
 import { discoverProjects } from './adapters/node/project-discovery.ts'
 import { createOrcaWorkspaceHost } from './adapters/orca/workspace.ts'
 import { createPreferencesStore } from './adapters/storage/preferences.ts'
 import { createWorkspaceManager } from './application/session/workspace.ts'
+import { createBuildService, type BuildService } from './application/build/service.ts'
+import { createBuildHistoryStore } from './adapters/storage/build-history.ts'
+import { createBuildArtifactsAdapter } from './adapters/node/build-artifacts.ts'
+import { buildPlan } from './adapters/flutter/build-plan.ts'
+import { LocalBuild } from './adapters/flutter/local-build.ts'
 import { createActivityCoordinator, type ActivityCoordinator, type ActivityReservation } from './application/session/activity.ts'
 import { projectSessionSnapshot, type SnapshotRun } from './application/session/snapshot.ts'
 import type { WorkspaceManager } from './application/session/ports.ts'
@@ -205,10 +207,8 @@ function runHere(command: string, ws: { path: string | null; flutter: string; da
 export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter = spawn, onLaunch: ((run: FlutterMachine) => void) | null = null, deviceCommands: DeviceCommands = {}, widgetConnect: unknown = null, activities: ActivityCoordinator = createActivityCoordinator()) {
   let device: SelectedDevice | null = null
   const runs = new Map<string, FlutterMachine>()
-  const builds = new Map<string, LocalBuild>()
   const testRuns = new Map<string, TestRun>()
   const logStreams = new Map<string, NativeLogStream>()
-  const building = (id: string) => ['building', 'cancelling'].includes(builds.get(id)?.state as string)
   const lastKind = new Map<string, string>()
   let workspaceId: string | null = null
   const preferences = { get: (id: string) => workspaceManager.preference(id) }
@@ -234,9 +234,8 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
   }
 
   async function selectPackage(name: string, id: string) {
-    await workspaceManager.selectPackage(name, id, () => Boolean(activeRun() || building(id)))
+    await workspaceManager.selectPackage(name, id, () => Boolean(activeRun() || buildService?.snapshot(id)))
     syncWorkspaceState()
-    builds.delete(id)
     return snapshot()
   }
 
@@ -252,6 +251,8 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
     const run = runs.get(id ?? workspaceId ?? '')
     return run && !run.done ? run : null
   }
+  let buildService: BuildService
+
   function snapshot(): SessionSnapshot {
     const output = runs.get(workspaceId ?? '')
     const run: SnapshotRun | null = output ? {
@@ -269,7 +270,7 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
     return projectSessionSnapshot({
       ...workspace,
       packageName: workspace.packageName ?? null,
-      build: builds.get(workspaceId ?? '')?.snapshot() ?? null,
+      build: buildService?.snapshot(workspaceId) ?? null,
       run,
       canRerun: lastKind.has(workspaceId ?? ''),
       tests: testRuns.get(workspaceId ?? '')?.snapshot() ?? null,
@@ -347,6 +348,42 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
       throw error
     }
   }
+
+  buildService = createBuildService({
+    workspace: {
+      current: async () => {
+        const ws = await focusedWorkspace()
+        return { id: ws.id, path: ws.path, mode: ws.mode, sdkPath: ws.sdkPath }
+      },
+      packageName: () => packageName() ?? null,
+      configuration: (id) => preferences.get(id)?.configuration ?? null,
+      launchConfiguration: (ws, name) => {
+        const config = name ? launchList(ws).find((item) => item.name === name) : null
+        return config ?? (name === null ? { args: [] } : null)
+      },
+      isCurrent: async (id) => (await orca.host.call('workspace.readContext', {}))?.workspaceId === id && workspaceId === id
+    },
+    prepare: {
+      prepare: ({ workspace, configuration, target, mode }) => buildPlan(workspace, {
+        ...configuration,
+        request: configuration.request ?? undefined,
+        flutterMode: configuration.flutterMode ?? undefined,
+        program: configuration.program ?? undefined,
+        deviceId: configuration.deviceId ?? undefined,
+        cwd: configuration.cwd ?? undefined,
+        preCommand: configuration.preCommand ?? undefined,
+        env: configuration.env ?? undefined
+      }, target, mode, process.platform, existsSync)
+    },
+    execute: {
+      start: (plan, notify) => new LocalBuild(plan, notify, spawnFlutter)
+    },
+    history: createBuildHistoryStore(orca.storage),
+    directory: createBuildArtifactsAdapter({ platform: process.platform, exec: (file, args, options) => (deviceCommands.execFile ?? execFileAsync)(file, args, options) }),
+    activities,
+    platform: process.platform,
+    onChange
+  })
 
   async function configurations() {
     const ws = await focusedWorkspace()
@@ -623,80 +660,10 @@ const STARTING: { state: 'starting'; snapshot: () => { state: 'starting'; source
     return { workspaceId: ws.id, packageName: packageName(), ...auditArb(ws.path) }
   }
 
-  // One storage key per workspace avoids lost updates when two workspaces build concurrently.
-  const buildHistoryKey = (id: string) => `buildHistory.${createHash('sha256').update(id).digest('hex')}`
-  async function historyFor(id: string) {
-    const saved = await orca.storage.get(buildHistoryKey(id))
-    if (Array.isArray(saved)) return saved as BuildHistoryEntry[]
-    return ((await orca.storage.get('buildHistory')) as Record<string, BuildHistoryEntry[]> | undefined)?.[id] ?? [] // legacy WIP storage, read only
-  }
-
-  // The targets this host can build, and the builds remembered for the focused workspace.
-  async function buildOptions() {
-    const ws = await focusedWorkspace()
-    const history = await historyFor(ws.id)
-    return { workspaceId: ws.id, targets: buildTargets(), history: history.filter((entry) => entry.packageName === packageName()) }
-  }
-
-  async function startBuild(input: { workspaceId: string; packageName: string; target: string; mode: string; configuration: string }) {
-    const reservation = activities.reserve(input.workspaceId, 'build')
-    try {
-      const ws = await focusedWorkspace()
-      const name = preferences.get(ws.id)?.configuration ?? null
-      if (!ws.path || !packageName() || ws.id !== input.workspaceId || packageName() !== input.packageName || name !== input.configuration) {
-        throw new Error('Project or configuration changed. Refresh and try again.')
-      }
-      if (building(ws.id) || activeRun(ws.id)) throw new Error('Stop the current run or build first.')
-      const config = name ? launchList(ws).find((c) => c.name === name) : { args: [] }
-      if (!config) throw new Error('Select an existing launch configuration.')
-      const plan = buildPlan({ ...ws, path: ws.path }, config as LaunchConfig, input.target, input.mode, process.platform, existsSync)
-      const job = new LocalBuild(plan, () => {
-        if (workspaceId === ws.id && builds.get(ws.id) === job) onChange()
-      }, spawnFlutter)
-      builds.set(ws.id, job)
-      const builtPackage = packageName() as string
-      void job.finished.then(async (result: BuildSnapshot) => {
-        try { await rememberBuildResult(ws.id, builtPackage, name, result) } finally { reservation.release() }
-      }, () => reservation.release())
-      job.start()
-      return job.snapshot()
-    } catch (error) {
-      reservation.release()
-      throw error
-    }
-  }
-
-  // One entry per target and mode, newest build first, kept across worker restarts.
-  async function rememberBuildResult(id: string, name: string, configuration: string | null, result: { target: string; mode: string; state: string; directory: string | null }) {
-    const history = rememberBuild(await historyFor(id), { target: result.target, mode: result.mode, at: Date.now(), state: result.state,
-      packageName: name, configuration, directory: result.directory })
-    await orca.storage.set(buildHistoryKey(id), history)
-    if (workspaceId === id) onChange()
-  }
-
-  async function openBuildDirectory(opts: { workspaceId?: string; packageName?: string; target?: string; mode?: string } = {}) {
-    const { workspaceId: expectedId, packageName: expectedPackage, target, mode } = opts
-    const ws = await focusedWorkspace()
-    if (!ws.path || ws.id !== expectedId || packageName() !== expectedPackage) throw new Error('Project changed. Refresh build history.')
-    const entry = (await historyFor(ws.id)).find((item) => item.packageName === expectedPackage && item.target === target && item.mode === mode && item.state === 'success')
-    if (!entry?.directory || !isAbsolute(entry.directory)) throw new Error('No verified build directory for this artifact.')
-    const root = realpathSync(ws.path)
-    let output: string
-    try { output = realpathSync(entry.directory) } catch { throw new Error('The build directory no longer exists.') }
-    if (!isInside(root, output) || !statSync(output).isDirectory()) throw new Error('The build directory is outside this package or is no longer available.')
-    if ((await orca.host.call('workspace.readContext', {}))?.workspaceId !== ws.id || workspaceId !== ws.id) throw new Error('Workspace changed. Try again.')
-    const file = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'explorer.exe' : 'xdg-open'
-    await (deviceCommands.execFile ?? execFileAsync)(file, [output], { timeout: 10_000, windowsHide: true })
-    return 'Opened build directory.'
-  }
-
-  function cancelBuild(id: string | undefined) {
-    if (!id || id !== workspaceId || !building(id)) throw new Error('No active build in this workspace.')
-    activities.setPhase(id, 'cancelling')
-    const build = builds.get(id)!
-    build.cancel()
-    return build.snapshot()
-  }
+  const buildOptions = () => buildService.options()
+  const startBuild = (input: { workspaceId: string; packageName: string; target: string; mode: string; configuration: string | null }) => buildService.start(input)
+  const cancelBuild = (id: string | undefined) => buildService.cancel(id)
+  const openBuildDirectory = (opts: { workspaceId?: string; packageName?: string; target?: string; mode?: string } = {}) => buildService.openDirectory(opts)
 
   async function startRun(kindId = 'run') {
     const id = workspaceId
@@ -1176,7 +1143,7 @@ const STARTING: { state: 'starting'; snapshot: () => { state: 'starting'; source
   }
 
   function dispose() {
-    for (const build of builds.values()) build.cancel()
+    buildService.dispose()
     for (const run of testRuns.values()) run.cancel()
     for (const stream of logStreams.values()) if (typeof stream.stop === 'function') stream.stop()
     for (const run of runs.values()) if (!run.done) run.signal('SIGTERM')
