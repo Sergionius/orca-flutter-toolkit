@@ -47,7 +47,7 @@ export type Tooling = {
   dtdUri: string
   client: ToolingClient
   stop: () => void
-  sync: (deviceId: string | null, sessions: DebugSession[], previous?: DebugSession) => Promise<void>
+  sync: (deviceId: string | null, sessions: DebugSession[], previous?: DebugSession, isCurrent?: () => boolean) => Promise<void>
 }
 
 export type DevToolsRun = {

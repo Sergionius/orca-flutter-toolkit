@@ -34,6 +34,7 @@ export function createToolingAdapter(ports: ToolingAdapterPorts) {
       throw error
     }
     let syncQueue = Promise.resolve()
+    let registeredVmUri: string | undefined
     return {
       workspaceId: workspace.id,
       root: workspace.root,
@@ -46,20 +47,33 @@ export function createToolingAdapter(ports: ToolingAdapterPorts) {
         stopped = true
         session.stop()
       },
-      sync: (deviceId, sessions, previous) => {
+      sync: (deviceId, sessions, previous, isCurrent) => {
+        const current = () => !stopped && !cancellation.cancelled && (isCurrent?.() ?? true)
         const operation = syncQueue.then(async () => {
-          session.client.postEvent('deviceSelected', { deviceId })
+          if (!current()) return
           const active = sessions[0]
+          const newUri = active?.vmServiceUriSource
+          if (registeredVmUri !== newUri) {
+            const oldUri = registeredVmUri
+            if (oldUri) {
+              await session.client.unregisterVmService?.(oldUri)
+              if (!current()) return
+              registeredVmUri = undefined
+            }
+            if (newUri) {
+              await session.client.registerVmService?.(newUri, active.name)
+              if (!current()) return
+              registeredVmUri = newUri
+            }
+          }
+          if (!current()) return
+          session.client.postEvent('deviceSelected', { deviceId })
           const event = debugSessionTransition(previous, active)
           if (event?.kind === 'debugSessionStarted' || event?.kind === 'debugSessionChanged') {
             session.client.postEvent(event.kind, { debugSession: debugSessionPayload(event.debugSession) })
           } else if (event) {
             session.client.postEvent(event.kind, { debugSessionId: event.debugSessionId })
           }
-          const oldUri = previous?.vmServiceUriSource
-          const newUri = active?.vmServiceUriSource
-          if (oldUri && oldUri !== newUri) await session.client.unregisterVmService?.(oldUri).catch(() => {})
-          if (newUri && oldUri !== newUri) await session.client.registerVmService?.(newUri, active.name).catch(() => {})
         })
         syncQueue = operation.catch(() => {})
         return operation

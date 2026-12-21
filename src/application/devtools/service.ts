@@ -44,6 +44,8 @@ export function createDevToolsService(ports: DevToolsPorts): DevToolsService {
     request: Promise<Tooling>
     value?: Tooling
     released: boolean
+    syncAnnounced?: string
+    syncPrevious?: DebugSession
     stopping?: Promise<void>
   }
   let tooling: ToolingRequest | null = null
@@ -60,9 +62,7 @@ export function createDevToolsService(ports: DevToolsPorts): DevToolsService {
     cancellation: ReturnType<typeof cancellation>
   }
   let preview: PreviewRequest | null = null
-  let announced = ''
-  let previousSession: DebugSession | undefined
-  let syncGeneration = 0
+  let syncInFlight: { request: ToolingRequest; promise: Promise<void> } | null = null
   let contextGeneration = 0
   let disposed = false
 
@@ -73,9 +73,6 @@ export function createDevToolsService(ports: DevToolsPorts): DevToolsService {
     if (tooling === entry) {
       tooling = null
       toolingGeneration++
-      syncGeneration++
-      announced = ''
-      previousSession = undefined
       releasePreview(preview)
     }
     entry.stopping = entry.request.then((value) => { value.stop() }).catch(() => {})
@@ -101,9 +98,6 @@ export function createDevToolsService(ports: DevToolsPorts): DevToolsService {
       }
       if (disposed) throw new Error('DevTools service is disposed')
       if (tooling && tooling.key === key) return tooling.request
-      announced = ''
-      previousSession = undefined
-      syncGeneration++
       const generation = ++toolingGeneration
       const request: ToolingRequest = {
         key,
@@ -144,23 +138,33 @@ export function createDevToolsService(ports: DevToolsPorts): DevToolsService {
   const syncTooling = async () => {
     const request = tooling
     if (!request) return
-    const current = await request.request.catch(() => null)
-    if (!current || request.released || tooling !== request) return
-    const ws = await ports.workspace()
-    if (request.released || tooling !== request || current.workspaceId !== ws.id) return
-    const sessions = ports.debugSessions(ws.id)
-    const state = JSON.stringify({ d: ports.currentDevice(), s: sessions })
-    if (state === announced) return
-    const generation = ++syncGeneration
-    const before = previousSession
-    announced = state
-    previousSession = sessions[0]
-    try {
-      await current.sync(ports.currentDevice(), sessions, before)
-    } catch {
+    if (syncInFlight?.request === request) return syncInFlight.promise
+
+    const context = contextGeneration
+    const operation = (async () => {
+      const current = await request.request.catch(() => null)
+      const isCurrent = () => !disposed && context === contextGeneration && !request.released && tooling === request
+      if (!current || !isCurrent() || !current.client.open) return
+      const ws = await ports.workspace()
+      if (!isCurrent() || current.workspaceId !== ws.id) return
+      const deviceId = ports.currentDevice()
+      const sessions = ports.debugSessions(ws.id)
+      const state = JSON.stringify({ d: deviceId, s: sessions })
+      if (state === request.syncAnnounced) return
+      const previous = request.syncPrevious
+      await current.sync(deviceId, sessions, previous, isCurrent)
+      if (!isCurrent()) return
+      request.syncAnnounced = state
+      request.syncPrevious = sessions[0]
+    })().catch(() => {
       // DTD is an optional observer and must not break Run lifecycle.
-    }
-    if (generation !== syncGeneration) return
+    })
+
+    syncInFlight = { request, promise: operation }
+    void operation.finally(() => {
+      if (syncInFlight?.promise === operation) syncInFlight = null
+    }).catch(() => {})
+    return operation
   }
 
   const releasePreview = (entry: PreviewRequest | null) => {
@@ -243,9 +247,6 @@ export function createDevToolsService(ports: DevToolsPorts): DevToolsService {
       return
     }
     toolingGeneration++
-    syncGeneration++
-    announced = ''
-    previousSession = undefined
     releasePreview(preview)
   }
 
@@ -344,8 +345,6 @@ export function createDevToolsService(ports: DevToolsPorts): DevToolsService {
       if (disposed) return
       disposed = true
       toolingGeneration++
-      syncGeneration++
-      previousSession = undefined
       releasePreview(preview)
       void releaseTooling(tooling)
     }

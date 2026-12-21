@@ -529,6 +529,90 @@ test('dumpRenderTree logs the render tree through the correct VM extension', asy
   service.dispose()
 })
 
+test('each tooling generation starts DTD synchronization from a clean state', async () => {
+  const fixture = createDevToolsFixture()
+  const session = createDebugSession()
+  fixture.ports.debugSessions = () => [session]
+  const service = createDevToolsService(fixture.ports)
+
+  await service.ensureTooling()
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(fixture.syncCalls.length, 1)
+  assert.equal(fixture.syncCalls[0].previous, undefined)
+
+  fixture.setClientOpen('tooling-1', false)
+  await service.ensureTooling()
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(fixture.syncCalls.length, 2)
+  assert.equal(fixture.syncCalls[1].toolingId, 'tooling-2')
+  assert.equal(fixture.syncCalls[1].previous, undefined)
+  service.dispose()
+})
+
+test('unchanged debug session is not synchronized again for a log-only refresh', async () => {
+  const fixture = createDevToolsFixture()
+  const session = createDebugSession()
+  fixture.ports.debugSessions = () => [session]
+  const service = createDevToolsService(fixture.ports)
+
+  await service.ensureTooling()
+  await new Promise((resolve) => setImmediate(resolve))
+  await service.syncTooling()
+  await service.syncTooling()
+
+  assert.equal(fixture.syncCalls.length, 1)
+  service.dispose()
+})
+
+test('a stale synchronization cannot update state after tooling replacement', async () => {
+  const fixture = createDevToolsFixture()
+  const session = createDebugSession()
+  fixture.ports.debugSessions = () => [session]
+  const service = createDevToolsService(fixture.ports)
+  await service.ensureTooling()
+  await new Promise((resolve) => setImmediate(resolve))
+
+  let release!: () => void
+  const blocked = new Promise<void>((resolve) => { release = resolve })
+  const first = fixture.toolingStarts[0]
+  first.sync = async (_device, _sessions, _previous, isCurrent) => {
+    await blocked
+    if (isCurrent?.()) fixture.syncCalls.push({ toolingId: first.id, deviceId: 'stale', sessions: [] })
+  }
+  fixture.ports.debugSessions = () => [{ ...session, name: 'changed' }]
+  const stale = service.syncTooling()
+  fixture.setClientOpen('tooling-1', false)
+  await service.ensureTooling()
+  release()
+  await stale
+
+  assert.equal(fixture.syncCalls.some((call) => call.deviceId === 'stale'), false)
+  service.dispose()
+})
+
+test('DTD synchronization failure is retried by the next current notification', async () => {
+  const fixture = createDevToolsFixture()
+  const session = createDebugSession()
+  fixture.ports.debugSessions = () => [session]
+  const service = createDevToolsService(fixture.ports)
+  await service.ensureTooling()
+  await new Promise((resolve) => setImmediate(resolve))
+  const tooling = fixture.toolingStarts[0]
+  let attempts = 0
+  tooling.sync = async (deviceId, sessions) => {
+    attempts++
+    if (attempts === 1) throw new Error('DTD unavailable')
+    fixture.syncCalls.push({ toolingId: tooling.id, deviceId, sessions })
+  }
+  fixture.ports.currentDevice = () => 'phone'
+  await service.syncTooling()
+  await service.syncTooling()
+
+  assert.equal(attempts, 2)
+  assert.equal(fixture.syncCalls.length, 2)
+  service.dispose()
+})
+
 test('dump output rejects VM errors and does not log after the Run is replaced', async () => {
   const fixture = createDevToolsFixture({ vmExtensionData: 'old output' })
   const lines: string[] = []
