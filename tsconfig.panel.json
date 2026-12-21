@@ -1,0 +1,33 @@
+{
+  "compilerOptions": {
+    "strict": true,
+    "noEmit": true,
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "allowImportingTsExtensions": true,
+    "isolatedModules": true,
+    "jsx": "react-jsx",
+    "jsxImportSource": "orca",
+    "lib": ["ES2022", "DOM"],
+    "preserveSymlinks": true,
+    "typeRoots": [".orca/types"],
+    "types": [
+      "orca",
+      "orca-host",
+      "orca-frame",
+      "orca-worker",
+      "orca-services",
+      "orca-testing"
+    ]
+  },
+  "include": [
+    "src/orca-ambient.d.ts",
+    "src/panel.tsx",
+    "src/i18n.ts",
+    "src/config-form.ts",
+    "src/contracts/**/*.ts",
+    "src/presentation/panel/**/*.ts",
+    "src/presentation/panel/**/*.tsx"
+  ]
+}

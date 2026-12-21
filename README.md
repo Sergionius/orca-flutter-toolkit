@@ -160,7 +160,7 @@ orca plugin validate .
 
 The tests check the parsers against real CLI output, `dart format` through the real `dart`, and that the manifest, the worker and the panel agree on command and request names.
 
-Run `npm test` for the worker tests without Orca (or `node --test src/*.test.ts`). Use `orca plugin release-entry .` to check the committed install tree without publishing a release. The repository includes the required Dart grammar directly.
+Run `npm test` for the worker tests without Orca; test files under `src/` are discovered recursively (except the Orca-only `src/panel.test.ts`). Run `npm run typecheck:worker` for the worker typecheck. With the Orca author types available in `.orca/types/`, run `npm run typecheck:panel` for the panel typecheck, or `npm run typecheck` for both. Use `orca plugin release-entry .` to check the committed install tree without publishing a release. The repository includes the required Dart grammar directly.
 
 ## Credits and license
 

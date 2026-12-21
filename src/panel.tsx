@@ -26,14 +26,24 @@ import {
   Tree,
   env,
   host,
-  plugin,
+  plugin as orcaPlugin,
   on,
   read,
   set,
-  type OrcaNode
+  type IconName,
+  type OrcaNode,
+  type TreeItem
 } from 'orca'
 import { resolveLanguage, translate, type Language } from './i18n'
 import { configurationFromForm, emptyForm, formFromEntry, type ConfigForm } from './config-form'
+import type { PluginRequestOptions } from 'orca'
+
+// The worker request names become a shared typed contract in Task 3. Until then, keep the
+// untyped transport at this boundary while preserving strict checking for the panel itself.
+const plugin = orcaPlugin as unknown as {
+  request(name: string, input?: unknown, options?: PluginRequestOptions): Promise<Record<string, any>>
+  on(event: string, handler: (payload: any) => void): { dispose(): void }
+}
 
 type Device = { id: string; name: string; platform: string; platformType?: string | null; emulatorId?: string | null }
 type Emulator = { id: string; name: string; platform: string; platformType?: string | null }
@@ -52,6 +62,7 @@ type Snapshot = {
   logs?: string[]
   canRerun?: boolean
   tests?: TestSnapshot | null
+  logStream?: LogStream | null
   session: { title: string; device: string | null; mode: string; canReload: boolean } | null
 }
 type LaunchConfiguration = {
@@ -95,7 +106,7 @@ type Localizations = { workspaceId: string; packageName: string; template: strin
 
 // DevTools routes in the order of the Dart-Code sidebar (mirrored in run.ts DEVTOOLS_PAGES).
 // `needsSession`: greyed while nothing runs, as in the original.
-const DEVTOOLS_PAGES: { id: string; title: string; icon: string; needsSession?: boolean }[] = [
+const DEVTOOLS_PAGES: { id: string; title: string; icon: IconName; needsSession?: boolean }[] = [
   { id: 'inspector', title: 'Flutter Inspector', icon: 'search', needsSession: true },
   { id: 'performance', title: 'Performance', icon: 'activity' },
   { id: 'cpu-profiler', title: 'CPU Profiler', icon: 'gauge' },
@@ -175,7 +186,7 @@ const avdName = atom('')
 const nativeLogs = atom<{ workspaceId: string; id: string; source: string; lines: string[] } | null>(null)
 const logSearch = atom('')
 // Widget summary tree from the running app; a click on a node opens its source file.
-type WidgetNode = { name: string; state?: string | null; file?: string | null; line?: number | null; column?: number | null; children?: WidgetNode[] }
+type WidgetNode = { name: string; state?: string | null; file?: string | null; line?: number | null; column?: number | null; inside?: boolean; children?: WidgetNode[] }
 type WidgetTreeData = { workspaceId: string | null; truncated: boolean; nodes: number; root: WidgetNode | null }
 const widgetTree = atom<WidgetTreeData | null>(null)
 const widgetSelected = atom<string | null>(null)
@@ -195,7 +206,7 @@ const result = atom<{ tone: 'success' | 'danger'; text: string } | null>(null)
 // Outside a render it only reads the current value.
 function useText() {
   const language = read(lang)
-  return (text: string, vars?: Record<string, string | number>) => translate(text, language, vars)
+  return (text: string, vars?: Record<string, string | number | boolean | null | undefined>) => translate(text, language, vars)
 }
 
 function fail(error: unknown): void {
@@ -221,7 +232,7 @@ function apply(snapshot: Snapshot): void {
   set(logStream, snapshot.logStream ?? null)
 }
 
-async function guarded(work: () => Promise<string | void>): Promise<void> {
+async function guarded(work: () => Promise<string | void | null>): Promise<void> {
   const request = generation
   try {
     const message = await work()
@@ -272,7 +283,7 @@ async function refreshDevices(): Promise<void> {
     const { devices: list, ...snapshot } = await plugin.request('flutter.devices', {}, { timeoutMs: 60000 })
     if (request !== generation) return
     set(devices, list)
-    apply(snapshot)
+    apply(snapshot as Snapshot)
     void refreshProject()
   } catch (error) {
     if (request === generation) fail(error)
@@ -489,7 +500,7 @@ async function loadWorkspace(rescan = false, name?: string) {
     // The worker's id is the one its snapshots and checks use; a folder workspace may not have given
     // the panel one, so it is taken from this fresh answer rather than from the event alone.
     workspaceId = data.workspaceId ?? null
-    apply(data)
+    apply(data as Snapshot)
     if (!data.packageName) return
     void refreshConfigurations()
     void refreshDevices()
@@ -534,7 +545,7 @@ function runTarget() {
   const config = configsList.find((c) => c.name === read(configuration))
   // Flutter lists host platforms even when this package has no matching platform folder.
   // Keep the raw list for "Enable macos/web", but never offer those as runnable devices.
-  const list = read(devices).filter((d) => !read(project).platforms.includes(d.platformType))
+  const list = read(devices).filter((d) => !read(project).platforms.includes(d.platformType ?? ''))
   const current = read(session)
   const preferred = config?.deviceId ?? read(selected)
   const target = list.some((d) => d.id === preferred) ? preferred : null
@@ -640,7 +651,7 @@ function ConfigEditor() {
   }, { timeoutMs: 30000 })
   const showChanges = () => void guarded(async () => {
     const result = await request(true)
-    if (read(editing) === state) change({ preview: result })
+    if (read(editing) === state) change({ preview: result as Editor['preview'] })
     return null
   })
   const write = () => void guarded(async () => {
@@ -723,7 +734,7 @@ const findNode = (nodes: TestNode[], key: string | null): TestNode | null => {
 
 const groupKeys = (nodes: TestNode[]): string[] => nodes.flatMap((node) => (node.children?.length ? [node.key, ...groupKeys(node.children)] : []))
 
-function testTreeItems(nodes: TestNode[], t: (text: string, vars?: Record<string, string | number>) => string, prefix = ''): { key: string; label: string; description?: string; icon?: string; children?: unknown[] }[] {
+function testTreeItems(nodes: TestNode[], t: (text: string, vars?: Record<string, string | number | boolean | null | undefined>) => string, prefix = ''): TreeItem[] {
   return nodes.map((node) => {
     // Test names carry their group prefix; inside the tree the prefix is already above them.
     const label = node.kind === 'test' && prefix && node.name.startsWith(`${prefix} `) ? node.name.slice(prefix.length + 1) : node.name
@@ -789,7 +800,7 @@ function TestsTab() {
       {run?.coverage ? (
         <Collapsible title={t('Coverage') + (run.coverage.percent != null ? ` ${run.coverage.percent}%` : '')}>
           <Stack gap="none">
-            <Text muted size="xs">{t('{hit} of {lines} lines covered', run.coverage)}</Text>
+            <Text muted size="xs">{t('{hit} of {lines} lines covered', { hit: run.coverage.hit, lines: run.coverage.lines })}</Text>
             <List label={t('Coverage by file')}>
               {run.coverage.files.map((file) => (
                 <ListItem key={file.path} title={file.path} description={file.percent == null ? t('No data') : `${file.percent}% · ${file.hit}/${file.lines}`} onPress={() => void openProblem(file.path)} />
@@ -1048,7 +1059,7 @@ function DevToolsTab() {
 }
 
 // Widget tree rows mirror the test tree: stable index-path keys, source location as the description.
-function widgetTreeRows(node: WidgetNode, path: number[] = []): { key: string; label: string; description?: string; icon?: string; children?: unknown[] } {
+function widgetTreeRows(node: WidgetNode, path: number[] = []): TreeItem {
   const key = `w${path.join('.')}`
   const where = node.file ? `${node.file.split(/[\\/]/).pop()}${node.line ? `:${node.line}` : ''}` : ''
   return {
@@ -1076,7 +1087,7 @@ function widgetGroupKeys(node: WidgetNode, path: number[] = [], depth = 0): stri
   return children.length && depth < 2 ? [`w${path.join('.')}`, ...children.flatMap((child, i) => widgetGroupKeys(child, [...path, i], depth + 1))] : []
 }
 
-type Tool = { id: string; title: string; icon: string }
+type Tool = { id: string; title: string; icon: IconName }
 
 // What the Dart-Code extension spreads over the debug toolbar, the palette and the Problems, Testing and
 // Dependencies views. Orca has none of those, so they are grouped here, collapsed, under the Tools tab.

@@ -275,7 +275,7 @@ export function resolveLanguage(locale: string, preference: unknown): Language {
 }
 
 /** `vars` replace `{name}` placeholders after translation. */
-export function translate(text: string, language: Language, vars?: Record<string, string | number>): string {
+export function translate(text: string, language: Language, vars?: Record<string, string | number | boolean | null | undefined>): string {
   const result = language === 'ru' ? (RU[text] ?? text) : text
   if (!vars) return result
   return result.replace(/\{([A-Za-z0-9_]+)\}/g, (match, key: string) => (key in vars ? String(vars[key]) : match))
