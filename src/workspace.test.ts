@@ -88,9 +88,11 @@ test('a stale workspace request never launches Flutter with another workspace pa
     }
   }
   const spawned: unknown[] = []
-  const s = createApplication(orca, () => {}, (file, argv, options) => {
-    spawned.push({ file, argv, options })
-    return Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() })
+  const s = createApplication(orca, () => {}, {
+    spawnFlutter: (file, argv, options) => {
+      spawned.push({ file, argv, options })
+      return Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() })
+    }
   })
   await s.init()
   assert.equal(s.snapshot().workspaceId, 'A')

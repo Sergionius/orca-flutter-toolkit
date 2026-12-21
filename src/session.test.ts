@@ -39,15 +39,19 @@ async function fixture(t, options = {}) {
       if (options.hostCall) return options.hostCall(method, input)
       throw new Error(`Unexpected host method: ${method}`)
     } }
-  }, () => {}, (file, argv) => {
-    if (!options.buildSpawn) {
-      assert.equal(file, 'flutter')
-      assert.ok(argv.includes('--machine'))
-    }
-    const proc = child()
-    children.push(proc)
-    return proc
-  }, null, options.deviceCommands, options.widgetConnect ?? null)
+  }, () => {}, {
+    spawnFlutter: (file, argv) => {
+      if (!options.buildSpawn) {
+        assert.equal(file, 'flutter')
+        assert.ok(argv.includes('--machine'))
+      }
+      const proc = child()
+      children.push(proc)
+      return proc
+    },
+    deviceCommands: options.deviceCommands,
+    widgetConnect: options.widgetConnect ?? null
+  })
   await session.init()
   t.after(() => children.forEach((c) => c.close()))
   return { session, children, root, focus(id) { workspaceId = id; session.focus(id) } }

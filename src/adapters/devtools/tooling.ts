@@ -1,6 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
-import { killTree, startTooling, type ToolingSession } from './dtd.ts'
-import { startPreview } from './preview.ts'
+import { killTree, startTooling, type StartTooling, type ToolingSession } from './dtd.ts'
+import { startPreview, type StartPreview } from './preview.ts'
 import { registerEditor } from './editor.ts'
 import type { EditorRegistration } from '../../application/devtools/editor.ts'
 import { debugSessionPayload, debugSessionTransition, type DebugSession } from '../../domain/devtools/debug-session.ts'
@@ -8,15 +8,18 @@ import type { PreviewSession, StartCancellation, Tooling } from '../../applicati
 
 type Workspace = { id: string; root: string; workspaceRoot: string | null; dart: string }
 
-type ToolingAdapterPorts = {
+export type ToolingAdapterPorts = {
   editor: (workspace: { id: string; path: string }, isCurrent: () => boolean) => EditorRegistration
   addPid: (pid: number | undefined) => void | Promise<void>
   removePid: (pid: number | undefined) => void | Promise<void>
+  startTooling?: StartTooling
+  startPreview?: StartPreview
+  killPreview?: (pid: number | undefined) => void
 }
 
 export function createToolingAdapter(ports: ToolingAdapterPorts) {
   const start = async (workspace: Workspace, cancellation: StartCancellation): Promise<Tooling> => {
-    const session = await startTooling({
+    const session = await (ports.startTooling ?? startTooling)({
       dart: workspace.dart,
       cwd: workspace.root,
       registerPid: ports.addPid,
@@ -87,7 +90,7 @@ export function createToolingAdapter(ports: ToolingAdapterPorts) {
     cancellation: StartCancellation
     spawn?: typeof spawn
   }): Promise<PreviewSession> => {
-    const started = await startPreview(input.workspace.flutter, input.workspace.path, input.tooling.dtdUri, input.tooling.baseUrl, {
+    const started = await (ports.startPreview ?? startPreview)(input.workspace.flutter, input.workspace.path, input.tooling.dtdUri, input.tooling.baseUrl, {
       spawn: input.spawn,
       kill: killTree,
       registerPid: ports.addPid,
@@ -106,7 +109,7 @@ export function createToolingAdapter(ports: ToolingAdapterPorts) {
         stopped = true
         const current = child
         child = null
-        if (current && current.exitCode === null && !current.killed) killTree(current.pid)
+        if (current && current.exitCode === null && !current.killed) (ports.killPreview ?? killTree)(current.pid)
       }
     }
   }

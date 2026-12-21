@@ -3,7 +3,7 @@ import { promisify } from 'node:util'
 import type { OrcaAPI } from './orca-ambient.ts'
 import { isInside } from './domain/projects/analysis.ts'
 import { projectInfo, findProjectFolders, isFlutterProject, projectDirectories, hasPubspec, filePathFromUri, pathExists } from './adapters/node/project-files.ts'
-import { killStale, killTree, pageUrl } from './adapters/devtools/dtd.ts'
+import { killStale, killTree, pageUrl, type StartTooling } from './adapters/devtools/dtd.ts'
 import { vmWsUrl, callExtension, cancelInspect, toggle as toggleVm } from './adapters/devtools/vm.ts'
 import { openOrcaTab, TabUnavailable } from './adapters/orca/tabs.ts'
 export { openOrcaTab, TabUnavailable } from './adapters/orca/tabs.ts'
@@ -63,6 +63,7 @@ import { createDevToolsService, type DevToolsService } from './application/devto
 import { createEditorService } from './application/devtools/editor.ts'
 import { createDebugSessions } from './application/devtools/debug-sessions.ts'
 import { createToolingAdapter } from './adapters/devtools/tooling.ts'
+import type { StartPreview } from './adapters/devtools/preview.ts'
 import type { WorkspaceManager } from './application/session/ports.ts'
 import type { AvailableDevice, SelectedDevice } from './contracts/devices.ts'
 import type { SessionSnapshot } from './contracts/session.ts'
@@ -101,12 +102,21 @@ export type DeviceCommands = {
   killStream?: (pid: number | undefined) => void
 }
 
+export type DevToolsOptions = {
+  startTooling?: StartTooling
+  startPreview?: StartPreview
+  openTab?: typeof openOrcaTab
+  copyUri?: (value: string) => Promise<void>
+  killPreview?: (pid: number | undefined) => void
+}
+
 export type ApplicationOptions = {
   spawnFlutter?: typeof spawn
   onLaunch?: ((run: ManagedRun) => void | Promise<void>) | null
   deviceCommands?: DeviceCommands
   widgetConnect?: unknown
   activity?: ActivityCoordinator
+  devtools?: DevToolsOptions
 }
 
 const commands = createFlutterCommands()
@@ -490,7 +500,10 @@ export function createApplication(
   const toolingAdapter = createToolingAdapter({
     editor: (workspace, isCurrent) => editorService.registration(workspace, isCurrent),
     addPid: (pid) => managedPids.add(pid),
-    removePid: (pid) => managedPids.remove(pid)
+    removePid: (pid) => managedPids.remove(pid),
+    startTooling: options.devtools?.startTooling,
+    startPreview: options.devtools?.startPreview,
+    killPreview: options.devtools?.killPreview
   })
 
   // DevTools application facade. The remaining Run integration is migrated separately.
@@ -499,7 +512,7 @@ export function createApplication(
     currentDevice: () => workspaceManager.preference()?.device?.id ?? null,
     debugSessions: (id) => debugSessions(id),
     startTooling: (ws, cancellation) => toolingAdapter.start(ws, cancellation),
-    openTab: openOrcaTab,
+    openTab: options.devtools?.openTab ?? openOrcaTab,
     pageUrl,
     currentRun: (id) => activeRun(id),
     vm: { callExtension, toggle: async (uri, name) => String(await toggleVm(uri, name)), cancelInspect },
@@ -510,7 +523,7 @@ export function createApplication(
     isInside,
     preview: (input) => toolingAdapter.preview({ ...input, spawn: commandOverrides.spawn }),
     screenshot: (file, root, deviceId) => takeScreenshot(file, root, deviceId),
-    copyUri: (value) => copyToClipboard(value)
+    copyUri: options.devtools?.copyUri ?? ((value) => copyToClipboard(value))
   })
 
   const allProjects = (task: string) => projectsService.allProjects(task)

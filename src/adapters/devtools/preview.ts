@@ -82,3 +82,5 @@ export async function startPreview(
   })()
   return { child, url, root: cwd }
 }
+
+export type StartPreview = typeof startPreview

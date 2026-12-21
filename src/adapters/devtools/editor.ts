@@ -1,9 +1,11 @@
 import { pathToFileURL } from 'node:url'
 import type { EditorRegistration } from '../../application/devtools/editor.ts'
 import type { StartCancellation } from '../../application/devtools/ports.ts'
-import type { ToolingSession } from './dtd.ts'
+import type { DtdClientPort } from './dtd.ts'
 
-export async function registerEditor(session: ToolingSession, registration: EditorRegistration, cancellation?: StartCancellation): Promise<void> {
+type EditorToolingSession = { client: DtdClientPort }
+
+export async function registerEditor(session: EditorToolingSession, registration: EditorRegistration, cancellation?: StartCancellation): Promise<void> {
   const { client } = session
   const methods: Array<[string, (params: Record<string, unknown>) => unknown, unknown?]> = [
     ['getDevices', async () => ({ type: 'GetDevicesResult', ...(await registration.devices()) })],

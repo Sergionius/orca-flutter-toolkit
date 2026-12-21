@@ -141,7 +141,17 @@ type PendingEntry = { resolve: (value: unknown) => void; reject: (error: Error) 
 type HandlerFn = (params: Record<string, unknown>) => unknown
 
 // JSON-RPC 2.0 over a WebSocket. `handlers` answer requests DTD forwards for services we registered.
-export class DtdClient {
+export type DtdClientPort = {
+  readonly open: boolean
+  registerService: (service: string, method: string, handler: HandlerFn, capabilities?: unknown) => Promise<void>
+  postEvent: (kind: string, data?: AnyRecord) => void
+  registerVmService: (uri: string, name: string) => Promise<unknown>
+  unregisterVmService: (uri: string) => Promise<unknown>
+  setWorkspaceRoots: (roots: string[]) => Promise<unknown>
+  close: () => void
+}
+
+export class DtdClient implements DtdClientPort {
   #socket: WebSocket | null
   #next = 1
   #pending = new Map<string, PendingEntry>()
@@ -270,7 +280,7 @@ export class DtdClient {
 }
 
 export type ToolingSession = {
-  client: DtdClient
+  client: DtdClientPort
   dtd: DtdDetails
   baseUrl: string
   stop: () => void
@@ -278,6 +288,14 @@ export type ToolingSession = {
 }
 
 type PidCallback = (pid: number | undefined) => void | Promise<void>
+
+export type StartTooling = (input: {
+  dart: string
+  cwd: string
+  registerPid?: PidCallback
+  unregisterPid?: PidCallback
+  cancellation?: StartCancellation
+}) => Promise<ToolingSession>
 
 // Exit handlers cannot await, but their async storage work must still be observed so a
 // storage failure never becomes an unhandled rejection.
@@ -288,13 +306,7 @@ const notifyPid = (callback: PidCallback | undefined, pid: number | undefined): 
 
 // Starts DTD, connects to it and starts the DevTools server that uses it (`--allow-embedding` lets pages be framed).
 // `dart` is `dart` or `fvm dart`. Returns what is needed to build page urls, and `stop`.
-export async function startTooling({ dart, cwd, registerPid, unregisterPid, cancellation }: {
-  dart: string
-  cwd: string
-  registerPid?: PidCallback
-  unregisterPid?: PidCallback
-  cancellation?: StartCancellation
-}): Promise<ToolingSession> {
+export async function startTooling({ dart, cwd, registerPid, unregisterPid, cancellation }: Parameters<StartTooling>[0]): Promise<ToolingSession> {
   const dtdProcess = spawnUntil<DtdDetails>(`${dart} tooling-daemon --machine`, cwd, parseDtdLine, 30_000, cancellation)
   const dtdPid = dtdProcess.child.pid
   // Register before awaiting storage so an immediate exit cannot precede the cleanup handler.
