@@ -171,6 +171,113 @@ test('Run → DevTools → VM → Restart → Stop uses the public application p
   assert.equal(devtools.toolingStops.length, 1)
 })
 
+test('DevTools resources and Editor callbacks follow workspace and package changes', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'devtools-context-'))
+  t.after(() => rmSync(root, { force: true, recursive: true }))
+  const paths = { A: join(root, 'workspace-a'), B: join(root, 'workspace-b') }
+  for (const path of Object.values(paths)) mkdirSync(path, { recursive: true })
+  writeFileSync(join(paths.A, 'pubspec.yaml'), 'name: app_a\ndependencies:\n  flutter:\n    sdk: flutter\n')
+  mkdirSync(join(paths.A, 'lib'), { recursive: true })
+  writeFileSync(join(paths.A, 'lib', 'main.dart'), 'void main() {}')
+  for (const packageName of ['one', 'two']) {
+    mkdirSync(join(paths.A, 'packages', packageName), { recursive: true })
+    writeFileSync(join(paths.A, 'packages', packageName, 'pubspec.yaml'), `name: ${packageName}\ndependencies:\n  flutter:\n    sdk: flutter\n`)
+  }
+  writeFileSync(join(paths.B, 'pubspec.yaml'), 'name: app_b\ndependencies:\n  flutter:\n    sdk: flutter\n')
+  mkdirSync(join(paths.B, 'lib'), { recursive: true })
+  writeFileSync(join(paths.B, 'lib', 'main.dart'), 'void main() {}')
+  let workspaceId = 'A'
+  const children: ReturnType<typeof child>[] = []
+  const devtools = createDevToolsTestSupport()
+  const workspaces = Object.entries(paths).map(([id, path]) => ({ id, path, hostId: 'local' }))
+  const orca = {
+    storage: { get: async () => null, set: async () => {} },
+    settings: { get: async (key) => key === 'sdkMode' ? 'flutter' : undefined },
+    host: { call: async (method) => {
+      if (method === 'workspace.readContext') return { workspaceId }
+      if (method === 'workspace.list') return { workspaces }
+      throw new Error(`Unexpected host method: ${method}`)
+    } }
+  }
+  const session = createApplication(orca, () => {}, {
+    devtools,
+    spawnFlutter: () => { const proc = child(); children.push(proc); return proc }
+  })
+  await session.init()
+  await session.startRun()
+  const runA = children[0]
+  runA.ready('app-A')
+  runA.event('app.debugPort', { appId: 'app-A', wsUri: 'http://127.0.0.1:1234/a/' })
+  await session.openSidebar()
+  await session.widgetPreview()
+  assert.equal(devtools.toolingSessions.length, 1)
+  assert.equal(devtools.previewChildren.length, 1)
+  const oldEditorDevices = devtools.dtds[0].handlers.get('Editor.getDevices')!
+
+  workspaceId = 'B'
+  session.focus('B')
+  await session.context()
+  await flush()
+  assert.equal(devtools.toolingStops.length, 1)
+  assert.deepEqual(devtools.previewKills, [7200])
+  assert.equal(devtools.dtds[0].closeCount, 1)
+  assert.equal(runA.sent.some((frame) => frame.method === 'app.stop'), false)
+  assert.equal(devtools.toolingSessions.length, 1)
+  await assert.rejects(() => oldEditorDevices({}), /Workspace changed/)
+
+  await session.openSidebar()
+  assert.equal(devtools.toolingSessions.length, 2)
+  assert.notEqual(devtools.toolingSessions[0].client, devtools.toolingSessions[1].client)
+  assert.equal(devtools.dtds[1].events.some(({ kind }) => kind === 'debugSessionStarted'), false)
+
+  workspaceId = 'A'
+  session.focus('A')
+  await session.context()
+  assert.equal(session.snapshot().session?.device, 'app-A')
+  await session.openSidebar()
+  await flush()
+  await flush()
+  assert.equal(devtools.toolingSessions.length, 3)
+  assert.ok(devtools.dtds[2].events.some(({ kind }) => kind === 'debugSessionStarted'))
+  const oldPackageEditorDevices = devtools.dtds[2].handlers.get('Editor.getDevices')!
+
+  const stop = session.control('stop')
+  await flush()
+  runA.reply(true)
+  runA.event('app.stop', { appId: 'app-A' })
+  runA.close()
+  await stop
+  await session.selectPackage('packages/one', 'A')
+  await session.widgetPreview()
+  const previewBeforePackageChange = devtools.previewChildren.length
+  await session.selectPackage('packages/two', 'A')
+  assert.equal(devtools.previewKills.length, 2)
+  assert.equal(devtools.previewChildren.length, previewBeforePackageChange)
+  await assert.rejects(() => oldPackageEditorDevices({}), /Workspace changed/)
+  await session.selectPackage('packages/one', 'A')
+  await session.openSidebar()
+  const toolingCount = devtools.toolingSessions.length
+  await session.selectPackage('packages/one', 'A')
+  assert.equal(devtools.toolingSessions.length, toolingCount)
+
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => { release = resolve })
+  devtools.delayTooling(gate)
+  workspaceId = 'B'
+  session.focus('B')
+  await session.context()
+  const openedBeforePending = devtools.openedTabs.length
+  const pending = session.openSidebar()
+  await new Promise((resolve) => setImmediate(resolve))
+  workspaceId = 'A'
+  session.focus('A')
+  await session.context()
+  release()
+  await assert.rejects(pending, /changed|cancelled|disposed/)
+  assert.equal(devtools.openedTabs.length, openedBeforePending)
+  session.dispose()
+})
+
 test('DevTools can open before Run and Run remains independent when DevTools is absent', async (t) => {
   const devtools = createDevToolsTestSupport()
   const first = await fixture(t, { devtools })

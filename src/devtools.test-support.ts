@@ -29,6 +29,7 @@ export type FakeDtdClient = DtdClientPort & {
 
 export type DevToolsTestSupport = DevToolsOptions & {
   dtd: FakeDtdClient
+  dtds: FakeDtdClient[]
   toolingSessions: ToolingSession[]
   previewChildren: FakeChild[]
   toolingStops: number[]
@@ -36,6 +37,7 @@ export type DevToolsTestSupport = DevToolsOptions & {
   operations: string[]
   openedTabs: Array<{ url: string; options: { split?: string; worktree?: string | null; title?: string } }>
   copiedUris: string[]
+  delayTooling: (gate: Promise<void>) => void
 }
 
 function fakeChild(pid: number): FakeChild {
@@ -83,6 +85,7 @@ function createFakeDtdClient(): FakeDtdClient {
 
 export function createDevToolsTestSupport(): DevToolsTestSupport {
   const dtd = createFakeDtdClient()
+  const dtds = [dtd]
   const toolingSessions: ToolingSession[] = []
   const previewChildren: FakeChild[] = []
   const toolingStops: number[] = []
@@ -90,15 +93,19 @@ export function createDevToolsTestSupport(): DevToolsTestSupport {
   const operations: string[] = []
   const openedTabs: DevToolsTestSupport['openedTabs'] = []
   const copiedUris: string[] = []
+  let toolingGate: Promise<void> | undefined
   const startTooling: StartTooling = async ({ cancellation }) => {
+    if (toolingGate) await toolingGate
     if (cancellation?.cancelled) throw new Error('DevTools startup cancelled')
     const index = toolingSessions.length
+    const client = index === 0 ? dtd : createFakeDtdClient()
+    dtds[index] = client
     const session: ToolingSession = {
-      client: dtd,
-      dtd: { uri: 'ws://127.0.0.1:4040/dtd', secret: 'test-secret' },
-      baseUrl: 'http://127.0.0.1:4041/',
+      client,
+      dtd: { uri: `ws://127.0.0.1:${4040 + index}/dtd`, secret: 'test-secret' },
+      baseUrl: `http://127.0.0.1:${4041 + index}/`,
       pids: [7000 + index, 7100 + index],
-      stop: () => { toolingStops.push(index); operations.push(`tooling:stop:${index}`); dtd.close() }
+      stop: () => { toolingStops.push(index); operations.push(`tooling:stop:${index}`); client.close() }
     }
     toolingSessions.push(session)
     return session
@@ -106,10 +113,11 @@ export function createDevToolsTestSupport(): DevToolsTestSupport {
   const startPreview: StartPreview = async (_flutter, cwd, _dtdUri, _devToolsUrl) => {
     const child = fakeChild(7200 + previewChildren.length)
     previewChildren.push(child)
-    return { child: child as never as ChildProcessWithoutNullStreams, url: 'http://127.0.0.1:4042/', root: cwd }
+    return { child: child as never as ChildProcessWithoutNullStreams, url: `http://127.0.0.1:${4042 + previewChildren.length - 1}/`, root: cwd }
   }
   return {
     dtd,
+    dtds,
     toolingSessions,
     previewChildren,
     toolingStops,
@@ -117,6 +125,7 @@ export function createDevToolsTestSupport(): DevToolsTestSupport {
     operations,
     openedTabs,
     copiedUris,
+    delayTooling(gate) { toolingGate = gate },
     startTooling,
     startPreview,
     killPreview(pid) { if (typeof pid === 'number') { previewKills.push(pid); operations.push(`preview:stop:${pid}`) } },
