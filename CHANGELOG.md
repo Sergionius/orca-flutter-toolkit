@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.4.0
+
+- **TypeScript**: the whole worker and CLI are migrated from plain `.mjs` to typechecked TypeScript (strict, erasable syntax only, loaded by Orca's plugin host natively — no build step, no runtime dependencies). The panel stays host-transpiled TSX. No behavior changes; the same 130 worker tests and the Orca test suite cover the migration, now run via `npm ci` + `npm test` on Node 24.
+
 ## 1.3.1
 
 - Fix Flutter SDK discovery when Orca's worker does not inherit the terminal's PATH. An optional SDK root setting takes precedence over `FLUTTER_ROOT`, PATH and common local installs; invalid paths report an actionable error. Preserve FVM pins and pass SDK paths with spaces as a single executable argument for run, build and test.

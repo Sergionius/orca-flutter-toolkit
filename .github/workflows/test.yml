@@ -23,4 +23,5 @@ jobs:
             echo 'Orca cannot install symlinks or submodules.' >&2
             exit 1
           fi
-      - run: node --test src/*.test.mjs
+      - run: npm ci
+      - run: npm test

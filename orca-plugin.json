@@ -4,7 +4,7 @@
   "execution": "trusted-worker",
   "id": "flutter-toolkit",
   "name": "Flutter Toolkit",
-  "version": "1.3.1",
+  "version": "1.4.0",
   "description": "Run Flutter apps per workspace, hot reload or restart, inspect with DevTools, build locally and connect coding agents.",
   "author": {
     "name": "Sergio Malkin (Sergionius)"
@@ -19,7 +19,7 @@
     "orca": ">=1.4.259"
   },
   "pluginApi": 1,
-  "main": "main.mjs",
+  "main": "main.ts",
   "capabilities": [
     {
       "kind": "workspace:read"

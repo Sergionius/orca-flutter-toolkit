@@ -4,6 +4,9 @@
 .orca/
 .DS_Store
 
+# npm (dev tooling only: typescript, @types/node — the plugin has no runtime deps)
+node_modules/
+
 /AGENTS.md
 /docs/backlog/
 /docs/plans/

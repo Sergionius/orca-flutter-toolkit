@@ -93,7 +93,7 @@ type PubPackage = { name: string; dev: boolean; current: string | null; upgradab
 type Problem = { severity: string; file: string; line: number; message: string; display: string }
 type Localizations = { workspaceId: string; packageName: string; template: string | null; notice: string | null; locales: { file: string; locale: string; total: number; missing: string[]; error?: string }[] }
 
-// DevTools routes in the order of the Dart-Code sidebar (mirrored in run.mjs DEVTOOLS_PAGES).
+// DevTools routes in the order of the Dart-Code sidebar (mirrored in run.ts DEVTOOLS_PAGES).
 // `needsSession`: greyed while nothing runs, as in the original.
 const DEVTOOLS_PAGES: { id: string; title: string; icon: string; needsSession?: boolean }[] = [
   { id: 'inspector', title: 'Flutter Inspector', icon: 'search', needsSession: true },
