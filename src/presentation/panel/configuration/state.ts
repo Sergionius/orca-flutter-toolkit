@@ -12,6 +12,12 @@ export type ConfigEditorState = {
 }
 
 export const editing = atom<ConfigEditorState | null>(null)
+export const launchText = atom<string | null>(null)
+
+export function resetConfigurationState(): void {
+  set(editing, null)
+  set(launchText, null)
+}
 
 export function openConfigurationEditor(originalName: string | null, entry: LaunchConfiguration | null, formFromEntry: (entry: LaunchConfiguration | null) => ConfigForm, expected: string | null): void {
   set(editing, { originalName, form: formFromEntry(entry), expected, preview: null, removing: false })

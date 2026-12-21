@@ -1,20 +1,19 @@
 // The worker owns session state. The panel only keeps transient UI choices for this workspace.
 import {
-  atom, Badge, Button, Callout, Checkbox, CodeView, Input, Link, Select, shell, Collapsible, Heading, IconButton, List, ListItem, Row, Stack, Tab, Tabs, Text, Textarea, Tree, env, plugin as orcaPlugin, on, read, set, type TreeItem
+  Badge, Button, Callout, Checkbox, CodeView, Input, Link, Select, shell, Collapsible, Heading, IconButton, List, ListItem, Row, Stack, Tab, Tabs, Text, Textarea, Tree, env, plugin as orcaPlugin, on, read, set, type TreeItem
 } from 'orca'
-import { status, progress, runError, logLines, mode, build, canRerun, session, logStream, applySessionSnapshot } from './presentation/panel/state/session.ts'
-import { packages, projectNames, activePackage, devices, emulators, selected, project, configuration, configs, resetWorkspaceState } from './presentation/panel/state/workspace.ts'
+import { status, progress, runError, logLines, mode, build, canRerun, session, logStream, applySessionSnapshot, resetSessionState } from './presentation/panel/state/session.ts'
+import { packages, projectNames, activePackage, devices, emulators, selected, project, configuration, configs, resetWorkspaceState, applyWorkspaceSnapshot, workspace, requests } from './presentation/panel/state/workspace.ts'
 import { language as lang } from './presentation/panel/state/settings.ts'
 import { tab } from './presentation/panel/state/navigation.ts'
-import { pending, result, fallback } from './presentation/panel/state/operations.ts'
-import { resetSessionState } from './presentation/panel/state/session.ts'
+import { pending, result, fallback, resetOperationsState } from './presentation/panel/state/operations.ts'
 import { loadPanelSettings } from './presentation/panel/actions/settings.ts'
 import { createCommandActions } from './presentation/panel/actions/commands.ts'
 import { text as panelText } from './presentation/panel/shared/language.ts'
-import { configurationFromForm, emptyForm, formFromEntry, type ConfigForm } from './presentation/panel/configuration/form'
+import { formFromEntry } from './presentation/panel/configuration/form'
 import { Header as PanelHeader } from './presentation/panel/components/Header.tsx'
 import { RunTab as PanelRunTab } from './presentation/panel/tabs/RunTab.tsx'
-import { editing as panelEditing, openConfigurationEditor } from './presentation/panel/configuration/state.ts'
+import { launchText, openConfigurationEditor, resetConfigurationState } from './presentation/panel/configuration/state.ts'
 import { createConfigurationActions } from './presentation/panel/actions/configuration.ts'
 import { loadSdkInfo } from './presentation/panel/actions/sdk.ts'
 import { createDevToolsActions } from './presentation/panel/actions/devtools.ts'
@@ -24,13 +23,13 @@ import { DevToolsTab } from './presentation/panel/tabs/DevToolsTab.tsx'
 import { ToolsTab } from './presentation/panel/tabs/ToolsTab.tsx'
 import { ProblemsTab } from './presentation/panel/tabs/ProblemsTab.tsx'
 import { SettingsTab } from './presentation/panel/tabs/SettingsTab.tsx'
-import { widgetSelected, widgetExpanded } from './presentation/panel/state/devtools.ts'
-import { nativeLogs, logSearch, sdkInfoData } from './presentation/panel/state/tools.ts'
-import { problems, problemLevel } from './presentation/panel/state/problems.ts'
-import { gpsPreset, avdImages, avdImage, avdName } from './presentation/panel/state/device.ts'
-import { buildKind, buildOptions, buildHistory, signing, availableKinds, buildKindLabel, releaseTarget } from './presentation/panel/state/build.ts'
-import { tests, testFiles, coverageWanted, testDevice, testSelected, testExpanded } from './presentation/panel/state/testing.ts'
-import { pub, pubLoading, pubSelected, pubAddName, pubAddDev, localizations, type PubPackage } from './presentation/panel/state/packages.ts'
+import { resetDevToolsState } from './presentation/panel/state/devtools.ts'
+import { sdkInfoData, resetToolsState } from './presentation/panel/state/tools.ts'
+import { resetProblemsState } from './presentation/panel/state/problems.ts'
+import { gpsPreset, avdImages, avdImage, avdName, resetDeviceState } from './presentation/panel/state/device.ts'
+import { buildKind, resetBuildState } from './presentation/panel/state/build.ts'
+import { tests, resetTestingState } from './presentation/panel/state/testing.ts'
+import { pub, pubLoading, resetPackageState } from './presentation/panel/state/packages.ts'
 import { createBuildActions } from './presentation/panel/actions/build.ts'
 import { createTestingActions } from './presentation/panel/actions/testing.ts'
 import { createPackageActions } from './presentation/panel/actions/packages.ts'
@@ -56,21 +55,9 @@ type Emulator = AvailableEmulator
 type Build = BuildSnapshot
 type Snapshot = SessionSnapshot
 type LaunchListing = { workspaceId?: string; configurations?: LaunchConfiguration[]; selected?: string | null; text?: string | null }
-// What the editor shows of the file it will change; `expected` goes back to the worker unchanged.
-type Editor = {
-  originalName: string | null
-  form: ConfigForm
-  expected: string | null
-  preview: { text: string; jsonc: boolean; created: boolean; count: number; linked?: boolean; linkTarget?: string | null } | null
-  removing: boolean
-}
 type Project = ProjectSnapshot
 
 const building = () => ['building', 'cancelling'].includes(read(build)?.state ?? '')
-const launchText = atom<string | null>(null)
-const editing = atom<Editor | null>(null)
-let workspaceId: string | null = null
-let generation = 0
 
 // Every component reads the language it renders in, so a change redraws the whole panel.
 // Outside a render it only reads the current value.
@@ -84,111 +71,105 @@ function fail(error: unknown): void {
   set(result, { tone: 'danger', text: text.replace(/(?:https?|wss?):\/\/\S+/g, '[link]').slice(0, 1500) })
 }
 
-function apply(snapshot: Snapshot): void {
-  if (snapshot.workspaceId !== workspaceId) return
-  set(packages, snapshot.projects)
-  set(projectNames, snapshot.projectNames ?? {})
-  set(activePackage, snapshot.packageName)
-  set(selected, snapshot.device?.id ?? null)
-  set(configuration, snapshot.configuration ?? null)
+function apply(snapshot: Snapshot, deviceList?: Device[]): void {
+  if (!applyWorkspaceSnapshot(snapshot, workspace.get(), deviceList)) return
   set(tests, snapshot.tests ?? null)
-  applySessionSnapshot(snapshot, workspaceId, () => workspaceId)
+  applySessionSnapshot(snapshot, workspace.get(), workspace.get)
 }
 
 async function guarded(work: () => Promise<string | void | null>): Promise<void> {
-  const request = generation
+  const request = requests.get()
   try {
     const message = await work()
-    if (request === generation) set(result, message ? { tone: 'success', text: message } : null)
+    if (requests.current(request)) set(result, message ? { tone: 'success', text: message } : null)
   } catch (error) {
-    if (request === generation) fail(error)
+    if (requests.current(request)) fail(error)
   }
 }
 
 // 120 s is the longest a request may wait: Pub Get for All Projects and starting DevTools take longer than the 30 s default.
 
-const commands = createCommandActions(rpc, () => generation, guarded, () => workspaceId)
+const commands = createCommandActions(rpc, requests.get, guarded, workspace.get)
 const act = (id: string) => commands.run(id)
 
 async function selecting(action: () => Promise<void>) {
-  const request = generation
+  const request = requests.get()
   set(pending, true)
-  try { await action() } finally { if (request === generation) set(pending, false) }
+  try { await action() } finally { if (requests.current(request)) set(pending, false) }
 }
 
 // Platform types of the devices and emulators decide which "Enable <platform>" rows show (Dart-Code device_manager.ts).
 async function refreshProject(): Promise<void> {
-  const request = generation
+  const request = requests.get()
   try {
     const types = [...read(devices).map((d) => d.platformType), ...read(emulators).map((e) => e.platformType)].filter((type): type is string => Boolean(type))
     const data = await rpc.request('flutter.project', { platformTypes: types }, { timeoutMs: 30000 })
-    if (request === generation) set(project, data)
+    if (requests.current(request)) set(project, data)
   } catch (error) {
-    if (request === generation) fail(error)
+    if (requests.current(request)) fail(error)
   }
 }
 
 async function refreshDevices(): Promise<void> {
-  const request = generation
+  const request = requests.get()
   try {
     const { devices: list, ...snapshot } = await rpc.request('flutter.devices', {}, { timeoutMs: 60000 })
-    if (request !== generation) return
-    set(devices, list)
-    apply(snapshot as Snapshot)
+    if (!requests.current(request)) return
+    apply(snapshot as Snapshot, list)
     void refreshProject()
   } catch (error) {
-    if (request === generation) fail(error)
+    if (requests.current(request)) fail(error)
   }
 }
 
 async function refreshEmulators(): Promise<void> {
-  const request = generation
+  const request = requests.get()
   try {
     const { emulators: list } = await rpc.request('flutter.emulators', {}, { timeoutMs: 60000 })
-    if (request !== generation) return
+    if (!requests.current(request)) return
     set(emulators, list as Emulator[])
     void refreshProject()
   } catch (error) {
-    if (request === generation) fail(error)
+    if (requests.current(request)) fail(error)
   }
 }
 
 // The Dart and Flutter entries of .vscode/launch.json, as the Dart-Code extension lists them.
 function applyLaunch(found: LaunchListing): void {
-  if (found.workspaceId && found.workspaceId !== workspaceId) return
+  if (found.workspaceId && found.workspaceId !== workspace.get()) return
   set(configs, found.configurations ?? [])
   set(configuration, found.selected ?? null)
   set(launchText, found.text ?? null)
 }
 
 async function refreshConfigurations(): Promise<void> {
-  const request = generation
+  const request = requests.get()
   try {
     const found = await rpc.request('flutter.launchConfigurations', {}, { timeoutMs: 30000 })
-    if (request !== generation) return
+    if (!requests.current(request)) return
     applyLaunch(found)
   } catch (error) {
-    if (request === generation) fail(error)
+    if (requests.current(request)) fail(error)
   }
 }
 
 const pickConfiguration = (name: string) =>
   guarded(async () => {
-    const message = (await rpc.request('flutter.selectConfiguration', { name, workspaceId }, { timeoutMs: 30000 })).message
+    const message = (await rpc.request('flutter.selectConfiguration', { name, workspaceId: workspace.get() }, { timeoutMs: 30000 })).message
     void refreshConfigurations()
     return message
   })
 
 const pick = (id: string) =>
-  guarded(async () => (await rpc.request('flutter.selectDevice', { id, workspaceId }, { timeoutMs: 60000 })).message)
+  guarded(async () => (await rpc.request('flutter.selectDevice', { id, workspaceId: workspace.get() }, { timeoutMs: 60000 })).message)
 
 // Starts the emulator or simulator, then looks for the new device while it boots.
 const launchEmulator = (id: string) =>
   guarded(async () => {
     const message = (await rpc.request('flutter.launchEmulator', { id })).message
-    const request = generation
+    const request = requests.get()
     if (typeof setTimeout === 'function') for (const seconds of [15, 30, 60]) setTimeout(() => {
-      if (request === generation && read(activePackage)) void refreshDevices()
+      if (requests.current(request) && read(activePackage)) void refreshDevices()
     }, seconds * 1000)
     return message
   })
@@ -206,60 +187,42 @@ async function loadSettings() {
   await loadPanelSettings(env.locale)
 }
 
-const buildActions = createBuildActions(rpc, () => workspaceId, () => generation, guarded, fail)
-const testingActions = createTestingActions(rpc, () => workspaceId, () => generation, guarded, fail)
-const packageActions = createPackageActions(rpc, () => workspaceId, () => generation, guarded, fail)
-const devToolsActions = createDevToolsActions(rpc, () => generation, () => workspaceId, guarded)
-const toolsActions = createToolsActions(rpc, () => generation, () => workspaceId, () => read(selected), guarded)
-const problemActions = createProblemActions(rpc, () => generation, guarded, (text, vars) => panelText(read(lang), text, vars as Record<string, string | number | boolean | null | undefined>), async (file) => { await openProblem(file) })
+const buildActions = createBuildActions(rpc, workspace.get, requests.get, guarded, fail)
+const testingActions = createTestingActions(rpc, workspace.get, requests.get, guarded, fail)
+const packageActions = createPackageActions(rpc, workspace.get, requests.get, guarded, fail)
+const devToolsActions = createDevToolsActions(rpc, requests.get, workspace.get, guarded)
+const toolsActions = createToolsActions(rpc, requests.get, workspace.get, () => read(selected), guarded)
+const problemActions = createProblemActions(rpc, requests.get, guarded, (text, vars) => panelText(read(lang), text, vars as Record<string, string | number | boolean | null | undefined>), async (file) => { await openProblem(file) })
 const loadBuildOptions = buildActions.loadBuildOptions
 const loadSigning = buildActions.loadSigning
 const loadPackages = packageActions.loadPackages
 const refreshTests = testingActions.refreshTests
 
 async function loadWorkspace(rescan = false, name?: string) {
-  const request = ++generation
+  const request = requests.next()
   resetWorkspaceState()
   resetSessionState()
   set(mode, '')
-  set(buildKind, 'apk:debug')
+  resetBuildState()
   set(build, null)
-  set(pending, false)
-  set(editing, null)
-  set(panelEditing, null)
-  set(launchText, null)
-  set(signing, {})
-  set(buildOptions, null)
-  set(buildHistory, [])
-  set(gpsPreset, null)
-  set(avdImages, null)
-  set(avdImage, '')
-  set(avdName, '')
-  set(nativeLogs, null)
-  set(logSearch, '')
-  set(tests, null)
-  set(testFiles, [])
-  set(testSelected, null)
-  set(testExpanded, [])
-  set(testDevice, '')
-  set(pub, null)
-  set(pubSelected, null)
-  set(localizations, null)
+  resetOperationsState()
+  resetConfigurationState()
+  resetDeviceState()
+  resetToolsState()
+  resetDevToolsState()
+  resetTestingState()
+  resetPackageState()
   set(packages, null)
   set(projectNames, {})
   set(activePackage, null)
-  set(configs, [])
   set(project, { platforms: [], extensions: [] })
-  set(problems, null)
-  set(problemLevel, 'all')
-  set(result, null)
-  set(fallback, null)
+  resetProblemsState()
   try {
-    const data = name ? await rpc.request('flutter.selectPackage', { name, workspaceId: workspaceId ?? '' }) : await rpc.request('flutter.context', { rescan })
-    if (request !== generation) return
+    const data = name ? await rpc.request('flutter.selectPackage', { name, workspaceId: workspace.get() ?? '' }) : await rpc.request('flutter.context', { rescan })
+    if (!requests.current(request)) return
     // The worker's id is the one its snapshots and checks use; a folder workspace may not have given
     // the panel one, so it is taken from this fresh answer rather than from the event alone.
-    workspaceId = data.workspaceId ?? null
+    workspace.set(data.workspaceId ?? null)
     apply(data as Snapshot)
     if (!data.packageName) return
     void refreshConfigurations()
@@ -267,7 +230,7 @@ async function loadWorkspace(rescan = false, name?: string) {
     void refreshEmulators()
     void refreshTests()
   } catch (error) {
-    if (request !== generation) return
+    if (!requests.current(request)) return
     set(packages, [])
     fail(error)
   }
@@ -276,23 +239,22 @@ async function loadWorkspace(rescan = false, name?: string) {
 /** Runs once before the first render; what it pushes to `subscriptions` ends with the panel. */
 export function setup(ctx: { subscriptions: unknown[] }): void {
   // A components panel can remount in the same JS module after the sidebar is hidden.
-  workspaceId = null
-  generation++
+  workspace.set(null)
+  requests.next()
   void loadSettings()
   ctx.subscriptions.push(plugin.on('flutter.state', (payload) => apply(payload as Snapshot)))
   ctx.subscriptions.push(on('workspace.changed', ({ context }) => {
     const id = context?.workspaceId ?? null
-    if (id === workspaceId && id !== null) return
+    if (id === workspace.get() && id !== null) return
     // With no id (a folder workspace, or no workspace focused) the worker says which one it acts on.
-    workspaceId = id
+    workspace.set(id)
     set(configuration, null)
     set(devices, [])
     set(emulators, [])
     set(selected, null)
     set(session, null)
-    set(sdkInfoData, null)
-    set(widgetSelected, null)
-    set(widgetExpanded, [])
+    resetToolsState()
+    resetDevToolsState()
     void loadWorkspace()
   }))
 }
@@ -323,7 +285,7 @@ export default function Panel() {
   const area = read(tab)
   const side = area === 'problems' || area === 'settings' || area === 'packages' ? area : null
   const changeTab = (v: string) => { set(tab, v); if (v === 'build') { void loadSigning(read(buildKind)); void loadBuildOptions() } }
-  const configurationActions = createConfigurationActions(rpc, () => workspaceId, guarded, (listing) => applyLaunch(listing as LaunchListing))
+  const configurationActions = createConfigurationActions(rpc, workspace.get, guarded, (listing) => applyLaunch(listing as LaunchListing))
   if (!roots) return <Text muted>{t('Checking for Flutter projects…')}</Text>
   if (!roots.length) return (
     <Stack gap="sm">
@@ -348,13 +310,13 @@ export default function Panel() {
         /* Two short rows instead of one long strip: five tabs in Russian did not fit the narrow sidebar. */
         <Stack gap="none">
         <Tabs label={t('Flutter areas')} value={['run', 'build', 'tests'].includes(area) ? area : ''} onChange={changeTab}>
-          <Tab value="run" label={t('Run')}><PanelRunTab configActions={configurationActions} t={t} act={act} selectConfiguration={(name) => { set(mode, ''); void selecting(() => pickConfiguration(name)) }} selectDevice={(id) => void selecting(() => pick(id))} openEditor={(name, entry) => openConfigurationEditor(name, entry, formFromEntry, read(launchText))} devices={{ t, guarded, enablePlatform: (platform) => void enablePlatform(platform), launchEmulator: (id) => void launchEmulator(id), loadImages: () => void guarded(async () => { const found = await rpc.request('flutter.androidImages', {}, { timeoutMs: 30000 }); set(avdImages, found.images); if (!found.images.some((image: { id: string }) => image.id === read(avdImage))) set(avdImage, found.images[0]?.id ?? ''); return null }), prepareAvd: () => void guarded(async () => { const reply = await rpc.request('flutter.prepareAvd', { workspaceId, name: read(avdName), image: read(avdImage) }); return typeof reply === 'string' ? reply : reply.message }), setGps: () => void guarded(async () => { const id = read(selected); const preset = read(gpsPreset); if (id && preset) { await rpc.request('flutter.setGps', { workspaceId, id, preset }); set(gpsPreset, null) } return null }) }} /></Tab>
+          <Tab value="run" label={t('Run')}><PanelRunTab configActions={configurationActions} t={t} act={act} selectConfiguration={(name) => { set(mode, ''); void selecting(() => pickConfiguration(name)) }} selectDevice={(id) => void selecting(() => pick(id))} openEditor={(name, entry) => openConfigurationEditor(name, entry, formFromEntry, read(launchText))} devices={{ t, guarded, enablePlatform: (platform) => void enablePlatform(platform), launchEmulator: (id) => void launchEmulator(id), loadImages: () => void guarded(async () => { const found = await rpc.request('flutter.androidImages', {}, { timeoutMs: 30000 }); set(avdImages, found.images); if (!found.images.some((image: { id: string }) => image.id === read(avdImage))) set(avdImage, found.images[0]?.id ?? ''); return null }), prepareAvd: () => void guarded(async () => { const reply = await rpc.request('flutter.prepareAvd', { workspaceId: workspace.get(), name: read(avdName), image: read(avdImage) }); return typeof reply === 'string' ? reply : reply.message }), setGps: () => void guarded(async () => { const id = read(selected); const preset = read(gpsPreset); if (id && preset) { await rpc.request('flutter.setGps', { workspaceId: workspace.get(), id, preset }); set(gpsPreset, null) } return null }) }} /></Tab>
           <Tab value="build" label={t('Build')}><PanelBuildTab t={t} actions={buildActions} /></Tab>
           <Tab value="tests" label={t('Tests')}><PanelTestsTab t={t} actions={testingActions} openFile={(file) => void openProblem(file)} /></Tab>
         </Tabs>
         <Tabs label={t('More areas')} value={['devtools', 'tools'].includes(area) ? area : ''} onChange={changeTab}>
-          <Tab value="devtools" label="DevTools"><DevToolsTab t={t} workspaceId={workspaceId} openPage={(page) => page ? openDevTools(page) : act('openDevTools')} loadWidgetTree={devToolsActions.loadWidgetTree} openFile={(file) => void openProblem(file)} guarded={guarded} /></Tab>
-          <Tab value="tools" label={t('Tools')}><ToolsTab t={t} run={act} packageActions={packageActions} loadSdkInfo={loadSdkInfo(rpc, () => generation, () => workspaceId, (value) => set(sdkInfoData, value), fail)} actions={toolsActions} workspaceId={workspaceId} /></Tab>
+          <Tab value="devtools" label="DevTools"><DevToolsTab t={t} workspaceId={workspace.get()} openPage={(page) => page ? openDevTools(page) : act('openDevTools')} loadWidgetTree={devToolsActions.loadWidgetTree} openFile={(file) => void openProblem(file)} guarded={guarded} /></Tab>
+          <Tab value="tools" label={t('Tools')}><ToolsTab t={t} run={act} packageActions={packageActions} loadSdkInfo={loadSdkInfo(rpc, requests.get, workspace.get, (value) => set(sdkInfoData, value), fail)} actions={toolsActions} workspaceId={workspace.get()} /></Tab>
         </Tabs>
         </Stack>
       )}

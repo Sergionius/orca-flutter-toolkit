@@ -1,4 +1,4 @@
-import { atom } from 'orca'
+import { atom, set } from 'orca'
 import type { BuildOption, BuildHistoryEntry } from '../../../contracts/build.ts'
 import type { SigningCheck } from '../../../contracts/quality.ts'
 
@@ -6,6 +6,13 @@ export const buildKind = atom('apk:debug')
 export const signing = atom<Record<string, { workspaceId: string | null; checks: SigningCheck[] }>>({})
 export const buildOptions = atom<BuildOption[] | null>(null)
 export const buildHistory = atom<BuildHistoryEntry[]>([])
+
+export function resetBuildState(): void {
+  set(buildKind, 'apk:debug')
+  set(signing, {})
+  set(buildOptions, null)
+  set(buildHistory, [])
+}
 
 export const releaseTarget = (kind: string) => (kind.endsWith(':release') ? kind.split(':')[0] : '')
 export const targetLabel = (target: string, t: (text: string) => string): string => {
@@ -23,4 +30,3 @@ export const buildKindLabel = (kind: string, t: (text: string) => string) => {
   const [target, mode] = kind.split(':')
   return `${targetLabel(target, t)} · ${t(mode.charAt(0).toUpperCase() + mode.slice(1))}`
 }
-
