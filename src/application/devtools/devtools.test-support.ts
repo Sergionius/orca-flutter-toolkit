@@ -24,6 +24,7 @@ export type DevToolsFixtureOptions = {
   previewStart?: 'immediate' | 'controlled'
   openTabError?: Error
   pageUrlResult?: string | null
+  vmExtensionData?: unknown
 }
 
 export type DevToolsFixture = {
@@ -55,6 +56,7 @@ export type DevToolsFixture = {
   setCurrentRun: (run: ReturnType<DevToolsPorts['currentRun']>) => void
   syncCalls: Array<{ toolingId: string; deviceId: string | null; sessions: DebugSession[]; previous?: DebugSession }>
   stopOrder: string[]
+  vmCalls: Array<{ uri: string; method: string; params?: Record<string, unknown> }>
 }
 
 function deferred<T>(): Deferred<T> {
@@ -98,6 +100,7 @@ export function createDevToolsFixture(options: DevToolsFixtureOptions = {}): Dev
   const tabs: DevToolsFixture['tabs'] = []
   const copiedUris: string[] = []
   const stopOrder: string[] = []
+  const vmCalls: DevToolsFixture['vmCalls'] = []
 
   const toolingById = new Map<string, FakeTooling>()
   const previewById = new Map<string, FakePreview>()
@@ -178,7 +181,10 @@ export function createDevToolsFixture(options: DevToolsFixtureOptions = {}): Dev
     },
     pageUrl: (base, page) => options.pageUrlResult === undefined ? `${base}${page}` : options.pageUrlResult,
     vm: {
-      callExtension: async () => ({ data: '' }),
+      callExtension: async (uri, method, params) => {
+        vmCalls.push({ uri, method, params })
+        return { data: options.vmExtensionData ?? '' }
+      },
       toggle: async () => '',
       cancelInspect: async () => undefined
     },
@@ -231,7 +237,8 @@ export function createDevToolsFixture(options: DevToolsFixtureOptions = {}): Dev
     setOpenTabError: (error) => { openTabError = error },
     setCurrentRun: (run) => { currentRun = run },
     syncCalls,
-    stopOrder
+    stopOrder,
+    vmCalls
   }
 }
 

@@ -310,7 +310,8 @@ export function createDevToolsService(ports: DevToolsPorts): DevToolsService {
       if (name === 'dumpWidgets' || name === 'dumpRenderTree') {
         const method = name === 'dumpWidgets' ? 'ext.flutter.debugDumpApp' : 'ext.flutter.debugDumpRenderTree'
         const result = await ports.vm.callExtension(uri, method, {}) as { data?: unknown } | undefined
-        for (const line of String(result?.data ?? '').split('\\n')) run.log?.(line)
+        if (ports.currentRun(ws.id) !== run) throw new Error('Flutter session changed.')
+        for (const line of String(result?.data ?? '').split(/\r?\n/)) run.log?.(line)
         return 'See Run output'
       }
       if (name === 'cancelInspectWidget') {

@@ -503,3 +503,46 @@ test('copy URI preserves missing Run and DTD errors without substituting another
   assert.deepEqual(fixture.copiedUris, [])
   service.dispose()
 })
+
+test('dumpWidgets logs real LF and CRLF lines without changing order or indentation', async () => {
+  const fixture = createDevToolsFixture({ vmExtensionData: 'Widget\n  Child\r\n\r\n  Grandchild\\n' })
+  const lines: string[] = []
+  const run = { root: '/tmp/devtools-one', mode: 'debug', state: 'running' as const, deviceId: 'phone', links: { vmService: 'http://127.0.0.1:1/' }, log: (line: string) => lines.push(line) }
+  fixture.setCurrentRun(run)
+  const service = createDevToolsService(fixture.ports)
+
+  assert.equal(await service.vm('dumpWidgets'), 'See Run output')
+  assert.deepEqual(fixture.vmCalls, [{ uri: 'http://127.0.0.1:1/', method: 'ext.flutter.debugDumpApp', params: {} }])
+  assert.deepEqual(lines, ['Widget', '  Child', '', '  Grandchild\\n'])
+  service.dispose()
+})
+
+test('dumpRenderTree logs the render tree through the correct VM extension', async () => {
+  const fixture = createDevToolsFixture({ vmExtensionData: 'Render\r\n  RenderObject' })
+  const lines: string[] = []
+  fixture.setCurrentRun({ root: '/tmp/devtools-one', mode: 'debug', state: 'running', deviceId: 'phone', links: { vmService: 'http://127.0.0.1:2/' }, log: (line: string) => lines.push(line) })
+  const service = createDevToolsService(fixture.ports)
+
+  assert.equal(await service.vm('dumpRenderTree'), 'See Run output')
+  assert.equal(fixture.vmCalls[0].method, 'ext.flutter.debugDumpRenderTree')
+  assert.deepEqual(lines, ['Render', '  RenderObject'])
+  service.dispose()
+})
+
+test('dump output rejects VM errors and does not log after the Run is replaced', async () => {
+  const fixture = createDevToolsFixture({ vmExtensionData: 'old output' })
+  const lines: string[] = []
+  const first = { root: '/tmp/devtools-one', mode: 'debug', state: 'running' as const, deviceId: 'phone', links: { vmService: 'http://127.0.0.1:3/' }, log: (line: string) => lines.push(line) }
+  fixture.setCurrentRun(first)
+  const service = createDevToolsService(fixture.ports)
+  fixture.ports.vm.callExtension = async () => {
+    fixture.setCurrentRun({ ...first, links: { vmService: 'http://127.0.0.1:4/' } })
+    return { data: 'stale' }
+  }
+  await assert.rejects(service.vm('dumpWidgets'), /Flutter session changed/)
+  assert.deepEqual(lines, [])
+
+  fixture.ports.vm.callExtension = async () => { throw new Error('VM extension failed') }
+  await assert.rejects(service.vm('dumpRenderTree'), /VM extension failed/)
+  service.dispose()
+})

@@ -55,6 +55,12 @@ async function fixture(t, options = {}) {
 
 const flush = () => new Promise((resolve) => setImmediate(resolve))
 
+test('public VM dump actions reject when no Run is active', async (t) => {
+  const { session } = await fixture(t)
+  await assert.rejects(session.vm('dumpWidgets'), /Nothing is running/)
+  await assert.rejects(session.vm('dumpRenderTree'), /Nothing is running/)
+})
+
 test('session snapshot has one stable transport shape across workspace changes', async (t) => {
   const { session, focus } = await fixture(t)
   const idle = session.snapshot()
