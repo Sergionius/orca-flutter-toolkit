@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createWorkspaceManager } from './workspace.ts'
-import type { PreferencesStore, ProjectDiscovery, WorkspaceContext, WorkspaceHost, WorkspaceManager } from './ports.ts'
+import type { PreferencesStore, ProjectDiscovery, WorkspaceContext, WorkspaceContextChange, WorkspaceHost, WorkspaceManager } from './ports.ts'
 
 type Deferred<T> = {
   promise: Promise<T>
@@ -39,6 +39,7 @@ function harness(options: HarnessOptions = {}) {
   const discoverCalls: string[] = []
   const savedValues: Record<string, unknown>[] = []
   const changes: number[] = []
+  const contextChanges: WorkspaceContextChange[] = []
   let focus: string | null = options.focus !== undefined ? options.focus : 'A'
   let pendingContext: Deferred<{ workspaceId?: string | null } | null> | null = options.contextDeferred ? deferred() : null
   let pendingPreferences: Deferred<Record<string, unknown> | null | undefined> | null = options.preferencesDeferred ? deferred() : null
@@ -91,7 +92,8 @@ function harness(options: HarnessOptions = {}) {
     host,
     preferences,
     discover,
-    onChange: () => { changes.push(changes.length + 1) }
+    onChange: () => { changes.push(changes.length + 1) },
+    onContextChange: (change) => { contextChanges.push(change) }
   })
   return {
     manager,
@@ -101,6 +103,7 @@ function harness(options: HarnessOptions = {}) {
     discoverCalls,
     savedValues,
     changes,
+    contextChanges,
     setFocus(id: string | null) { focus = id },
     deferContextFor(id: string) {
       const gate = deferred<WorkspaceContext>()
@@ -377,6 +380,60 @@ test('preferences remain workspace-scoped across focus changes and reinitializat
     workspaceId: 'A', projects: ['.', 'app'], projectNames: {}, packageName: 'app',
     device: { id: 'a-device', name: 'A device' }, configuration: 'debug'
   })
+})
+
+test('context changes identify workspace and effective package without preference noise', async () => {
+  const h = harness({
+    paths: { A: '/workspaces/A', B: '/workspaces/B' },
+    projects: { '/workspaces/A': ['.', 'app'], '/workspaces/B': ['web'] },
+    saved: { A: { packageName: 'app', device: { id: 'a', name: 'A' }, configuration: 'debug' } }
+  })
+  await h.manager.init()
+  h.contextChanges.length = 0
+
+  h.setFocus('B')
+  h.manager.focus('B')
+  await h.manager.context()
+  h.setFocus('A')
+  h.manager.focus('A')
+  await h.manager.context()
+  h.setFocus(null)
+  h.manager.focus(null)
+  await h.manager.context()
+
+  assert.deepEqual(h.contextChanges.map(({ workspaceId, packageName }) => ({ workspaceId, packageName })), [
+    { workspaceId: 'B', packageName: undefined },
+    { workspaceId: 'B', packageName: 'web' },
+    { workspaceId: 'A', packageName: undefined },
+    { workspaceId: 'A', packageName: 'app' },
+    { workspaceId: null, packageName: undefined }
+  ])
+
+  const before = h.contextChanges.length
+  await h.manager.remember('A', { device: { id: 'new-device', name: 'New device' }, configuration: 'profile' })
+  assert.equal(h.contextChanges.length, before)
+})
+
+test('package selection and discovery changes notify only the effective context', async () => {
+  const h = harness({
+    paths: { A: '/workspaces/A' },
+    projects: { '/workspaces/A': ['.', 'app'] },
+    saved: { A: { packageName: '.' } }
+  })
+  await h.manager.init()
+  h.contextChanges.length = 0
+
+  await h.manager.selectPackage('app', 'A', () => false)
+  assert.equal(h.contextChanges.at(-1)?.packageName, 'app')
+  const beforeRescan = h.contextChanges.length
+  h.projects['/workspaces/A'] = ['.', 'app']
+  await h.manager.context(true)
+  assert.equal(h.contextChanges.length, beforeRescan)
+
+  h.projects['/workspaces/A'] = ['.']
+  await h.manager.context(true)
+  assert.equal(h.contextChanges.at(-1)?.packageName, '.')
+  assert.equal(h.contextChanges.length, beforeRescan + 1)
 })
 
 test('missing focus, deleted workspace and workspace without local path keep existing behavior', async () => {

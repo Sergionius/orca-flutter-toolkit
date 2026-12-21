@@ -1,4 +1,4 @@
-import type { PreferencesStore, ProjectDiscovery, WorkspaceHost, WorkspaceManager, PreferencesValue } from './ports.ts'
+import type { PreferencesStore, ProjectDiscovery, WorkspaceHost, WorkspaceManager, PreferencesValue, WorkspaceContextChange } from './ports.ts'
 import type { SelectedDevice } from '../../contracts/devices.ts'
 
 const validId = (value: unknown): value is string => typeof value === 'string' && value.length > 0 && value.length <= 256 && !/[\u0000\s]/.test(value)
@@ -8,6 +8,7 @@ type Options = {
   preferences: PreferencesStore
   discover: ProjectDiscovery
   onChange: () => void
+  onContextChange?: (change: WorkspaceContextChange) => void
 }
 
 export function createWorkspaceManager(options: Options): WorkspaceManager {
@@ -18,6 +19,7 @@ export function createWorkspaceManager(options: Options): WorkspaceManager {
   // A new focus/rescan or a package selection makes older in-flight context requests stale.
   let focusGeneration = 0
   let contextGeneration = 0
+  let announcedContext: { workspaceId: string | null; packageName: string | undefined } = { workspaceId: null, packageName: undefined }
   const stored = new Map<string, PreferencesValue>()
 
   const packageFrom = (id: string | null, found: string[]) => {
@@ -25,6 +27,12 @@ export function createWorkspaceManager(options: Options): WorkspaceManager {
     return found.includes(selected ?? '') ? selected ?? undefined : found[0]
   }
   const packageName = () => packageFrom(workspaceId, projects)
+  const notifyContextChange = () => {
+    const next = { workspaceId, packageName: packageName() }
+    if (next.workspaceId === announcedContext.workspaceId && next.packageName === announcedContext.packageName) return
+    announcedContext = next
+    options.onContextChange?.({ ...next, focusGeneration, contextGeneration })
+  }
 
   const manager: WorkspaceManager = {
     get id() { return workspaceId },
@@ -76,9 +84,11 @@ export function createWorkspaceManager(options: Options): WorkspaceManager {
       focusGeneration += 1
       contextGeneration += 1
       const generation = focusGeneration
+      const workspaceChanged = id !== workspaceId
       workspaceId = id
       projects = []
       projectNames = {}
+      if (workspaceChanged) notifyContextChange()
       const pending = (async () => {
         if (!id) return { found: [], names: {} }
         const current = await options.host.contextFor(id)
@@ -93,6 +103,7 @@ export function createWorkspaceManager(options: Options): WorkspaceManager {
         if (pending !== discovery || generation !== focusGeneration) return
         projects = found
         projectNames = names
+        notifyContextChange()
         options.onChange()
       })
       options.onChange()
@@ -129,8 +140,11 @@ export function createWorkspaceManager(options: Options): WorkspaceManager {
     async remember(id, patch) {
       const previousPackage = stored.get(id)?.packageName ?? null
       const value = { packageName: null, device: null, configuration: null, ...stored.get(id), ...patch }
-      if (id === workspaceId && (value.packageName ?? null) !== previousPackage) contextGeneration += 1
+      if (id === workspaceId && (value.packageName ?? null) !== previousPackage) {
+        contextGeneration += 1
+      }
       stored.set(id, value)
+      if (id === workspaceId) notifyContextChange()
       await options.preferences.save(Object.fromEntries(stored))
       options.onChange()
     },

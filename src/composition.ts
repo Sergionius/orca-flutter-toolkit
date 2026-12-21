@@ -137,7 +137,10 @@ export function createApplication(
     host: workspaceHost,
     preferences: createPreferencesStore(orca),
     discover: discoverProjects,
-    onChange
+    onChange,
+    onContextChange: () => {
+      void devtoolsService?.syncTooling().catch(() => {})
+    }
   })
   const preferences = { get: (id: string) => workspaceManager.preference(id) }
   const packageName = () => workspaceManager.packageName() ?? null
@@ -197,12 +200,10 @@ export function createApplication(
 
   function focus(id: string | null, force = false) {
     workspaceManager.focus(id, force)
-    void devtoolsService?.syncTooling().catch(() => {})
   }
 
   async function remember(id: string, patch: Partial<PreferencesValue>) {
     await workspaceManager.remember(id, patch)
-    if (workspaceManager.id === id) void devtoolsService?.syncTooling().catch(() => {})
   }
 
 

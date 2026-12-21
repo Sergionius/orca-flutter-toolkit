@@ -37,6 +37,13 @@ export type WorkspaceProjection = {
   configuration: string | null
 }
 
+export type WorkspaceContextChange = {
+  workspaceId: string | null
+  packageName: string | undefined
+  focusGeneration: number
+  contextGeneration: number
+}
+
 export type WorkspaceManager = {
   readonly id: string | null
   readonly projects: string[]
