@@ -53,6 +53,16 @@ import { editing as panelEditing, openConfigurationEditor } from './presentation
 import { createConfigurationActions } from './presentation/panel/actions/configuration.ts'
 import { loadSdkInfo } from './presentation/panel/actions/sdk.ts'
 import { gpsPreset, avdImages, avdImage, avdName } from './presentation/panel/state/device.ts'
+import { buildKind, buildOptions, buildHistory, signing, availableKinds, buildKindLabel, releaseTarget } from './presentation/panel/state/build.ts'
+import { tests, testFiles, coverageWanted, testDevice, testSelected, testExpanded } from './presentation/panel/state/testing.ts'
+import { pub, pubLoading, pubSelected, pubAddName, pubAddDev, localizations, type PubPackage } from './presentation/panel/state/packages.ts'
+import { createBuildActions } from './presentation/panel/actions/build.ts'
+import { createTestingActions } from './presentation/panel/actions/testing.ts'
+import { createPackageActions } from './presentation/panel/actions/packages.ts'
+import { BuildTab as PanelBuildTab } from './presentation/panel/tabs/BuildTab.tsx'
+import { TestsTab as PanelTestsTab } from './presentation/panel/tabs/TestsTab.tsx'
+import { PackagesView as PanelPackagesView } from './presentation/panel/components/PackagesView.tsx'
+import { LocalizationsView } from './presentation/panel/components/LocalizationsView.tsx'
 import type { AvailableDevice, AvailableEmulator } from './contracts/devices.ts'
 import { createPanelClient } from './presentation/panel/shared/requests.ts'
 import type { LaunchConfiguration } from './contracts/configuration.ts'
@@ -83,9 +93,7 @@ type Editor = {
   removing: boolean
 }
 type Project = ProjectSnapshot
-type PubPackage = { name: string; dev: boolean; current: string | null; upgradable: string | null; latest: string | null; update: string; discontinued: boolean; replacedBy: string | null; retracted: boolean; advisory: boolean }
 type Problem = { severity: string; file: string; line: number; message: string; display: string }
-type Localizations = { workspaceId: string; packageName: string; template: string | null; notice: string | null; locales: { file: string; locale: string; total: number; missing: string[]; error?: string }[] }
 
 // DevTools routes are shared with the worker/application declaration.
 // `needsSession` remains a panel-only presentation detail.
@@ -95,45 +103,10 @@ const DEVTOOLS_PAGES: { id: string; title: string; icon: IconName; needsSession?
   needsSession: page.id === 'inspector' || page.id === 'logging'
 }))
 
-const buildKind = atom('apk:debug')
-// Signing checks by release target; a debug artifact has none.
-const signing = atom<Record<string, { workspaceId: string | null; checks: SigningCheck[] }>>({})
-const releaseTarget = (kind: string) => (kind.endsWith(':release') ? kind.split(':')[0] : '')
-type BuildHistory = BuildHistoryEntry[]
-const targetLabel = (target: string, t: (text: string) => string): string => {
-  switch (target) {
-    case 'aab': return t('Android App Bundle')
-    case 'ipa': return t('iOS IPA')
-    case 'ios': return t('iOS app')
-    case 'linux': return t('Linux')
-    case 'windows': return t('Windows')
-    default: return target === 'macos' ? 'macOS' : target
-  }
-}
-const buildOptions = atom<BuildOption[] | null>(null)
-const buildHistory = atom<BuildHistory>([])
-const buildKindLabel = (kind: string, t: (text: string) => string) => {
-  const [target, mode] = kind.split(':')
-  return `${targetLabel(target, t)} · ${t(mode.charAt(0).toUpperCase() + mode.slice(1))}`
-}
-// Targets this host cannot build are not offered; the chosen kind falls back to the first one.
-const availableKinds = (targets: BuildOption[]) => targets.flatMap((option) => option.modes.map((mode) => `${option.target}:${mode}`))
 const building = () => ['building', 'cancelling'].includes(read(build)?.state ?? '')
 const launchText = atom<string | null>(null)
 const editing = atom<Editor | null>(null)
 const problemLevel = atom('all')
-const tests = atom<TestSnapshot | null>(null)
-const testFiles = atom<string[]>([])
-const coverageWanted = atom(false)
-const testDevice = atom('')
-const testSelected = atom<string | null>(null)
-const testExpanded = atom<string[]>([])
-const pub = atom<{ workspaceId: string | null; packages: PubPackage[] } | null>(null)
-const localizations = atom<Localizations | null>(null)
-const pubLoading = atom(false)
-const pubSelected = atom<string | null>(null)
-const pubAddName = atom('')
-const pubAddDev = atom(false)
 
 let workspaceId: string | null = null
 let generation = 0
@@ -290,89 +263,7 @@ const analyze = () =>
     return count === 0 ? t('No problems found.') : t('{count} problems.', { count })
   })
 
-// Tests: the files of the package and the last run come from the worker; a run streams its tree back.
-async function refreshTests(): Promise<void> {
-  const request = generation
-  try {
-    const found = await rpc.request('flutter.tests', {}, { timeoutMs: 30000 })
-    if (request !== generation || found.workspaceId !== workspaceId) return
-    set(testFiles, found.files)
-    if (found.run) set(tests, found.run)
-  } catch (error) {
-    if (request === generation) fail(error)
-  }
-}
-
-const testScope = (node: TestNode): Record<string, unknown> =>
-  node.kind === 'file' ? { files: [node.file] } : { files: [node.file], name: node.fullName ?? node.name }
-
-// A device only applies to integration_test files; host tests never take one, so "Run all" leaves them out.
-const startTests = (scope: { files?: string[] | null } & Record<string, unknown>) =>
-  guarded(async () => {
-    const device = scope.files?.some((file) => file.startsWith('integration_test/')) ? read(testDevice) : ''
-    set(testExpanded, [])
-    await rpc.request('flutter.startTests', { workspaceId, packageName: read(activePackage), scope, coverage: read(coverageWanted), device: device || null }, { timeoutMs: 60000 })
-    return null
-  })
-
-const cancelTests = () =>
-  guarded(async () => {
-    await rpc.request('flutter.cancelTests', { workspaceId }, { timeoutMs: 30000 })
-    return null
-  })
-
-// Packages: pub outdated in the worker; pub add/remove/upgrade run in a terminal, so the list is refreshed after them.
-async function loadPackages(): Promise<void> {
-  const request = generation
-  set(pubLoading, true)
-  try {
-    // 120 s is the longest a panel request may wait; the worker stops earlier and reports why.
-    const found = await rpc.request('flutter.pubOutdated', {}, { timeoutMs: 120000 })
-    if (request !== generation || found.workspaceId !== workspaceId) return
-    set(pub, found)
-  } catch (error) {
-    if (request === generation) fail(error)
-  } finally {
-    if (request === generation) set(pubLoading, false)
-  }
-}
-
-const pubAction = (action: 'add' | 'remove' | 'upgrade' | 'major', names: string[], dev = false) =>
-  guarded(async () => {
-    const reply = await rpc.request('flutter.pub', { action, names, dev }, { timeoutMs: 30000 })
-    const message = typeof reply === 'string' ? reply : reply.message
-    for (const seconds of [6, 20]) setTimeout(() => { if (read(pub)) void loadPackages() }, seconds * 1000)
-    return message
-  })
-
-// The targets of this host and the remembered builds, loaded with the Build tab.
-async function loadBuildOptions(): Promise<void> {
-  const request = generation
-  try {
-    const found = await rpc.request('flutter.buildOptions', {}, { timeoutMs: 30000 })
-    if (request !== generation || found.workspaceId !== workspaceId) return
-    set(buildOptions, found.targets)
-    set(buildHistory, found.history)
-    const kinds = availableKinds(found.targets)
-    if (!kinds.includes(read(buildKind))) set(buildKind, kinds[0] ?? 'apk:debug')
-  } catch (error) {
-    if (request === generation) fail(error)
-  }
-}
-
-// Warns before a store release build. Read-only on the worker; the result is kept per workspace and target.
-async function loadSigning(kind: string): Promise<void> {
-  const target = releaseTarget(kind)
-  if (!target || read(signing)[target]) return
-  const request = generation
-  try {
-    const found = await rpc.request('flutter.releaseChecks', { target, workspaceId }, { timeoutMs: 30000 })
-    if (request !== generation || found.workspaceId !== workspaceId) return
-    set(signing, { ...read(signing), [target]: found })
-  } catch (error) {
-    if (request === generation) fail(error)
-  }
-}
+const testScope = (node: TestNode): Record<string, unknown> => node.kind === 'file' ? { files: [node.file] } : { files: [node.file], name: node.fullName ?? node.name }
 
 const openProblem = (file: string) =>
   guarded(async () => (await rpc.request('flutter.openFile', { path: file })).message)
@@ -380,6 +271,17 @@ const openProblem = (file: string) =>
 async function loadSettings() {
   await loadPanelSettings(env.locale)
 }
+
+const buildActions = createBuildActions(rpc, () => workspaceId, () => generation, guarded, fail)
+const testingActions = createTestingActions(rpc, () => workspaceId, () => generation, guarded, fail)
+const packageActions = createPackageActions(rpc, () => workspaceId, () => generation, guarded, fail)
+const loadBuildOptions = buildActions.loadBuildOptions
+const loadSigning = buildActions.loadSigning
+const loadPackages = packageActions.loadPackages
+const pubAction = packageActions.pubAction
+const refreshTests = testingActions.refreshTests
+const startTests = testingActions.startTests
+const cancelTests = testingActions.cancelTests
 
 async function loadWorkspace(rescan = false, name?: string) {
   const request = ++generation
@@ -1157,20 +1059,8 @@ function ToolsTab() {
           <Text size="xs">{streamLines}</Text>
         </Stack> : null}
       </Collapsible>
-      <Collapsible title={t('Localizations')}>
-        <Button onPress={() => void guarded(async () => {
-          const request = generation
-          const found = await rpc.request('flutter.localizations', {}, { timeoutMs: 30000 })
-          if (request === generation && found.workspaceId === workspaceId && found.packageName === read(activePackage)) set(localizations, found)
-        })}>{t('Audit ARB files')}</Button>
-        {audit?.notice ? <Text muted size="xs">{audit.notice}</Text> : null}
-        {audit?.template ? <Text muted size="xs">{audit.template}</Text> : null}
-        {audit?.locales.map((item) => (
-          <Stack key={item.file} gap="none">
-            <Text size="xs">{item.locale}: {item.error ?? `${item.total - item.missing.length}/${item.total}`}</Text>
-            {item.missing.length ? <Text tone="warning" size="xs">{t('Missing keys')}: {item.missing.join(', ')}</Text> : null}
-          </Stack>
-        ))}
+      <Collapsible title={t('Localizations')}><LocalizationsView t={t} actions={packageActions} />
+
       </Collapsible>
       {TOOL_GROUPS.map((group) => (
         <Collapsible key={group.title} title={t(group.title)}>
@@ -1332,13 +1222,13 @@ export default function Panel() {
           </Row>
         </Row>
       ) : null}
-      {side === 'problems' ? <ProblemsTab /> : side === 'settings' ? <SettingsTab /> : side === 'packages' ? <PackagesView /> : (
+      {side === 'problems' ? <ProblemsTab /> : side === 'settings' ? <SettingsTab /> : side === 'packages' ? <PanelPackagesView t={t} actions={packageActions} /> : (
         /* Two short rows instead of one long strip: five tabs in Russian did not fit the narrow sidebar. */
         <Stack gap="none">
         <Tabs label={t('Flutter areas')} value={['run', 'build', 'tests'].includes(area) ? area : ''} onChange={changeTab}>
           <Tab value="run" label={t('Run')}><PanelRunTab configActions={configurationActions} t={t} act={act} selectConfiguration={(name) => { set(mode, ''); void selecting(() => pickConfiguration(name)) }} selectDevice={(id) => void selecting(() => pick(id))} openEditor={(name, entry) => openConfigurationEditor(name, entry, formFromEntry, read(launchText))} devices={{ t, guarded, enablePlatform: (platform) => void enablePlatform(platform), launchEmulator: (id) => void launchEmulator(id), loadImages: () => void guarded(async () => { const found = await rpc.request('flutter.androidImages', {}, { timeoutMs: 30000 }); set(avdImages, found.images); if (!found.images.some((image: { id: string }) => image.id === read(avdImage))) set(avdImage, found.images[0]?.id ?? ''); return null }), prepareAvd: () => void guarded(async () => { const reply = await rpc.request('flutter.prepareAvd', { workspaceId, name: read(avdName), image: read(avdImage) }); return typeof reply === 'string' ? reply : reply.message }), setGps: () => void guarded(async () => { const id = read(selected); const preset = read(gpsPreset); if (id && preset) { await rpc.request('flutter.setGps', { workspaceId, id, preset }); set(gpsPreset, null) } return null }) }} /></Tab>
-          <Tab value="build" label={t('Build')}><BuildTab /></Tab>
-          <Tab value="tests" label={t('Tests')}><TestsTab /></Tab>
+          <Tab value="build" label={t('Build')}><PanelBuildTab t={t} actions={buildActions} /></Tab>
+          <Tab value="tests" label={t('Tests')}><PanelTestsTab t={t} actions={testingActions} openFile={(file) => void openProblem(file)} /></Tab>
         </Tabs>
         <Tabs label={t('More areas')} value={['devtools', 'tools'].includes(area) ? area : ''} onChange={changeTab}>
           <Tab value="devtools" label="DevTools"><DevToolsTab /></Tab>
