@@ -17,13 +17,16 @@ export function runTarget(t: (text: string) => string, act: (id: string) => void
   return { config, configsList, choices, target, runMode, needsDevice, start, t }
 }
 
-export function createRunActions(rpc: PanelClient, workspaceId: () => string | null, guarded: (work: () => Promise<string | void | null>) => Promise<void>) {
+export function createRunActions(rpc: PanelClient, workspaceId: () => string | null, guarded: (work: () => Promise<string | void | null>) => Promise<void>, refreshConfigurations?: () => void, refreshDevices?: () => void) {
   return {
     pickConfiguration: (name: string) => guarded(async () => {
       const message = (await rpc.request('flutter.selectConfiguration', { name, workspaceId: workspaceId() }, { timeoutMs: 30000 })).message
-      return message
+      refreshConfigurations?.(); return message
     }),
-    pickDevice: (id: string) => guarded(async () => (await rpc.request('flutter.selectDevice', { id, workspaceId: workspaceId() }, { timeoutMs: 60000 })).message),
+    pickDevice: (id: string) => guarded(async () => {
+      const message = (await rpc.request('flutter.selectDevice', { id, workspaceId: workspaceId() }, { timeoutMs: 60000 })).message
+      refreshDevices?.(); return message
+    }),
     run: (id: string) => guarded(async () => { await rpc.request('flutter.do', { id, workspaceId: workspaceId() }); return null })
   }
 }

@@ -20,3 +20,8 @@ export function createPanelClient(plugin: PluginTransport) {
 }
 
 export type PanelClient = ReturnType<typeof createPanelClient>
+export type RequestState = {
+  get(): number
+  next(): number
+  current(value: number): boolean
+}

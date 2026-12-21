@@ -9,6 +9,11 @@ import { tab } from './presentation/panel/state/navigation.ts'
 import { pending, result, fallback, resetOperationsState } from './presentation/panel/state/operations.ts'
 import { loadPanelSettings } from './presentation/panel/actions/settings.ts'
 import { createCommandActions } from './presentation/panel/actions/commands.ts'
+import { createOperationActions } from './presentation/panel/actions/operations.ts'
+import { createWorkspaceActions } from './presentation/panel/actions/workspace.ts'
+import { createProjectActions } from './presentation/panel/actions/project.ts'
+import { createDeviceActions } from './presentation/panel/actions/devices.ts'
+import { createRunActions, runTarget as getRunTarget } from './presentation/panel/actions/run.ts'
 import { text as panelText } from './presentation/panel/shared/language.ts'
 import { formFromEntry } from './presentation/panel/configuration/form'
 import { Header as PanelHeader } from './presentation/panel/components/Header.tsx'
@@ -66,129 +71,45 @@ function useText() {
   return (text: string, vars?: Record<string, string | number | boolean | null | undefined>) => panelText(language, text, vars)
 }
 
-function fail(error: unknown): void {
-  const text = error instanceof Error ? error.message : String(error)
-  set(result, { tone: 'danger', text: text.replace(/(?:https?|wss?):\/\/\S+/g, '[link]').slice(0, 1500) })
-}
-
 function apply(snapshot: Snapshot, deviceList?: Device[]): void {
   if (!applyWorkspaceSnapshot(snapshot, workspace.get(), deviceList)) return
   set(tests, snapshot.tests ?? null)
   applySessionSnapshot(snapshot, workspace.get(), workspace.get)
 }
 
-async function guarded(work: () => Promise<string | void | null>): Promise<void> {
-  const request = requests.get()
-  try {
-    const message = await work()
-    if (requests.current(request)) set(result, message ? { tone: 'success', text: message } : null)
-  } catch (error) {
-    if (requests.current(request)) fail(error)
-  }
-}
-
-// 120 s is the longest a request may wait: Pub Get for All Projects and starting DevTools take longer than the 30 s default.
-
+const operations = createOperationActions(requests)
+const { fail, guarded, selecting } = operations
 const commands = createCommandActions(rpc, requests.get, guarded, workspace.get)
 const act = (id: string) => commands.run(id)
-
-async function selecting(action: () => Promise<void>) {
-  const request = requests.get()
-  set(pending, true)
-  try { await action() } finally { if (requests.current(request)) set(pending, false) }
+const projectActions = createProjectActions(rpc, { generation: requests.get, guarded, fail })
+const deviceActions = createDeviceActions(rpc, {
+  generation: requests.get, onSnapshot: (snapshot, list) => apply(snapshot as Snapshot, list as Device[]),
+  refreshProject: projectActions.refreshProject, fail, guarded
+})
+const configurationActions = createConfigurationActions(rpc, workspace.get, guarded, requests.get, fail)
+const runActions = createRunActions(rpc, workspace.get, guarded, configurationActions.refresh, deviceActions.refreshDevices)
+const testingActions = createTestingActions(rpc, workspace.get, requests.get, guarded, fail)
+const resetPanelState = () => {
+  resetWorkspaceState(); resetSessionState(); set(mode, ''); resetBuildState(); set(build, null); resetOperationsState(); resetConfigurationState(); resetDeviceState()
+  resetToolsState(); resetDevToolsState(); resetTestingState(); resetPackageState(); resetProblemsState()
 }
-
-// Platform types of the devices and emulators decide which "Enable <platform>" rows show (Dart-Code device_manager.ts).
-async function refreshProject(): Promise<void> {
-  const request = requests.get()
-  try {
-    const types = [...read(devices).map((d) => d.platformType), ...read(emulators).map((e) => e.platformType)].filter((type): type is string => Boolean(type))
-    const data = await rpc.request('flutter.project', { platformTypes: types }, { timeoutMs: 30000 })
-    if (requests.current(request)) set(project, data)
-  } catch (error) {
-    if (requests.current(request)) fail(error)
-  }
-}
-
-async function refreshDevices(): Promise<void> {
-  const request = requests.get()
-  try {
-    const { devices: list, ...snapshot } = await rpc.request('flutter.devices', {}, { timeoutMs: 60000 })
-    if (!requests.current(request)) return
-    apply(snapshot as Snapshot, list)
-    void refreshProject()
-  } catch (error) {
-    if (requests.current(request)) fail(error)
-  }
-}
-
-async function refreshEmulators(): Promise<void> {
-  const request = requests.get()
-  try {
-    const { emulators: list } = await rpc.request('flutter.emulators', {}, { timeoutMs: 60000 })
-    if (!requests.current(request)) return
-    set(emulators, list as Emulator[])
-    void refreshProject()
-  } catch (error) {
-    if (requests.current(request)) fail(error)
-  }
-}
-
-// The Dart and Flutter entries of .vscode/launch.json, as the Dart-Code extension lists them.
-function applyLaunch(found: LaunchListing): void {
-  if (found.workspaceId && found.workspaceId !== workspace.get()) return
-  set(configs, found.configurations ?? [])
-  set(configuration, found.selected ?? null)
-  set(launchText, found.text ?? null)
-}
-
-async function refreshConfigurations(): Promise<void> {
-  const request = requests.get()
-  try {
-    const found = await rpc.request('flutter.launchConfigurations', {}, { timeoutMs: 30000 })
-    if (!requests.current(request)) return
-    applyLaunch(found)
-  } catch (error) {
-    if (requests.current(request)) fail(error)
-  }
-}
-
-const pickConfiguration = (name: string) =>
-  guarded(async () => {
-    const message = (await rpc.request('flutter.selectConfiguration', { name, workspaceId: workspace.get() }, { timeoutMs: 30000 })).message
-    void refreshConfigurations()
-    return message
-  })
-
-const pick = (id: string) =>
-  guarded(async () => (await rpc.request('flutter.selectDevice', { id, workspaceId: workspace.get() }, { timeoutMs: 60000 })).message)
-
-// Starts the emulator or simulator, then looks for the new device while it boots.
-const launchEmulator = (id: string) =>
-  guarded(async () => {
-    const message = (await rpc.request('flutter.launchEmulator', { id })).message
-    const request = requests.get()
-    if (typeof setTimeout === 'function') for (const seconds of [15, 30, 60]) setTimeout(() => {
-      if (requests.current(request) && read(activePackage)) void refreshDevices()
-    }, seconds * 1000)
-    return message
-  })
-
-const enablePlatform = (platform: string) =>
-  guarded(async () => (await rpc.request('flutter.enablePlatform', { platform })).message)
-
-// A DevTools page opens in a browser tab inside Orca, connected to the running app.
+const workspaceActions = createWorkspaceActions(rpc, {
+  reset: resetPanelState,
+  refreshConfigurations: () => void configurationActions.refresh(),
+  refreshDevices: () => void deviceActions.refreshDevices(),
+  refreshEmulators: () => void deviceActions.refreshEmulators(),
+  refreshTests: () => void testingActions.refreshTests(),
+  fail
+})
+const loadWorkspace = workspaceActions.load
 const openDevTools = (page: string) => commands.openDevTools(page)
-
-const openProblem = (file: string) =>
-  guarded(async () => (await rpc.request('flutter.openFile', { path: file })).message)
+const openProblem = (file: string) => projectActions.openFile(file)
 
 async function loadSettings() {
   await loadPanelSettings(env.locale)
 }
 
 const buildActions = createBuildActions(rpc, workspace.get, requests.get, guarded, fail)
-const testingActions = createTestingActions(rpc, workspace.get, requests.get, guarded, fail)
 const packageActions = createPackageActions(rpc, workspace.get, requests.get, guarded, fail)
 const devToolsActions = createDevToolsActions(rpc, requests.get, workspace.get, guarded)
 const toolsActions = createToolsActions(rpc, requests.get, workspace.get, () => read(selected), guarded)
@@ -197,44 +118,6 @@ const loadBuildOptions = buildActions.loadBuildOptions
 const loadSigning = buildActions.loadSigning
 const loadPackages = packageActions.loadPackages
 const refreshTests = testingActions.refreshTests
-
-async function loadWorkspace(rescan = false, name?: string) {
-  const request = requests.next()
-  resetWorkspaceState()
-  resetSessionState()
-  set(mode, '')
-  resetBuildState()
-  set(build, null)
-  resetOperationsState()
-  resetConfigurationState()
-  resetDeviceState()
-  resetToolsState()
-  resetDevToolsState()
-  resetTestingState()
-  resetPackageState()
-  set(packages, null)
-  set(projectNames, {})
-  set(activePackage, null)
-  set(project, { platforms: [], extensions: [] })
-  resetProblemsState()
-  try {
-    const data = name ? await rpc.request('flutter.selectPackage', { name, workspaceId: workspace.get() ?? '' }) : await rpc.request('flutter.context', { rescan })
-    if (!requests.current(request)) return
-    // The worker's id is the one its snapshots and checks use; a folder workspace may not have given
-    // the panel one, so it is taken from this fresh answer rather than from the event alone.
-    workspace.set(data.workspaceId ?? null)
-    apply(data as Snapshot)
-    if (!data.packageName) return
-    void refreshConfigurations()
-    void refreshDevices()
-    void refreshEmulators()
-    void refreshTests()
-  } catch (error) {
-    if (!requests.current(request)) return
-    set(packages, [])
-    fail(error)
-  }
-}
 
 /** Runs once before the first render; what it pushes to `subscriptions` ends with the panel. */
 export function setup(ctx: { subscriptions: unknown[] }): void {
@@ -248,33 +131,8 @@ export function setup(ctx: { subscriptions: unknown[] }): void {
     if (id === workspace.get() && id !== null) return
     // With no id (a folder workspace, or no workspace focused) the worker says which one it acts on.
     workspace.set(id)
-    set(configuration, null)
-    set(devices, [])
-    set(emulators, [])
-    set(selected, null)
-    set(session, null)
-    resetToolsState()
-    resetDevToolsState()
     void loadWorkspace()
   }))
-}
-
-// What Run starts: the session's mode while it runs, else the chosen mode, the configuration's, or debug.
-function runTarget() {
-  const t = useText()
-  const configsList = read(configs)
-  const config = configsList.find((c) => c.name === read(configuration))
-  // Flutter lists host platforms even when this package has no matching platform folder.
-  // Keep the raw list for "Enable macos/web", but never offer those as runnable devices.
-  const list = read(devices).filter((d) => !read(project).platforms.includes(d.platformType ?? ''))
-  const current = read(session)
-  const preferred = config?.deviceId ?? read(selected)
-  const target = list.some((d) => d.id === preferred) ? preferred : null
-  const runMode = current?.mode || read(mode) || config?.flutterMode || 'debug'
-  const choices = list.map((d) => ({ value: d.id, label: d.name }))
-  const needsDevice = !current && !target
-  const start = () => void act(runMode === 'profile' ? 'runProfile' : runMode === 'release' ? 'runRelease' : read(mode) ? 'runDebug' : 'run')
-  return { config, configsList, choices, target, runMode, needsDevice, start }
 }
 
 // Stays above the tabs: the state, the run controls and the last message or error of the current workspace.
@@ -285,7 +143,6 @@ export default function Panel() {
   const area = read(tab)
   const side = area === 'problems' || area === 'settings' || area === 'packages' ? area : null
   const changeTab = (v: string) => { set(tab, v); if (v === 'build') { void loadSigning(read(buildKind)); void loadBuildOptions() } }
-  const configurationActions = createConfigurationActions(rpc, workspace.get, guarded, (listing) => applyLaunch(listing as LaunchListing))
   if (!roots) return <Text muted>{t('Checking for Flutter projects…')}</Text>
   if (!roots.length) return (
     <Stack gap="sm">
@@ -296,7 +153,7 @@ export default function Panel() {
   return (
     <Stack gap="md">
       {roots.length > 1 && roots.every((v) => read(projectNames)[v]) ? <Select label={t('Package')} value={read(activePackage) ?? ''} options={roots.map((v) => ({ value: v, label: read(projectNames)[v] }))} disabled={!!read(session) || building()} onChange={(v) => void loadWorkspace(false, v)} /> : null}
-      <PanelHeader t={t} busy={!!read(session) || read(pending) || building()} needsDevice={runTarget().needsDevice} start={runTarget().start} act={act} loadPackages={() => { if (!read(pub)) void loadPackages() }} refresh={() => void loadWorkspace(true)} building={building()} result={last} />
+      <PanelHeader t={t} busy={!!read(session) || read(pending) || building()} needsDevice={getRunTarget(t, act).needsDevice} start={getRunTarget(t, act).start} act={act} loadPackages={() => { if (!read(pub)) void loadPackages() }} refresh={() => void loadWorkspace(true)} building={building()} result={last} />
       {side ? (
         <Row justify="between" align="center">
           <Heading level={3}>{side === 'problems' ? t('Problems') : side === 'packages' ? t('Packages') : t('Settings')}</Heading>
@@ -310,7 +167,7 @@ export default function Panel() {
         /* Two short rows instead of one long strip: five tabs in Russian did not fit the narrow sidebar. */
         <Stack gap="none">
         <Tabs label={t('Flutter areas')} value={['run', 'build', 'tests'].includes(area) ? area : ''} onChange={changeTab}>
-          <Tab value="run" label={t('Run')}><PanelRunTab configActions={configurationActions} t={t} act={act} selectConfiguration={(name) => { set(mode, ''); void selecting(() => pickConfiguration(name)) }} selectDevice={(id) => void selecting(() => pick(id))} openEditor={(name, entry) => openConfigurationEditor(name, entry, formFromEntry, read(launchText))} devices={{ t, guarded, enablePlatform: (platform) => void enablePlatform(platform), launchEmulator: (id) => void launchEmulator(id), loadImages: () => void guarded(async () => { const found = await rpc.request('flutter.androidImages', {}, { timeoutMs: 30000 }); set(avdImages, found.images); if (!found.images.some((image: { id: string }) => image.id === read(avdImage))) set(avdImage, found.images[0]?.id ?? ''); return null }), prepareAvd: () => void guarded(async () => { const reply = await rpc.request('flutter.prepareAvd', { workspaceId: workspace.get(), name: read(avdName), image: read(avdImage) }); return typeof reply === 'string' ? reply : reply.message }), setGps: () => void guarded(async () => { const id = read(selected); const preset = read(gpsPreset); if (id && preset) { await rpc.request('flutter.setGps', { workspaceId: workspace.get(), id, preset }); set(gpsPreset, null) } return null }) }} /></Tab>
+          <Tab value="run" label={t('Run')}><PanelRunTab configActions={configurationActions} t={t} act={act} selectConfiguration={(name) => { set(mode, ''); void selecting(() => runActions.pickConfiguration(name)) }} selectDevice={(id) => void selecting(() => runActions.pickDevice(id))} openEditor={(name, entry) => openConfigurationEditor(name, entry, formFromEntry, read(launchText))} devices={{ t, guarded, enablePlatform: projectActions.enablePlatform, launchEmulator: (id) => void deviceActions.launchEmulator(id), loadImages: deviceActions.loadImages, prepareAvd: deviceActions.prepareAvd, setGps: deviceActions.setGps }} /></Tab>
           <Tab value="build" label={t('Build')}><PanelBuildTab t={t} actions={buildActions} /></Tab>
           <Tab value="tests" label={t('Tests')}><PanelTestsTab t={t} actions={testingActions} openFile={(file) => void openProblem(file)} /></Tab>
         </Tabs>
