@@ -23,7 +23,9 @@ import { dartCommand, flutterCommand, sdkInvocation, SDK_MODES } from './sdk.ts'
 import { configuredDevice, launchConfigurations as parseLaunchConfigurations, shellQuote, updateLaunchDocument, type LaunchConfiguration } from './launch.ts'
 import { FlutterMachine, type MachinePlan } from './machine.ts'
 import { releaseChecks as signingChecks } from './signing.ts'
-import { TestRun, findTestFiles, testPlan, type TestPlanOptions } from './tests.ts'
+import { createTestingService, type TestingService } from './application/testing/service.ts'
+import { findTestFiles } from './adapters/node/test-files.ts'
+import { TestRun } from './adapters/flutter/test-run.ts'
 import { parseOutdated, pubPlan } from './pub.ts'
 import { refreshMode } from './agent.ts'
 import { auditArb } from './arb.ts'
@@ -207,7 +209,6 @@ function runHere(command: string, ws: { path: string | null; flutter: string; da
 export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter = spawn, onLaunch: ((run: FlutterMachine) => void) | null = null, deviceCommands: DeviceCommands = {}, widgetConnect: unknown = null, activities: ActivityCoordinator = createActivityCoordinator()) {
   let device: SelectedDevice | null = null
   const runs = new Map<string, FlutterMachine>()
-  const testRuns = new Map<string, TestRun>()
   const logStreams = new Map<string, NativeLogStream>()
   const lastKind = new Map<string, string>()
   let workspaceId: string | null = null
@@ -252,6 +253,7 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
     return run && !run.done ? run : null
   }
   let buildService: BuildService
+  let testingService: TestingService
 
   function snapshot(): SessionSnapshot {
     const output = runs.get(workspaceId ?? '')
@@ -273,7 +275,7 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
       build: buildService?.snapshot(workspaceId) ?? null,
       run,
       canRerun: lastKind.has(workspaceId ?? ''),
-      tests: testRuns.get(workspaceId ?? '')?.snapshot() ?? null,
+      tests: testingService?.snapshot(workspaceId) ?? null,
       logStream: logStreams.get(workspaceId ?? '')?.snapshot() ?? null
     })
   }
@@ -348,6 +350,17 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
       throw error
     }
   }
+
+  testingService = createTestingService({
+    workspace: {
+      current: async () => { const ws = await focusedWorkspace(); return { id: ws.id, path: ws.path, mode: ws.mode, sdkPath: ws.sdkPath } },
+      packageName: () => packageName() ?? null
+    },
+    files: { find: findTestFiles },
+    execute: { start: (plan, input) => new TestRun(plan, { ...input, start: spawnFlutter }) },
+    sdk: (ws) => sdkInvocation('flutter', ws.path, ws.mode, ws.sdkPath),
+    onChange
+  })
 
   buildService = createBuildService({
     workspace: {
@@ -615,30 +628,11 @@ const STARTING: { state: 'starting'; snapshot: () => { state: 'starting'; source
     return { workspaceId: ws.id, target, checks: ws.path ? signingChecks(ws.path, target) : [] }
   }
 
-  // Test files of the package, and the last or running test run; the tree comes from the reporter while it runs.
-  async function tests() {
-    const ws = await focusedWorkspace()
-    return { workspaceId: ws.id, files: ws.path ? findTestFiles(ws.path) : [], run: testRuns.get(ws.id)?.snapshot() ?? null }
-  }
-
-  async function startTests(input: { workspaceId?: string; packageName?: string; scope: unknown; coverage?: boolean; device?: string | null }) {
-    const ws = await focusedWorkspace()
-    if (!ws.path || !packageName() || ws.id !== input?.workspaceId || packageName() !== input.packageName) throw new Error('Project changed. Refresh and try again.')
-    const current = testRuns.get(ws.id)
-    if (current?.state === 'running' || current?.state === 'cancelling') throw new Error('Tests are already running in this workspace.')
-    const plan = testPlan({ ...(input.scope as TestPlanOptions), coverage: input.coverage === true, device: input.device ?? null, sdk: sdkInvocation('flutter', ws.path, ws.mode, ws.sdkPath) })
-    const run = new TestRun(plan, { root: ws.path, start: spawnFlutter, notify: () => {
-      if (workspaceId === ws.id && testRuns.get(ws.id) === run) onChange()
-    } })
-    testRuns.set(ws.id, run)
-    run.start()
-    return run.snapshot()
-  }
-
-  function cancelTests(id: string | undefined) {
-    if (!id || id !== workspaceId || testRuns.get(id)?.state !== 'running') throw new Error('No tests are running in this workspace.')
-    testRuns.get(id)!.cancel()
-    return testRuns.get(id)!.snapshot()
+  const tests = () => testingService.tests()
+  const startTests = (input: { workspaceId?: string; packageName?: string; scope: unknown; coverage?: boolean; device?: string | null }) => testingService.start(input)
+  const cancelTests = (id: string | undefined) => {
+    if (id !== workspaceId) throw new Error('No tests are running in this workspace.')
+    return testingService.cancel(id)
   }
 
   // Dependencies as pub sees them; the commands that change them run in a terminal the person watches.
@@ -1144,7 +1138,7 @@ const STARTING: { state: 'starting'; snapshot: () => { state: 'starting'; source
 
   function dispose() {
     buildService.dispose()
-    for (const run of testRuns.values()) run.cancel()
+    testingService.dispose()
     for (const stream of logStreams.values()) if (typeof stream.stop === 'function') stream.stop()
     for (const run of runs.values()) if (!run.done) run.signal('SIGTERM')
     if (preview) killTree(preview.child.pid)
