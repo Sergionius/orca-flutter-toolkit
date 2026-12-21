@@ -77,6 +77,26 @@ test('devtools service synchronizes an already active run after tooling starts',
   service.dispose()
 })
 
+test('devtools public actions share one tooling session', async () => {
+  let toolingStarts = 0
+  let previewStarts = 0
+  const current = { id: 'one', path: '/tmp/one', workspaceRoot: '/tmp/one', dart: 'dart', flutter: 'flutter' }
+  const tooling = { workspaceId: 'one', root: '/tmp/one', workspaceRoot: '/tmp/one', baseUrl: 'http://127.0.0.1:1/', dtdUri: 'ws://127.0.0.1:2/x', client: { open: true, postEvent: () => {} }, stop: () => {}, sync: async () => {} }
+  const service = createDevToolsService({
+    workspace: async () => current, currentDevice: () => null, debugSessions: () => [],
+    startTooling: async () => { toolingStarts++; return tooling },
+    openTab: async () => {}, pageUrl: (base, page) => `${base}${page}`,
+    vm: async () => '', widgetTree: async () => ({ workspaceId: 'one', truncated: false, nodes: 0, root: null }),
+    preview: async () => { previewStarts++; return { url: 'http://preview', root: current.path, running: true, stop: () => {} } },
+    screenshot: async () => '', copyUri: async () => {}
+  })
+
+  await Promise.all([service.ensureTooling(), service.widgetPreview()])
+  assert.equal(toolingStarts, 1)
+  assert.equal(previewStarts, 1)
+  service.dispose()
+})
+
 test('devtools service coalesces preview and stops it when the workspace changes', async () => {
   let starts = 0
   let stopped = 0

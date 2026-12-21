@@ -34,6 +34,8 @@ test('editor registration preserves devices and coordinates workspace actions', 
 
   workspace = 'two'
   await assert.rejects(() => registration.hotReload(), /Workspace changed/)
+  await assert.rejects(() => registration.selectDevice('emulator-5554'), /Workspace changed/)
+  assert.deepEqual(calls, ['select:emulator-5554', 'platform:ios', 'reload', 'restart', 'file:/workspace/lib/main.dart', 'devtools'])
 })
 
 test('editor transport reports registration failures', async () => {

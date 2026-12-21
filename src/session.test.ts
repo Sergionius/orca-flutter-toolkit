@@ -73,6 +73,30 @@ test('session snapshot has one stable transport shape across workspace changes',
   assert.equal(switched.logStream, null)
 })
 
+test('createApplication keeps the public Run lifecycle wired to its fake process', async (t) => {
+  const { session, children } = await fixture(t)
+  await session.startRun()
+  const run = children[0]
+  run.ready('app-A')
+  run.event('app.debugPort', { appId: 'app-A', wsUri: 'http://127.0.0.1:1234/token=/' })
+  assert.equal(session.snapshot().state, 'running')
+
+  const restart = session.control('restart')
+  await flush()
+  assert.equal(run.sent.at(-1).method, 'app.restart')
+  run.reply({ code: 0 })
+  await restart
+
+  const stop = session.control('stop')
+  await flush()
+  assert.equal(run.sent.at(-1).method, 'app.stop')
+  run.reply(true)
+  run.event('app.stop', { appId: 'app-A' })
+  run.close()
+  await stop
+  assert.equal(session.snapshot().state, 'idle')
+})
+
 test('Run refuses a selected macOS device when the project has no macos platform', async (t) => {
   const { session } = await fixture(t, { deviceCommands: { listDevices: async () => [{ id: 'macos', name: 'macOS', platformType: 'macos' }] } })
   await session.selectDevice('macos', 'A')
@@ -367,6 +391,8 @@ test('two workspaces can run and acknowledge reload and restart independently', 
   await session.startRun('attach')
   const b = children[1]
   b.ready('app-B')
+  assert.equal(session.snapshot().workspaceId, 'B')
+  assert.equal(session.snapshot().session.device, 'app-B')
   const restart = session.control('restart')
   await flush()
   assert.equal(a.sent[0].params.appId, 'app-A')
@@ -382,6 +408,7 @@ test('two workspaces can run and acknowledge reload and restart independently', 
   assert.equal(session.snapshot().error, 'Compile error')
   focus('A')
   assert.equal(session.snapshot().error, '')
+  assert.equal(session.snapshot().state, 'running')
   const stop = session.control('stop')
   await flush()
   assert.equal(a.sent.at(-1).method, 'app.stop')
@@ -391,6 +418,7 @@ test('two workspaces can run and acknowledge reload and restart independently', 
   await stop
   focus('B')
   assert.equal(session.snapshot().state, 'running')
+  assert.equal(session.snapshot().session.device, 'app-B')
 })
 
 test('save follows workspace, root and original process; release cannot reload', async (t) => {

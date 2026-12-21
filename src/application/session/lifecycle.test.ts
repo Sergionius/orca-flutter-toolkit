@@ -16,6 +16,20 @@ test('lifecycle recovers before initialization and initializes once', async () =
   assert.deepEqual(events, ['recover', 'initialize', 'dispose'])
 })
 
+test('lifecycle releases every owner after initialization failure and repeated dispose', async () => {
+  let releases = 0
+  const lifecycle = createApplicationLifecycle({
+    recover: async () => {},
+    initialize: async () => { throw new Error('startup failed') },
+    dispose: [() => { releases++ }, () => { releases++ }]
+  })
+
+  await assert.rejects(lifecycle.init(), /startup failed/)
+  lifecycle.dispose()
+  lifecycle.dispose()
+  assert.equal(releases, 2)
+})
+
 test('dispose during async initialization prevents completion and is idempotent', async () => {
   let release!: () => void
   const gate = new Promise<void>((resolve) => { release = resolve })
