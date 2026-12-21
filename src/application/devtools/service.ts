@@ -16,17 +16,53 @@ export type DevToolsService = {
 
 export function createDevToolsService(ports: DevToolsPorts): DevToolsService {
   let tooling: Promise<Tooling> | null = null
-  let preview: { url: string; root: string; stop: () => void } | null = null
+  let toolingGeneration = 0
+  let toolingKey = ''
+  let preview: Promise<Awaited<ReturnType<DevToolsPorts['preview']>>> | null = null
+  let previewKey = ''
   let announced = ''
+  let disposed = false
 
   const ensureTooling = async (): Promise<Tooling> => {
+    if (disposed) throw new Error('DevTools service is disposed')
     const ws = await ports.workspace()
     if (!ws.path) throw new Error('DevTools needs a local workspace')
-    const current = await tooling?.catch(() => null)
-    if (current?.workspaceId === ws.id && current.root === ws.path && current.open) return current
-    current?.stop(); tooling = null; announced = ''
-    tooling = ports.startTooling({ id: ws.id, path: ws.path, workspaceRoot: ws.workspaceRoot, dart: ws.dart }).catch((error) => { tooling = null; throw error })
-    return await tooling
+    const key = `${ws.id}:${ws.path}`
+    const currentRequest = tooling
+    if (currentRequest && toolingKey === key) {
+      const current = await currentRequest.catch(() => null)
+      if (current?.client.open) return current
+      if (tooling === currentRequest) {
+        tooling = null
+        toolingKey = ''
+      }
+    } else if (currentRequest) {
+      const current = await currentRequest.catch(() => null)
+      if (current) current.stop()
+      if (tooling === currentRequest) {
+        tooling = null
+        toolingKey = ''
+      }
+    }
+    if (tooling && toolingKey === key) return await tooling
+    announced = ''
+    const generation = ++toolingGeneration
+    toolingKey = key
+    const started = ports.startTooling({ id: ws.id, root: ws.path, workspaceRoot: ws.workspaceRoot, dart: ws.dart })
+    tooling = started.catch((error) => {
+      if (generation === toolingGeneration) {
+        tooling = null
+        toolingKey = ''
+      }
+      throw error
+    })
+    const request = tooling
+    const value = await request
+    if (disposed) {
+      value.stop()
+      throw new Error('DevTools service is disposed')
+    }
+    return value
   }
 
   const syncTooling = async () => {
@@ -63,11 +99,43 @@ export function createDevToolsService(ports: DevToolsPorts): DevToolsService {
     },
     async widgetPreview() {
       const ws = await ports.workspace()
-      if (preview?.root === ws.path) {
-        await ports.openTab(preview.url, { worktree: ws.workspaceRoot, title: 'Flutter Widget Preview' }); return 'Opened the widget preview'
+      if (!ws.path) throw new Error('Widget preview needs a local workspace')
+      const t = await ensureTooling()
+      if (t.workspaceId !== ws.id || t.root !== ws.path) throw new Error('Workspace changed while starting Widget Preview')
+      const key = `${ws.id}:${ws.path}`
+      const current = previewKey === key ? await preview?.catch(() => null) : null
+      if (current?.running) {
+        await ports.openTab(current.url, { worktree: ws.workspaceRoot, title: 'Flutter Widget Preview' })
+        return 'Opened the widget preview'
       }
-      preview?.stop(); preview = await ports.preview()
-      await ports.openTab(preview.url, { worktree: ws.workspaceRoot, title: 'Flutter Widget Preview' })
+      if (previewKey !== key) {
+        await preview?.then((value) => value?.stop()).catch(() => {})
+        preview = null
+      }
+      previewKey = key
+      const started = ports.preview({
+        workspace: { id: ws.id, path: ws.path, workspaceRoot: ws.workspaceRoot, flutter: ws.flutter },
+        tooling: t
+      })
+      preview = started.catch((error) => {
+        if (previewKey === key) preview = null
+        throw error
+      })
+      const value = await preview
+      if (previewKey !== key || disposed) {
+        value?.stop()
+        throw new Error('Workspace changed while starting Widget Preview')
+      }
+      try {
+        await ports.openTab(value.url, { worktree: ws.workspaceRoot, title: 'Flutter Widget Preview' })
+      } catch (error) {
+        if (previewKey === key) {
+          preview = null
+          previewKey = ''
+        }
+        value.stop()
+        throw error
+      }
       return 'Opened the widget preview'
     },
     widgetTree: () => ports.widgetTree(),
@@ -80,6 +148,18 @@ export function createDevToolsService(ports: DevToolsPorts): DevToolsService {
       if (!value) throw new Error(what === 'dtd' ? 'No DTD' : 'No VM service. Run the app first.')
       await ports.copyUri(value); return 'URI copied'
     },
-    dispose() { preview?.stop(); preview = null; void tooling?.then((value) => value.stop()).catch(() => {}); tooling = null }
+    dispose() {
+      if (disposed) return
+      disposed = true
+      toolingGeneration++
+      const currentPreview = preview
+      preview = null
+      previewKey = ''
+      void currentPreview?.then((value) => value?.stop()).catch(() => {})
+      const currentTooling = tooling
+      tooling = null
+      toolingKey = ''
+      void currentTooling?.then((value) => value.stop()).catch(() => {})
+    }
   }
 }

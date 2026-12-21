@@ -1,4 +1,4 @@
-import { exec, execFile, spawn, ChildProcess, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { exec, execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -9,7 +9,7 @@ import { enablablePlatforms, PLATFORMS } from './domain/devices/platforms.ts'
 import { isInside } from './domain/projects/analysis.ts'
 import { DEVTOOLS_PAGES } from './domain/devtools/pages.ts'
 import { packageRoots, parseExtensionName, projectInfo, findProjectFolders, isFlutterProject } from './adapters/node/project-files.ts'
-import { killStale, killTree, pageUrl, startTooling } from './adapters/devtools/dtd.ts'
+import { killStale, killTree, pageUrl } from './adapters/devtools/dtd.ts'
 import { callExtension, cancelInspect, toggle as toggleVm, vmWsUrl, type VmClient } from './adapters/devtools/vm.ts'
 import { openOrcaTab, TabUnavailable } from './adapters/orca/tabs.ts'
 export { openOrcaTab, TabUnavailable } from './adapters/orca/tabs.ts'
@@ -62,7 +62,7 @@ import { createRunService, type RunServicePorts } from './application/run/servic
 import type { RunService, ManagedRun } from './application/run/ports.ts'
 import { projectSessionSnapshot, type SnapshotRun } from './application/session/snapshot.ts'
 import { createDevToolsService, type DevToolsService } from './application/devtools/service.ts'
-import { startPreview } from './adapters/devtools/preview.ts'
+import { createToolingAdapter } from './adapters/devtools/tooling.ts'
 import type { WorkspaceManager } from './application/session/ports.ts'
 import type { AvailableDevice, SelectedDevice } from './contracts/devices.ts'
 import type { SessionSnapshot } from './contracts/session.ts'
@@ -208,11 +208,7 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
       logStream: logsService?.snapshot(workspaceManager.id) ?? null
     })
   }
-  let tooling: Promise<unknown> | null = null // legacy infrastructure handle, accessed through the DevTools application service
   let devtoolsService: DevToolsService
-  let preview: { child: ChildProcess; url: string; root: string } | null = null // { child, url } of `flutter widget-preview start`
-  let announced = '' // the debug session last sent to DTD, to send only changes
-  let registeredVm: string | null = null
 
   // Orca can stop the worker without a chance to clean up, so the pids of what we started are kept and killed next time.
   const managedPids = createManagedPidStore(orca.storage)
@@ -553,91 +549,6 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
     await client.setWorkspaceRoots([pathToFileURL(ws.path).toString()])
   }
 
-  // DTD and the DevTools server are tied to a workspace (its roots decide which extensions DevTools finds),
-  // so a different focused workspace gets its own.
-  async function ensureTooling() {
-    const ws = await focusedWorkspace()
-    if (!ws.path) throw new Error('DevTools needs a local workspace')
-    if (tooling) {
-      const current = await tooling.catch(() => null) as { workspaceId: string; root: string; client: { open: boolean }; stop: () => void } | null
-      if (current?.workspaceId === ws.id && current.root === ws.path && current.client.open) return current
-      current?.stop()
-      tooling = null
-      announced = ''
-      registeredVm = null
-    }
-    tooling = (async () => {
-      const root = ws.path as string
-      const t = await startTooling({
-        dart: ws.dart,
-        cwd: root,
-        registerPid: (pid) => managedPids.add(pid),
-        unregisterPid: (pid) => managedPids.remove(pid)
-      })
-      try {
-        await registerEditor(t as { client: { registerService: (service: string, method: string, handler: unknown, options?: unknown) => void; setWorkspaceRoots: (roots: string[]) => void } }, { ...ws, path: root })
-      } catch (error) {
-        (t as { stop: () => void }).stop()
-        throw error
-      }
-      return { ...t, root: ws.path, workspaceRoot: ws.workspaceRoot, workspaceId: ws.id }
-    })().catch((error) => {
-      tooling = null
-      throw error
-    })
-    return tooling
-  }
-
-  // Dart-Code widget_preview_server.ts: the preview is served by `flutter widget-preview start --machine --web-server`
-  // wired to the same DTD and DevTools server, and shown in a view instead of Chrome.
-  async function widgetPreview() {
-    const ws = await focusedWorkspace()
-    if (preview && preview.child.exitCode === null) {
-      if (preview.root === ws.path) {
-        await openOrcaTab(preview.url, { worktree: ws.workspaceRoot, title: 'Flutter Widget Preview' })
-        return 'Opened the widget preview'
-      }
-      killTree(preview.child.pid)
-      preview = null
-    }
-    const t = await ensureTooling() as { dtd: { uri: string }; baseUrl: string }
-    const args = `widget-preview start --machine --web-server --dtd-url ${t.dtd.uri} --devtools-server-address ${t.baseUrl}`
-    const child = spawn(`${ws.flutter} ${args}`, { cwd: ws.path as string, shell: true, windowsHide: true, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'] }) as unknown as ChildProcessWithoutNullStreams
-    await managedPids.add(child.pid)
-    const url = await new Promise<string>((resolve, reject) => {
-      let buffer = ''
-      const timer = setTimeout(() => reject(new Error('The widget preview did not start in 3 minutes')), 180_000)
-      child.stdout.on('data', (chunk: Buffer) => {
-        buffer += chunk.toString()
-        let at: number | undefined
-        while ((at = buffer.indexOf('\n')) !== undefined && at >= 0) {
-          const line = buffer.slice(0, at).trim()
-          buffer = buffer.slice(at + 1)
-          try {
-            for (const event of JSON.parse(line)) {
-              if ((event as { event?: string; params?: { url?: string } }).event === 'widget_preview.started' && typeof (event as { params?: { url?: string } }).params?.url === 'string') {
-                clearTimeout(timer)
-                resolve((event as { params: { url: string } }).params.url)
-              }
-            }
-          } catch {
-            // build output, not an event
-          }
-        }
-      })
-      child.on('exit', (code: number | null) => {
-        clearTimeout(timer)
-        reject(new Error(`flutter widget-preview exited with code ${code}`))
-      })
-    }).catch((error) => {
-      killTree(child.pid)
-      throw error
-    })
-    preview = { child, url, root: ws.path as string }
-    await openOrcaTab(url, { worktree: ws.workspaceRoot, title: 'Flutter Widget Preview' })
-    return 'Opened the widget preview'
-  }
-
   async function screenshot() {
     const run = activeRun()
     if (!run?.deviceId || !validDeviceId(run.deviceId)) throw new Error('Run Flutter on a device first.')
@@ -683,10 +594,7 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
   // Dart-Code dart.rerunLastDebugSession: stop the run (if any) and start the same kind again.
   const rerun = () => runService.rerun()
 
-  async function copyUri(what: string) {
-    const t = await ensureTooling() as { dtd: { uri: string } }
-    const value = what === 'dtd' ? t.dtd.uri : activeRun()?.links.vmService
-    if (!value) throw new Error(what === 'dtd' ? 'No DTD' : 'No VM service. Run the app first.')
+  async function copyUri(value: string) {
     const platform = process.platform as 'darwin' | 'win32' | 'linux' | 'aix' | 'android' | 'freebsd' | 'haiku' | 'netbsd' | 'openbsd' | 'sunos' | 'cygwin'
     const tool = ({ darwin: ['pbcopy', []], win32: ['clip', []] } as Record<string, [string, string[]]>)[platform] ?? ['xclip', ['-selection', 'clipboard']]
     await new Promise<void>((resolve, reject) => {
@@ -695,37 +603,27 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
       child.on('exit', (code: number) => (code === 0 ? resolve() : reject(new Error(`${tool[0]} exited with ${code}`))))
       child.stdin.end(value)
     })
-    return 'URI copied'
   }
 
-  // DevTools application facade. The legacy callbacks below remain only as infrastructure bridges while
-  // the remaining Run integration is migrated; lifecycle and workspace checks are owned by this service.
+  const toolingAdapter = createToolingAdapter({
+    registerEditor: (session, workspace) => registerEditor(session as Parameters<typeof registerEditor>[0], workspace),
+    addPid: (pid) => { void managedPids.add(pid) },
+    removePid: (pid) => { void managedPids.remove(pid) }
+  })
+
+  // DevTools application facade. The remaining Run integration is migrated separately.
   devtoolsService = createDevToolsService({
     workspace: async () => { const ws = await focusedWorkspace(); return { id: ws.id, path: ws.path, workspaceRoot: ws.workspaceRoot, dart: ws.dart, flutter: ws.flutter } },
     currentDevice: () => workspaceManager.preference()?.device?.id ?? null,
     debugSessions: (id) => debugSessions(id),
-    startTooling: async (ws) => {
-      const current = await ensureTooling() as { client: { open: boolean; postEvent: (kind: string, data: unknown) => void; registerVmService?: (uri: string, name: string) => Promise<unknown>; unregisterVmService?: (uri: string) => Promise<unknown> }; baseUrl: string; dtd: { uri: string }; stop: () => void }
-      return { workspaceId: ws.id, root: ws.path, workspaceRoot: ws.workspaceRoot, baseUrl: current.baseUrl, dtdUri: current.dtd.uri, open: current.client.open, stop: current.stop, sync: async (selected, sessions) => { current.client.postEvent('deviceSelected', { deviceId: selected }); const active = (sessions as Array<{ vmServiceUri?: string; name?: string }>)[0]; if (active?.vmServiceUri) await current.client.registerVmService?.(active.vmServiceUri, active.name ?? 'Flutter') } }
-    },
+    startTooling: (ws) => toolingAdapter.start(ws),
     openTab: openOrcaTab,
     pageUrl,
     vm: (name) => vm(name),
     widgetTree: () => widgetTree(),
-    preview: async () => {
-      const ws = await focusedWorkspace()
-      if (!ws.path) throw new Error('Widget preview needs a local workspace')
-      const tooling = await devtoolsService.ensureTooling()
-      const started = await startPreview(ws.flutter, ws.path, tooling.dtdUri, tooling.baseUrl, {
-        spawn: deviceCommands.spawn,
-        kill: killTree,
-        registerPid: (pid) => managedPids.add(pid),
-        unregisterPid: (pid) => managedPids.remove(pid)
-      })
-      return { url: started.url, root: started.root, stop: () => killTree(started.child.pid) }
-    },
+    preview: (input) => toolingAdapter.preview({ ...input, spawn: deviceCommands.spawn }),
     screenshot: () => screenshot(),
-    copyUri: async (value) => { await copyUri(value === activeRun()?.links.vmService ? 'vm' : 'dtd') }
+    copyUri: (value) => copyUri(value)
   })
 
   const allProjects = (task: string) => projectsService.allProjects(task)
@@ -740,9 +638,7 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
     testingService.dispose()
     logsService?.dispose()
     runService.dispose()
-    if (preview) killTree(preview.child.pid)
     devtoolsService.dispose()
-    tooling?.then((t: unknown) => (t as { stop: () => void }).stop()).catch(() => {})
   }
 
   return {
