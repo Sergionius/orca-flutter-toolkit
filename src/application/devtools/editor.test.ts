@@ -40,6 +40,22 @@ test('editor registration preserves devices and coordinates workspace actions', 
   assert.deepEqual(calls, ['select:emulator-5554', 'platform:ios', 'reload', 'restart', 'file:/workspace/lib/main.dart', 'devtools'])
 })
 
+test('editor debug sessions expose the public payload without the source URI', () => {
+  const service = createEditorService(basePorts({
+    debugSessions: () => [{
+      id: 'app', name: 'Flutter', vmServiceUri: 'ws://vm', vmServiceUriSource: 'http://vm',
+      flutterMode: 'debug', flutterDeviceId: 'device', debuggerType: 'Flutter', projectRootPath: '/workspace'
+    }]
+  }))
+  const registration = service.registration({ id: 'one', path: '/workspace' }, () => true)
+  assert.deepEqual(registration.debugSessions(), {
+    debugSessions: [{
+      id: 'app', name: 'Flutter', vmServiceUri: 'ws://vm', flutterMode: 'debug', flutterDeviceId: 'device',
+      debuggerType: 'Flutter', projectRootPath: '/workspace'
+    }]
+  })
+})
+
 test('editor transport reports registration failures', async () => {
   const roots: string[][] = []
   const client = { registerService: async (_service: string, method: string) => { if (method === 'hotRestart') throw new Error('registration failed') }, setWorkspaceRoots: async (value: string[]) => { roots.push(value) } }

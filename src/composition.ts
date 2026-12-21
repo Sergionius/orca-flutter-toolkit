@@ -61,8 +61,8 @@ import type { RunService, ManagedRun } from './application/run/ports.ts'
 import { projectApplicationSnapshot } from './application/session/snapshot.ts'
 import { createDevToolsService, type DevToolsService } from './application/devtools/service.ts'
 import { createEditorService } from './application/devtools/editor.ts'
+import { createDebugSessions } from './application/devtools/debug-sessions.ts'
 import { createToolingAdapter } from './adapters/devtools/tooling.ts'
-import type { DebugSession } from './domain/devtools/debug-session.ts'
 import type { WorkspaceManager } from './application/session/ports.ts'
 import type { AvailableDevice, SelectedDevice } from './contracts/devices.ts'
 import type { SessionSnapshot } from './contracts/session.ts'
@@ -433,20 +433,21 @@ export function createApplication(
   const project = (platformTypes: string[] = []) => projectsService.project(platformTypes)
   const enablePlatform = (platform: string) => projectsService.enablePlatform(platform)
 
-  const debugSessions = (id = workspaceManager.id): DebugSession[] => {
-    const run = activeRun(id)
-    if (!run?.appId) return []
-    return [{
-      id: run.appId,
-      name: run.title,
-      vmServiceUri: run.links.vmService ? (vmWsUrl(run.links.vmService) ?? undefined) : undefined,
-      vmServiceUriSource: run.links.vmService ?? undefined,
-      flutterMode: run.mode,
-      flutterDeviceId: run.deviceId,
-      debuggerType: 'Flutter',
-      projectRootPath: run.root
-    }]
-  }
+  const debugSessions = createDebugSessions({
+    currentRun: (id) => {
+      const run = activeRun(id)
+      return run ? {
+        root: run.root,
+        mode: run.mode,
+        deviceId: run.deviceId,
+        title: run.title,
+        appId: run.appId,
+        done: run.done,
+        vmServiceUri: run.links.vmService
+      } : null
+    },
+    vmServiceUri: vmWsUrl
+  })
 
   const editorService = createEditorService({
     devices: async (id, isCurrent) => {

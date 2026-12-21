@@ -267,7 +267,7 @@ export function createDevToolsService(ports: DevToolsPorts): DevToolsService {
       if (!/^[A-Za-z0-9_-]+$/.test(page)) throw new Error(`Invalid DevTools page: ${String(page)}`)
       const t = await ensureTooling()
       if (!isCurrent()) throw new Error('Workspace changed')
-      const sessions = ports.debugSessions(t.workspaceId) as Array<{ id?: string; vmServiceUri?: string }>
+      const sessions = ports.debugSessions(t.workspaceId)
       if (!isCurrent()) throw new Error('Workspace changed')
       const run = sessions[0]
       if (debugSessionId && debugSessionId !== run?.id) throw new Error('Flutter session changed.')

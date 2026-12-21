@@ -21,7 +21,9 @@ export function debugSessionTransition(previous: DebugSession | undefined, curre
   return { kind: 'debugSessionChanged', debugSession: current as DebugSession }
 }
 
-export function debugSessionPayload(session: DebugSession): Omit<DebugSession, 'vmServiceUriSource'> {
+export type DebugSessionPayload = Omit<DebugSession, 'vmServiceUriSource'>
+
+export function debugSessionPayload(session: DebugSession): DebugSessionPayload {
   const { vmServiceUriSource: _source, ...payload } = session
   return payload
 }

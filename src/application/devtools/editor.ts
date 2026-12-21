@@ -1,5 +1,5 @@
 import { isInside, relativePath } from '../../domain/projects/analysis.ts'
-import type { DebugSession } from '../../domain/devtools/debug-session.ts'
+import { debugSessionPayload, type DebugSessionPayload } from '../../domain/devtools/debug-session.ts'
 import type { EditorPorts } from './ports.ts'
 
 export type EditorDevice = {
@@ -20,7 +20,7 @@ export type EditorRegistration = {
   isCurrent: () => boolean
   toolingIdentity: object
   devices: () => Promise<{ devices: EditorDevice[]; selectedDeviceId?: string }>
-  debugSessions: () => { debugSessions: DebugSession[] }
+  debugSessions: () => { debugSessions: DebugSessionPayload[] }
   activeLocation: () => { selections: [] }
   selectDevice: (deviceId: unknown) => Promise<{ type: 'Success' }>
   enablePlatformType: (platformType: unknown) => Promise<{ type: 'Success' }>
@@ -62,7 +62,10 @@ export function createEditorService(ports: EditorPorts): EditorService {
           selectedDeviceId: ports.selectedDevice(workspace.id)
         }
       },
-      debugSessions: () => { assertCurrent(); return { debugSessions: ports.debugSessions(workspace.id) } },
+      debugSessions: () => {
+        assertCurrent()
+        return { debugSessions: ports.debugSessions(workspace.id).map(debugSessionPayload) }
+      },
       activeLocation: () => { assertCurrent(); return { selections: [] } },
       async selectDevice(deviceId) {
         assertCurrent()
