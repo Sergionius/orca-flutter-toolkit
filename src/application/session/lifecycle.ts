@@ -32,7 +32,13 @@ export function createApplicationLifecycle(dependencies: LifecycleDependencies):
   const dispose = (): void => {
     if (disposed) return
     disposed = true
-    for (const owner of dependencies.dispose) owner()
+    for (const owner of dependencies.dispose) {
+      try {
+        owner()
+      } catch {
+        // Disposal is best effort and must not reject the public synchronous API.
+      }
+    }
   }
 
   return { init, dispose }

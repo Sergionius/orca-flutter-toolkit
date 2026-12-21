@@ -62,6 +62,35 @@ test('devtools service reuses tooling for the same workspace and stops stale too
   assert.equal(fixture.toolingStops.get('tooling-2'), 1)
 })
 
+test('dispose cancels pending tooling and late completion is released without opening a tab', async () => {
+  const fixture = createDevToolsFixture({ toolingStart: 'controlled' })
+  const service = createDevToolsService(fixture.ports)
+
+  const pending = service.openSidebar()
+  while (!fixture.toolingGate) await new Promise((resolve) => setImmediate(resolve))
+  service.dispose()
+  fixture.resolveTooling(fixture.toolingStarts[0])
+
+  await assert.rejects(pending, /disposed|cancelled|replaced/i)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(fixture.tabs.length, 0)
+  assert.equal(fixture.toolingStops.get('tooling-1'), 1)
+})
+
+test('dispose cancels pending preview and releases its late resource without waiting for timeout', async () => {
+  const fixture = createDevToolsFixture({ previewStart: 'controlled' })
+  const service = createDevToolsService(fixture.ports)
+
+  const pending = service.widgetPreview()
+  while (fixture.previewStarts.length < 1) await new Promise((resolve) => setImmediate(resolve))
+  service.dispose()
+  fixture.resolvePreview(fixture.previewStarts[0])
+
+  await assert.rejects(pending, /disposed|changed|cancelled/i)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(fixture.previewStops.get('preview-1'), 1)
+})
+
 test('context invalidation rejects a pending tooling operation and permits a fresh request', async () => {
   const fixture = createDevToolsFixture({ toolingStart: 'controlled' })
   const service = createDevToolsService(fixture.ports)

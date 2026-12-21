@@ -2,6 +2,7 @@
 // extension/sdk/dev_tools/manager.ts). The editor sidebar and the property editor of DevTools are pages that talk to
 // the `Editor` service an IDE registers in DTD. This file is that IDE side, minus the VS Code parts.
 import { execFileSync, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import type { StartCancellation } from '../../application/devtools/ports.ts'
 
 const EVENT_KINDS = [
   'activeLocationChanged',
@@ -91,13 +92,28 @@ function spawnUntil<T>(
   command: string,
   cwd: string,
   pick: (line: string) => T | null,
-  timeoutMs = 30_000
+  timeoutMs = 30_000,
+  cancellation?: StartCancellation
 ): SpawnedUntil<T> {
   // Own process group (POSIX), so killTree reaches `dart` behind the shell and the `fvm` wrapper.
   const child = spawn(command, { cwd, shell: true, windowsHide: true, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'] }) as unknown as ChildProcessWithoutNullStreams
   const found = new Promise<T>((resolve, reject) => {
     let buffer = ''
-    const timer = setTimeout(() => reject(new Error(`Timed out starting: ${command}`)), timeoutMs)
+    let settled = false
+    let unsubscribe: (() => void) | undefined
+    let timer: ReturnType<typeof setTimeout>
+    const finish = (callback: () => void) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      unsubscribe?.()
+      callback()
+    }
+    timer = setTimeout(() => finish(() => reject(new Error(`Timed out starting: ${command}`))), timeoutMs)
+    unsubscribe = cancellation?.onCancel(() => {
+      killTree(child.pid)
+      finish(() => reject(new Error(`Cancelled starting: ${command}`)))
+    })
     child.stdout.on('data', (chunk: string | Buffer) => {
       buffer += chunk
       let at
@@ -105,16 +121,18 @@ function spawnUntil<T>(
         const value = pick(buffer.slice(0, at).trim())
         buffer = buffer.slice(at + 1)
         if (value !== null) {
-          clearTimeout(timer)
-          resolve(value)
+          finish(() => resolve(value))
         }
       }
     })
     child.on('exit', (code) => {
-      clearTimeout(timer)
-      reject(new Error(`${command} exited with code ${code}`))
+      finish(() => reject(new Error(`${command} exited with code ${code}`)))
     })
-    child.on('error', reject)
+    child.on('error', (error) => finish(() => reject(error)))
+    if (cancellation?.cancelled) {
+      killTree(child.pid)
+      finish(() => reject(new Error(`Cancelled starting: ${command}`)))
+    }
   })
   return { child, found }
 }
@@ -138,11 +156,15 @@ export class DtdClient {
     this.secret = secret
   }
 
-  connect(): Promise<this> {
+  connect(cancellation?: StartCancellation): Promise<this> {
     return new Promise((resolve, reject) => {
       const socket = (this.#socket = new WebSocket(this.uri))
-      socket.addEventListener('open', () => resolve(this))
-      socket.addEventListener('error', () => reject(new Error(`Could not connect to DTD at ${this.uri}`)))
+      const unsubscribe = cancellation?.onCancel(() => {
+        socket.close()
+        reject(new Error(`Cancelled connecting to DTD at ${this.uri}`))
+      })
+      socket.addEventListener('open', () => { unsubscribe?.(); resolve(this) })
+      socket.addEventListener('error', () => { unsubscribe?.(); reject(new Error(`Could not connect to DTD at ${this.uri}`)) })
       socket.addEventListener('message', (event) => void this.#onMessage(String((event as MessageEvent).data)))
       socket.addEventListener('close', () => {
         for (const { reject: fail } of this.#pending.values()) fail(new Error('DTD connection closed'))
@@ -257,35 +279,47 @@ export type ToolingSession = {
 
 // Starts DTD, connects to it and starts the DevTools server that uses it (`--allow-embedding` lets pages be framed).
 // `dart` is `dart` or `fvm dart`. Returns what is needed to build page urls, and `stop`.
-export async function startTooling({ dart, cwd, registerPid, unregisterPid }: {
+export async function startTooling({ dart, cwd, registerPid, unregisterPid, cancellation }: {
   dart: string
   cwd: string
   registerPid?: (pid: number | undefined) => void | Promise<void>
   unregisterPid?: (pid: number | undefined) => void | Promise<void>
+  cancellation?: StartCancellation
 }): Promise<ToolingSession> {
-  const dtdProcess = spawnUntil<DtdDetails>(`${dart} tooling-daemon --machine`, cwd, parseDtdLine)
+  const dtdProcess = spawnUntil<DtdDetails>(`${dart} tooling-daemon --machine`, cwd, parseDtdLine, 30_000, cancellation)
   await registerPid?.(dtdProcess.child.pid)
+  if (cancellation?.cancelled) {
+    killTree(dtdProcess.child.pid)
+    throw new Error('DevTools startup cancelled')
+  }
   dtdProcess.child.once('exit', () => { void unregisterPid?.(dtdProcess.child.pid) })
   let devTools: SpawnedUntil<DevToolsServer> | undefined
+  let client: DtdClient | undefined
   try {
     const dtd = await dtdProcess.found
     // The uri is printed by Dart itself, but it is connected to and ends up in a shell command, so check it first.
     if (!/^ws:\/\/127\.0\.0\.1:\d+\/[A-Za-z0-9_=+/-]*$/.test(dtd.uri)) throw new Error(`Unexpected DTD uri: ${dtd.uri}`)
-    const client = await new DtdClient(dtd.uri, dtd.secret).connect()
-    devTools = spawnUntil<DevToolsServer>(`${dart} devtools --machine --allow-embedding --dtd-uri ${dtd.uri}`, cwd, parseDevToolsLine)
+    if (cancellation?.cancelled) throw new Error('DevTools startup cancelled')
+    client = await new DtdClient(dtd.uri, dtd.secret).connect(cancellation)
+    if (cancellation?.cancelled) { client.close(); throw new Error('DevTools startup cancelled') }
+    devTools = spawnUntil<DevToolsServer>(`${dart} devtools --machine --allow-embedding --dtd-uri ${dtd.uri}`, cwd, parseDevToolsLine, 30_000, cancellation)
     await registerPid?.(devTools.child.pid)
+    if (cancellation?.cancelled) throw new Error('DevTools startup cancelled')
     devTools.child.once('exit', () => { void unregisterPid?.(devTools?.child.pid) })
     const server = await devTools.found
+    if (cancellation?.cancelled) { client.close(); throw new Error('DevTools startup cancelled') }
+    const connectedClient = client
     const pids = [dtdProcess.child.pid, devTools.child.pid]
     let stopped = false
     const stop = () => {
       if (stopped) return
       stopped = true
-      client.close()
+      connectedClient.close()
       pids.forEach((pid) => killTree(pid))
     }
-    return { client, dtd, baseUrl: `http://${server.host}:${server.port}/`, stop, pids }
+    return { client: connectedClient, dtd, baseUrl: `http://${server.host}:${server.port}/`, stop, pids }
   } catch (error) {
+    client?.close()
     killTree(dtdProcess.child.pid)
     killTree(devTools?.child.pid)
     throw error

@@ -1,5 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { killTree } from './dtd.ts'
+import type { StartCancellation } from '../../application/devtools/ports.ts'
 
 export type PreviewSession = { child: ChildProcessWithoutNullStreams; url: string; root: string }
 export type PreviewPorts = {
@@ -7,6 +8,7 @@ export type PreviewPorts = {
   kill?: (pid: number | undefined) => void
   registerPid?: (pid: number | undefined) => void | Promise<void>
   unregisterPid?: (pid: number | undefined) => void | Promise<void>
+  cancellation?: StartCancellation
 }
 
 export async function startPreview(
@@ -20,19 +22,34 @@ export async function startPreview(
     cwd, shell: true, windowsHide: true, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe']
   }) as unknown as ChildProcessWithoutNullStreams
   let terminated = false
+  let unsubscribe: (() => void) | undefined
   const stopChild = () => {
     if (terminated) return
     terminated = true
     ;(ports.kill ?? killTree)(child.pid)
   }
+  unsubscribe = ports.cancellation?.onCancel(() => {
+    stopChild()
+  })
   await ports.registerPid?.(child.pid)
   child.once('exit', () => {
+    unsubscribe?.()
+    unsubscribe = undefined
     terminated = true
     void ports.unregisterPid?.(child.pid)
   })
   const url = await new Promise<string>((resolve, reject) => {
     let buffer = ''
-    const timer = setTimeout(() => reject(new Error('The widget preview did not start in 3 minutes')), 180_000)
+    let settled = false
+    const finish = (callback: () => void) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      callback()
+    }
+    let timer: ReturnType<typeof setTimeout>
+    timer = setTimeout(() => finish(() => reject(new Error('The widget preview did not start in 3 minutes'))), 180_000)
+    const cancel = ports.cancellation?.onCancel(() => finish(() => reject(new Error('Widget preview startup cancelled'))))
     child.stdout.on('data', (chunk: Buffer) => {
       buffer += chunk.toString()
       let at: number
@@ -41,13 +58,13 @@ export async function startPreview(
         try {
           const events = JSON.parse(line)
           for (const event of Array.isArray(events) ? events : [events]) {
-            if (event?.event === 'widget_preview.started' && typeof event.params?.url === 'string') { clearTimeout(timer); resolve(event.params.url); return }
+            if (event?.event === 'widget_preview.started' && typeof event.params?.url === 'string') { cancel?.(); finish(() => resolve(event.params.url)); return }
           }
         } catch { /* non-machine output */ }
       }
     })
-    child.on('exit', (code) => { clearTimeout(timer); reject(new Error(`flutter widget-preview exited with code ${code}`)) })
-    child.on('error', reject)
+    child.on('exit', (code) => { cancel?.(); finish(() => reject(new Error(`flutter widget-preview exited with code ${code}`))) })
+    child.on('error', (error) => { cancel?.(); finish(() => reject(error)) })
   }).catch((error) => { stopChild(); throw error })
   return { child, url, root: cwd }
 }

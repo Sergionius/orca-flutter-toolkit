@@ -30,6 +30,19 @@ test('lifecycle releases every owner after initialization failure and repeated d
   assert.equal(releases, 2)
 })
 
+test('synchronous dispose ignores an owner failure and remains idempotent', () => {
+  let releases = 0
+  const lifecycle = createApplicationLifecycle({
+    recover: async () => {},
+    initialize: async () => {},
+    dispose: [() => { releases++; throw new Error('cleanup failed') }, () => { releases++ }]
+  })
+
+  lifecycle.dispose()
+  lifecycle.dispose()
+  assert.equal(releases, 2)
+})
+
 test('dispose during async initialization prevents completion and is idempotent', async () => {
   let release!: () => void
   const gate = new Promise<void>((resolve) => { release = resolve })

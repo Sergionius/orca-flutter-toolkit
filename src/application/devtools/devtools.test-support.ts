@@ -134,7 +134,7 @@ export function createDevToolsFixture(options: DevToolsFixtureOptions = {}): Dev
     return value
   }
 
-  const preview = async (input: { workspace: Pick<FakeWorkspace, 'id' | 'path' | 'workspaceRoot' | 'flutter'>; tooling: Tooling }): Promise<PreviewSession> => {
+  const preview = async (input: { workspace: Pick<FakeWorkspace, 'id' | 'path' | 'workspaceRoot' | 'flutter'>; tooling: Tooling; cancellation: import('./ports.ts').StartCancellation }): Promise<PreviewSession> => {
     const id = `preview-${++previewSequence}`
     let running = true
     const value: FakePreview = {

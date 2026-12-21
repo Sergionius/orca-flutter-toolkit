@@ -496,7 +496,7 @@ export function createApplication(
     workspace: async () => { const ws = await focusedWorkspace(); return { id: ws.id, path: ws.path, workspaceRoot: ws.workspaceRoot, dart: ws.dart, flutter: ws.flutter } },
     currentDevice: () => workspaceManager.preference()?.device?.id ?? null,
     debugSessions: (id) => debugSessions(id),
-    startTooling: (ws) => toolingAdapter.start(ws),
+    startTooling: (ws, cancellation) => toolingAdapter.start(ws, cancellation),
     openTab: openOrcaTab,
     pageUrl,
     currentRun: (id) => activeRun(id),

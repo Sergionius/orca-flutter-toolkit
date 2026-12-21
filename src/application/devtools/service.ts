@@ -19,9 +19,28 @@ export type DevToolsService = {
 }
 
 export function createDevToolsService(ports: DevToolsPorts): DevToolsService {
+  const cancellation = (): import('./ports.ts').StartCancellation => {
+    let cancelled = false
+    const listeners = new Set<() => void>()
+    return {
+      get cancelled() { return cancelled },
+      cancel() {
+        if (cancelled) return
+        cancelled = true
+        for (const listener of listeners) listener()
+        listeners.clear()
+      },
+      onCancel(listener) {
+        if (cancelled) { listener(); return () => {} }
+        listeners.add(listener)
+        return () => listeners.delete(listener)
+      }
+    }
+  }
   type ToolingRequest = {
     key: string
     generation: number
+    cancellation: ReturnType<typeof cancellation>
     request: Promise<Tooling>
     value?: Tooling
     released: boolean
@@ -38,6 +57,7 @@ export function createDevToolsService(ports: DevToolsPorts): DevToolsService {
     openAttempts: number
     opened: boolean
     released: boolean
+    cancellation: ReturnType<typeof cancellation>
   }
   let preview: PreviewRequest | null = null
   let announced = ''
@@ -49,6 +69,7 @@ export function createDevToolsService(ports: DevToolsPorts): DevToolsService {
   const releaseTooling = (entry: ToolingRequest | null): Promise<void> => {
     if (!entry || entry.released) return entry?.stopping ?? Promise.resolve()
     entry.released = true
+    entry.cancellation.cancel()
     if (tooling === entry) {
       tooling = null
       toolingGeneration++
@@ -88,9 +109,10 @@ export function createDevToolsService(ports: DevToolsPorts): DevToolsService {
         key,
         generation,
         released: false,
+        cancellation: cancellation(),
         request: Promise.resolve(undefined as never)
       }
-      const started = ports.startTooling({ id: ws.id, root: ws.path, workspaceRoot: ws.workspaceRoot, dart: ws.dart })
+      const started = ports.startTooling({ id: ws.id, root: ws.path, workspaceRoot: ws.workspaceRoot, dart: ws.dart }, request.cancellation)
       request.request = started.then((value) => {
         request.value = value
         return value
@@ -144,6 +166,7 @@ export function createDevToolsService(ports: DevToolsPorts): DevToolsService {
   const releasePreview = (entry: PreviewRequest | null) => {
     if (!entry || entry.released) return
     entry.released = true
+    entry.cancellation.cancel()
     if (preview === entry) preview = null
     void entry.request.then((value) => value.stop()).catch(() => {})
   }
@@ -170,11 +193,13 @@ export function createDevToolsService(ports: DevToolsPorts): DevToolsService {
         request: Promise.resolve(undefined as never),
         openAttempts: 1,
         opened: false,
-        released: false
+        released: false,
+        cancellation: cancellation()
       }
       request.request = ports.preview({
         workspace: { id: ws.id, path: ws.path, workspaceRoot: ws.workspaceRoot, flutter: ws.flutter },
-        tooling: t
+        tooling: t,
+        cancellation: request.cancellation
       }).catch((error) => {
         if (preview === request) preview = null
         throw error

@@ -1,8 +1,9 @@
 import { pathToFileURL } from 'node:url'
 import type { EditorRegistration } from '../../application/devtools/editor.ts'
+import type { StartCancellation } from '../../application/devtools/ports.ts'
 import type { ToolingSession } from './dtd.ts'
 
-export async function registerEditor(session: ToolingSession, registration: EditorRegistration): Promise<void> {
+export async function registerEditor(session: ToolingSession, registration: EditorRegistration, cancellation?: StartCancellation): Promise<void> {
   const { client } = session
   const methods: Array<[string, (params: Record<string, unknown>) => unknown, unknown?]> = [
     ['getDevices', async () => ({ type: 'GetDevicesResult', ...(await registration.devices()) })],
@@ -15,6 +16,11 @@ export async function registerEditor(session: ToolingSession, registration: Edit
     ['navigateToCode', (params) => registration.navigateToCode(params.uri)],
     ['openDevToolsPage', (params) => registration.openDevToolsPage(params), { supportsForceExternal: true }]
   ]
-  await Promise.all(methods.map(([method, handler, capabilities]) => client.registerService('Editor', method, handler as (params: Record<string, unknown>) => unknown, capabilities)))
+  if (cancellation?.cancelled) throw new Error('Editor registration cancelled')
+  await Promise.all(methods.map(async ([method, handler, capabilities]) => {
+    if (cancellation?.cancelled) throw new Error('Editor registration cancelled')
+    await client.registerService('Editor', method, handler as (params: Record<string, unknown>) => unknown, capabilities)
+  }))
+  if (cancellation?.cancelled) throw new Error('Editor registration cancelled')
   await client.setWorkspaceRoots([pathToFileURL(registration.root).toString()])
 }

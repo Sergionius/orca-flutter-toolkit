@@ -20,6 +20,12 @@ export type EditorPorts = {
   }
 }
 
+export type StartCancellation = {
+  cancelled: boolean
+  cancel: () => void
+  onCancel: (listener: () => void) => () => void
+}
+
 export type ToolingClient = {
   readonly open: boolean
   postEvent: (kind: string, data?: Record<string, unknown>) => void
@@ -60,7 +66,7 @@ export type DevToolsPorts = {
   currentDevice: () => string | null
   currentRun: (workspaceId: string) => DevToolsRun | null
   debugSessions: (workspaceId: string) => DebugSession[]
-  startTooling: (workspace: { id: string; root: string; workspaceRoot: string | null; dart: string }) => Promise<Tooling>
+  startTooling: (workspace: { id: string; root: string; workspaceRoot: string | null; dart: string }, cancellation: StartCancellation) => Promise<Tooling>
   openTab: (url: string, options: { split?: string; worktree?: string | null; title?: string }) => Promise<void>
   pageUrl: (base: string, page: string, options?: { vmServiceUri?: string; dtdUri?: string; ide?: boolean }) => string | null
   vm: {
@@ -70,7 +76,7 @@ export type DevToolsPorts = {
   }
   widgetTree: (uri: string) => Promise<WidgetTreeSnapshot>
   isInside: (root: string, file: string) => boolean
-  preview: (input: { workspace: { id: string; path: string; workspaceRoot: string | null; flutter: string }; tooling: Tooling }) => Promise<PreviewSession>
+  preview: (input: { workspace: { id: string; path: string; workspaceRoot: string | null; flutter: string }; tooling: Tooling; cancellation: StartCancellation }) => Promise<PreviewSession>
   screenshot: (file: string, root: string, deviceId: string) => Promise<string>
   copyUri: (value: string) => Promise<void>
 }

@@ -4,7 +4,7 @@ import { startPreview } from './preview.ts'
 import { registerEditor } from './editor.ts'
 import type { EditorRegistration } from '../../application/devtools/editor.ts'
 import { debugSessionPayload, debugSessionTransition, type DebugSession } from '../../domain/devtools/debug-session.ts'
-import type { PreviewSession, Tooling } from '../../application/devtools/ports.ts'
+import type { PreviewSession, StartCancellation, Tooling } from '../../application/devtools/ports.ts'
 
 type Workspace = { id: string; root: string; workspaceRoot: string | null; dart: string }
 
@@ -15,15 +15,17 @@ type ToolingAdapterPorts = {
 }
 
 export function createToolingAdapter(ports: ToolingAdapterPorts) {
-  const start = async (workspace: Workspace): Promise<Tooling> => {
+  const start = async (workspace: Workspace, cancellation: StartCancellation): Promise<Tooling> => {
     const session = await startTooling({
       dart: workspace.dart,
       cwd: workspace.root,
       registerPid: ports.addPid,
-      unregisterPid: ports.removePid
+      unregisterPid: ports.removePid,
+      cancellation
     })
     try {
-      await registerEditor(session, ports.editor({ id: workspace.id, path: workspace.root }))
+      if (cancellation.cancelled) throw new Error('DevTools startup cancelled')
+      await registerEditor(session, ports.editor({ id: workspace.id, path: workspace.root }), cancellation)
     } catch (error) {
       session.stop()
       throw error
@@ -61,13 +63,15 @@ export function createToolingAdapter(ports: ToolingAdapterPorts) {
   const preview = async (input: {
     workspace: { id: string; path: string; workspaceRoot: string | null; flutter: string }
     tooling: Tooling
+    cancellation: StartCancellation
     spawn?: typeof spawn
   }): Promise<PreviewSession> => {
     const started = await startPreview(input.workspace.flutter, input.workspace.path, input.tooling.dtdUri, input.tooling.baseUrl, {
       spawn: input.spawn,
       kill: killTree,
       registerPid: ports.addPid,
-      unregisterPid: ports.removePid
+      unregisterPid: ports.removePid,
+      cancellation: input.cancellation
     })
     let child: ChildProcessWithoutNullStreams | null = started.child
     let stopped = false
