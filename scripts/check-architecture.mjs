@@ -44,6 +44,7 @@ function roleOf(file, root) {
   if (relative === 'src/composition.ts') return 'composition'
   if (relative === 'src/i18n.ts') return 'panel-shared'
   if (relative === 'src/orca-ambient.ts') return 'shared-types'
+  if (relative.startsWith('src/presentation/shared/')) return 'presentation-shared'
   if (relative === 'src/presentation/worker/requests.ts') return 'rpc-boundary'
   if (relative.startsWith('src/presentation/panel/')) return 'panel'
   if (relative.startsWith('src/presentation/worker/')) return 'worker-presentation'
@@ -153,7 +154,7 @@ function workerRole(role) {
 }
 
 function panelAllowedSharedRole(role) {
-  return role === 'panel-shared' || role === 'rpc-boundary'
+  return role === 'panel-shared' || role === 'presentation-shared' || role === 'rpc-boundary'
 }
 
 function checkDependency(source, target, entry, sourceFile, root, errors) {
@@ -161,6 +162,7 @@ function checkDependency(source, target, entry, sourceFile, root, errors) {
   const to = target ? roleOf(target, root) : null
   const specifier = entry.specifier
   if (from === 'contracts' && (!specifier.startsWith('.') || !target || to !== 'contracts')) report(errors, sourceFile, entry.node, 'contracts may depend only on contracts')
+  if (from === 'presentation-shared' && (!specifier.startsWith('.') || !target || !['contracts', 'presentation-shared'].includes(to))) report(errors, sourceFile, entry.node, 'presentation/shared may depend only on contracts or presentation/shared')
   if (['domain', 'application'].includes(from)) {
     if (isInfrastructureSpecifier(specifier)) report(errors, sourceFile, entry.node, `infrastructure import ${specifier} is not allowed in ${from}`)
     if (!specifier.startsWith('.')) report(errors, sourceFile, entry.node, `external import ${specifier} is not allowed in ${from}`)
@@ -235,6 +237,7 @@ export function checkArchitecture(root = process.cwd()) {
       if (workerRole(from) && ['panel', 'panel-entrypoint'].includes(to)) report(errors, sourceByPath.get(file), sourceByPath.get(file), `dependency chain reaches forbidden ${to}`)
       if (from === 'adapters' && ['panel', 'panel-entrypoint', 'composition', 'worker-presentation'].includes(to)) report(errors, sourceByPath.get(file), sourceByPath.get(file), `dependency chain reaches forbidden ${to}`)
       if (from === 'domain' && to !== 'domain') report(errors, sourceByPath.get(file), sourceByPath.get(file), `dependency chain reaches ${to}`)
+      if (from === 'presentation-shared' && !['contracts', 'presentation-shared'].includes(to)) report(errors, sourceByPath.get(file), sourceByPath.get(file), `dependency chain reaches ${to}`)
       if (from === 'application' && ['adapters', 'panel', 'panel-entrypoint', 'worker-presentation', 'composition', 'worker-entrypoint', 'cli'].includes(to)) report(errors, sourceByPath.get(file), sourceByPath.get(file), `dependency chain reaches ${to}`)
       queue.push(...(graph.get(target) ?? []))
     }

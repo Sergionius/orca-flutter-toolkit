@@ -1,0 +1,32 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { assertCommandInput, assertCommandOutput } from './command-validation.ts'
+
+test('accepts valid inputs across panel command groups', () => {
+  assert.doesNotThrow(() => assertCommandInput('flutter.build', {
+    workspaceId: 'workspace', packageName: 'app', target: 'lib/main.dart', mode: 'debug', configuration: null
+  }))
+  assert.doesNotThrow(() => assertCommandInput('flutter.writeLaunchConfiguration', {
+    configuration: { name: 'Debug' }, workspaceId: 'workspace', expected: '{}', originalName: 'Debug', dryRun: true
+  }))
+  assert.doesNotThrow(() => assertCommandInput('flutter.startTests', {
+    workspaceId: 'workspace', packageName: 'app', scope: {}, coverage: true, device: null
+  }))
+  assert.doesNotThrow(() => assertCommandInput('flutter.selectDevice', { id: 'device', workspaceId: 'workspace' }))
+  assert.doesNotThrow(() => assertCommandInput('flutter.openDevToolsPage', { page: 'inspector' }))
+})
+
+test('rejects malformed inputs with the command-specific error', () => {
+  assert.throws(() => assertCommandInput('flutter.build', { workspaceId: 'workspace', mode: 'debug', configuration: null }), /Invalid input for flutter\.build/)
+  assert.throws(() => assertCommandInput('flutter.writeLaunchConfiguration', { configuration: 'not-an-object' }), /Invalid input for flutter\.writeLaunchConfiguration/)
+  assert.throws(() => assertCommandInput('flutter.startTests', { scope: 'not-an-object' }), /Invalid input for flutter\.startTests/)
+  assert.throws(() => assertCommandInput('flutter.selectDevice', { id: 42 }), /Invalid input for flutter\.selectDevice/)
+  assert.throws(() => assertCommandInput('flutter.openDevToolsPage', { page: 42 }), /Invalid input for flutter\.openDevToolsPage/)
+})
+
+test('preserves object and string output validation rules', () => {
+  assert.doesNotThrow(() => assertCommandOutput('flutter.build', { workspaceId: 'workspace' }))
+  assert.doesNotThrow(() => assertCommandOutput('flutter.openBuildDirectory', 'file:///tmp/build'))
+  assert.throws(() => assertCommandOutput('flutter.build', 'unexpected'), /Invalid output for flutter\.build/)
+  assert.throws(() => assertCommandOutput('flutter.devices', null), /Invalid output for flutter\.devices/)
+})

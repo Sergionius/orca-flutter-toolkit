@@ -27,6 +27,7 @@
     "src/panel.tsx",
     "src/i18n.ts",
     "src/contracts/**/*.ts",
+    "src/presentation/shared/command-validation.ts",
     "src/presentation/panel/**/*.ts",
     "src/presentation/panel/**/*.tsx"
   ],

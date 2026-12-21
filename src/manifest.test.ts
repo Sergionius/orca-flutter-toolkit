@@ -52,6 +52,7 @@ test('the panel only calls requests the worker handles', async () => {
   const { panels } = await load()
   const requested = panelRpcRequests()
   assert.ok(requested.length > 0)
+  assert.equal(new Set(panels).size, panels.length)
   for (const name of new Set(requested)) assert.ok(panels.includes(name), name)
 })
 

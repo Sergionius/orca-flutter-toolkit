@@ -1,5 +1,5 @@
 import type { PluginRequestOptions } from 'orca'
-import { assertCommandInput, assertCommandOutput } from '../../worker/requests.ts'
+import { assertCommandInput, assertCommandOutput } from '../../shared/command-validation.ts'
 import type { CommandInput, CommandOutput, PanelCommandName } from '../../../contracts/commands.ts'
 
 type PluginTransport = {
