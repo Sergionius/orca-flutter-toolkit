@@ -16,6 +16,9 @@ export type EditorDevice = {
 export type EditorRegistration = {
   workspaceId: string
   root: string
+  packageRoot: string
+  isCurrent: () => boolean
+  toolingIdentity: object
   devices: () => Promise<{ devices: EditorDevice[]; selectedDeviceId?: string }>
   debugSessions: () => { debugSessions: DebugSession[] }
   activeLocation: () => { selections: [] }
@@ -28,24 +31,26 @@ export type EditorRegistration = {
 }
 
 export type EditorService = {
-  registration: (workspace: { id: string; path: string }) => EditorRegistration
+  registration: (workspace: { id: string; path: string }, isCurrent: () => boolean) => EditorRegistration
 }
 
 const ok = { type: 'Success' as const }
 
 export function createEditorService(ports: EditorPorts): EditorService {
-  const registration = (workspace: { id: string; path: string }): EditorRegistration => {
-    const isCurrent = (workspaceId: string) => ports.currentWorkspaceId() === workspaceId
-    const assertCurrent = () => { if (!isCurrent(workspace.id)) throw new Error('Workspace changed') }
+  const registration = (workspace: { id: string; path: string }, isCurrent: () => boolean): EditorRegistration => {
+    const assertCurrent = () => { if (!isCurrent()) throw new Error('Workspace changed') }
     return {
       workspaceId: workspace.id,
       root: workspace.path,
+      packageRoot: workspace.path,
+      isCurrent,
+      toolingIdentity: isCurrent,
       async devices() {
         assertCurrent()
         const present = new Set(ports.files.directories(workspace.path))
         const hasProject = ports.files.hasPubspec(workspace.path)
         const devices = await ports.devices(workspace.id)
-        if (!isCurrent(workspace.id)) throw new Error('Workspace changed')
+        if (!isCurrent()) throw new Error('Workspace changed')
         return {
           devices: devices.map((device) => ({
             ...device,
@@ -63,26 +68,26 @@ export function createEditorService(ports: EditorPorts): EditorService {
         assertCurrent()
         if (typeof deviceId !== 'string') throw new Error('Invalid device id')
         await ports.selectDevice(deviceId, workspace.id)
-        if (!isCurrent(workspace.id)) throw new Error('Workspace changed')
+        if (!isCurrent()) throw new Error('Workspace changed')
         return ok
       },
       async enablePlatformType(platformType) {
         assertCurrent()
         if (typeof platformType !== 'string') throw new Error('Invalid platform type')
         await ports.enablePlatform(platformType, workspace.id)
-        if (!isCurrent(workspace.id)) throw new Error('Workspace changed')
+        if (!isCurrent()) throw new Error('Workspace changed')
         return ok
       },
       async hotReload() {
         assertCurrent()
         await ports.hotReload(workspace.id)
-        if (!isCurrent(workspace.id)) throw new Error('Workspace changed')
+        if (!isCurrent()) throw new Error('Workspace changed')
         return ok
       },
       async hotRestart() {
         assertCurrent()
         await ports.hotRestart(workspace.id)
-        if (!isCurrent(workspace.id)) throw new Error('Workspace changed')
+        if (!isCurrent()) throw new Error('Workspace changed')
         return ok
       },
       async navigateToCode(uri) {
@@ -91,13 +96,13 @@ export function createEditorService(ports: EditorPorts): EditorService {
         const file = ports.files.fromFileUri(uri)
         if (!isInside(workspace.path, file)) throw new Error('That file is not in the focused workspace')
         await ports.navigateToCode(file, workspace.id, workspace.path)
-        if (!isCurrent(workspace.id)) throw new Error('Workspace changed')
+        if (!isCurrent()) throw new Error('Workspace changed')
         return ok
       },
       async openDevToolsPage(params) {
         assertCurrent()
         await ports.openDevToolsPage(params, workspace.id)
-        if (!isCurrent(workspace.id)) throw new Error('Workspace changed')
+        if (!isCurrent()) throw new Error('Workspace changed')
         return ok
       }
     }

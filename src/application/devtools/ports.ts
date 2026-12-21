@@ -12,7 +12,6 @@ export type EditorPorts = {
   hotRestart: (workspaceId: string) => Promise<void>
   navigateToCode: (file: string, workspaceId: string, root: string) => Promise<void>
   openDevToolsPage: (params: unknown, workspaceId: string) => Promise<void>
-  currentWorkspaceId: () => string | null
   files: {
     directories: (root: string) => string[]
     hasPubspec: (root: string) => boolean

@@ -21,6 +21,7 @@ export async function registerEditor(session: ToolingSession, registration: Edit
     if (cancellation?.cancelled) throw new Error('Editor registration cancelled')
     await client.registerService('Editor', method, handler as (params: Record<string, unknown>) => unknown, capabilities)
   }))
-  if (cancellation?.cancelled) throw new Error('Editor registration cancelled')
-  await client.setWorkspaceRoots([pathToFileURL(registration.root).toString()])
+  if (cancellation?.cancelled || !registration.isCurrent()) throw new Error('Editor registration cancelled')
+  await client.setWorkspaceRoots([pathToFileURL(registration.packageRoot).toString()])
+  if (cancellation?.cancelled || !registration.isCurrent()) throw new Error('Editor registration cancelled')
 }

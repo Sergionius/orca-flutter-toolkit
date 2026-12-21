@@ -474,7 +474,6 @@ export function createApplication(
       if (workspaceManager.id !== workspaceId) throw new Error('Workspace changed')
       await devtoolsService.openDevToolsPage(params as { page?: string; debugSessionId?: string; requiresDebugSession?: boolean })
     },
-    currentWorkspaceId: () => workspaceManager.id,
     files: { directories: projectDirectories, hasPubspec, fromFileUri: filePathFromUri }
   })
 
@@ -486,7 +485,7 @@ export function createApplication(
 
 
   const toolingAdapter = createToolingAdapter({
-    editor: (workspace) => editorService.registration(workspace),
+    editor: (workspace, isCurrent) => editorService.registration(workspace, isCurrent),
     addPid: (pid) => managedPids.add(pid),
     removePid: (pid) => managedPids.remove(pid)
   })

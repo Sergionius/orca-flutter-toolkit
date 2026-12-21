@@ -9,7 +9,7 @@ import type { PreviewSession, StartCancellation, Tooling } from '../../applicati
 type Workspace = { id: string; root: string; workspaceRoot: string | null; dart: string }
 
 type ToolingAdapterPorts = {
-  editor: (workspace: { id: string; path: string }) => EditorRegistration
+  editor: (workspace: { id: string; path: string }, isCurrent: () => boolean) => EditorRegistration
   addPid: (pid: number | undefined) => void | Promise<void>
   removePid: (pid: number | undefined) => void | Promise<void>
 }
@@ -23,10 +23,13 @@ export function createToolingAdapter(ports: ToolingAdapterPorts) {
       unregisterPid: ports.removePid,
       cancellation
     })
+    let stopped = false
+    const isCurrent = () => !cancellation.cancelled && !stopped
     try {
       if (cancellation.cancelled) throw new Error('DevTools startup cancelled')
-      await registerEditor(session, ports.editor({ id: workspace.id, path: workspace.root }), cancellation)
+      await registerEditor(session, ports.editor({ id: workspace.id, path: workspace.root }, isCurrent), cancellation)
     } catch (error) {
+      stopped = true
       session.stop()
       throw error
     }
@@ -38,7 +41,11 @@ export function createToolingAdapter(ports: ToolingAdapterPorts) {
       baseUrl: session.baseUrl,
       dtdUri: session.dtd.uri,
       client: session.client,
-      stop: session.stop,
+      stop() {
+        if (stopped) return
+        stopped = true
+        session.stop()
+      },
       sync: (deviceId, sessions, previous) => {
         const operation = syncQueue.then(async () => {
           session.client.postEvent('deviceSelected', { deviceId })
