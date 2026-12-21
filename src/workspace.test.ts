@@ -5,7 +5,7 @@ import { PassThrough } from 'node:stream'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { createSession } from './session.ts'
+import { createApplication } from './composition.ts'
 import { installTestSdk } from './test-sdk-fixture.ts'
 
 installTestSdk()
@@ -30,10 +30,10 @@ test('workspace switches isolate stored devices, launch selections, commands and
       'terminal.create': { terminalId: 'term' }, 'terminal.focus': {}
     })[method] }
   }
-  const s = createSession(orca, () => {}, (file, argv) => {
+  const s = createApplication(orca, () => {}, { spawnFlutter: (file, argv) => {
     assert.deepEqual(argv, ['run', '--machine', '--flavor', 'B', '-d', 'chrome'])
     return Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() })
-  })
+  } })
   await s.init()
   await s.selectConfiguration('A', 'A')
   s.focus(workspaceId = 'B')
@@ -48,7 +48,7 @@ test('workspace switches isolate stored devices, launch selections, commands and
   assert.equal(s.snapshot().session, null)
   assert.equal(s.snapshot().device.id, 'ios')
   assert.equal((await s.launchConfigurations()).selected, 'A')
-  const restarted = createSession(orca, () => {})
+  const restarted = createApplication(orca, () => {})
   await restarted.init()
   assert.equal(restarted.snapshot().configuration, 'A')
   s.focus(workspaceId = 'B')

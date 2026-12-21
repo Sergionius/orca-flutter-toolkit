@@ -3,7 +3,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { createSession } from './session.ts'
+import { createApplication } from './composition.ts'
 import { installTestSdk } from './test-sdk-fixture.ts'
 
 installTestSdk()
@@ -20,7 +20,7 @@ async function fixture(t) {
       'workspace.readContext': { workspaceId: 'A' }, 'workspace.list': { workspaces: [{ id: 'A', path: root }] }
     })[method] }
   }
-  const session = createSession(orca, () => {})
+  const session = createApplication(orca, () => {})
   await session.init()
   return { session, root, file: join(root, '.vscode', 'launch.json'), write: (text) => writeFileSync(join(root, '.vscode', 'launch.json'), text) }
 }

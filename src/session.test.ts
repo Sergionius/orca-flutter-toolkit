@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { PassThrough } from 'node:stream'
 import test from 'node:test'
-import { createSession } from './session.ts'
+import { createApplication } from './composition.ts'
 import { FlutterMachine } from './machine.ts'
 import { installTestSdk } from './test-sdk-fixture.ts'
 
@@ -31,7 +31,7 @@ async function fixture(t, options = {}) {
   writeFileSync(join(root, 'pubspec.yaml'), 'dependencies:\n  flutter:\n    sdk: flutter\n')
   const children = []
   let workspaceId = 'A'
-  const session = createSession({
+  const session = createApplication({
     storage: options.storage ?? { get: async () => null, set: async () => {} }, settings: { get: async (key) => key === 'sdkMode' ? 'flutter' : undefined },
     host: { call: async (method, input) => {
       if (method === 'workspace.readContext') return { workspaceId }
