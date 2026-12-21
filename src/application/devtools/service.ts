@@ -1,4 +1,5 @@
 import { DEVTOOLS_PAGES, STATIC_DEVTOOLS_PAGES, pageTitle } from '../../domain/devtools/pages.ts'
+import type { DebugSession } from '../../domain/devtools/debug-session.ts'
 import type { DevToolsPorts, Tooling } from './ports.ts'
 
 export type DevToolsService = {
@@ -21,6 +22,8 @@ export function createDevToolsService(ports: DevToolsPorts): DevToolsService {
   let preview: Promise<Awaited<ReturnType<DevToolsPorts['preview']>>> | null = null
   let previewKey = ''
   let announced = ''
+  let previousSession: DebugSession | undefined
+  let syncGeneration = 0
   let disposed = false
 
   const ensureTooling = async (): Promise<Tooling> => {
@@ -46,6 +49,8 @@ export function createDevToolsService(ports: DevToolsPorts): DevToolsService {
     }
     if (tooling && toolingKey === key) return await tooling
     announced = ''
+    previousSession = undefined
+    syncGeneration++
     const generation = ++toolingGeneration
     toolingKey = key
     const started = ports.startTooling({ id: ws.id, root: ws.path, workspaceRoot: ws.workspaceRoot, dart: ws.dart })
@@ -62,6 +67,7 @@ export function createDevToolsService(ports: DevToolsPorts): DevToolsService {
       value.stop()
       throw new Error('DevTools service is disposed')
     }
+    void syncTooling().catch(() => {})
     return value
   }
 
@@ -74,8 +80,16 @@ export function createDevToolsService(ports: DevToolsPorts): DevToolsService {
     const sessions = ports.debugSessions(ws.id)
     const state = JSON.stringify({ d: ports.currentDevice(), s: sessions })
     if (state === announced) return
+    const generation = ++syncGeneration
+    const before = previousSession
     announced = state
-    await current.sync(ports.currentDevice(), sessions)
+    previousSession = sessions[0]
+    try {
+      await current.sync(ports.currentDevice(), sessions, before)
+    } catch {
+      // DTD is an optional observer and must not break Run lifecycle.
+    }
+    if (generation !== syncGeneration) return
   }
 
   return {
@@ -152,6 +166,8 @@ export function createDevToolsService(ports: DevToolsPorts): DevToolsService {
       if (disposed) return
       disposed = true
       toolingGeneration++
+      syncGeneration++
+      previousSession = undefined
       const currentPreview = preview
       preview = null
       previewKey = ''

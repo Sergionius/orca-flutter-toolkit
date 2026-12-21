@@ -57,6 +57,26 @@ test('devtools service coalesces concurrent tooling and restarts after connectio
   service.dispose()
 })
 
+test('devtools service synchronizes an already active run after tooling starts', async () => {
+  const calls: unknown[] = []
+  const current = { id: 'one', path: '/tmp/one', workspaceRoot: '/tmp/one', dart: 'dart', flutter: 'flutter' }
+  const session = { id: 'app', name: 'Flutter', vmServiceUri: 'ws://127.0.0.1:1/ws', vmServiceUriSource: 'http://127.0.0.1:1/', flutterMode: 'debug', flutterDeviceId: 'phone', debuggerType: 'Flutter' as const, projectRootPath: '/tmp/one' }
+  const tooling = { workspaceId: 'one', root: '/tmp/one', workspaceRoot: '/tmp/one', baseUrl: 'http://127.0.0.1:1/', dtdUri: 'ws://127.0.0.1:2/x', client: { open: true, postEvent: () => {} }, stop: () => {}, sync: async (...args: unknown[]) => { calls.push(args) } }
+  const service = createDevToolsService({
+    workspace: async () => current, currentDevice: () => 'phone', debugSessions: () => [session],
+    startTooling: async () => tooling,
+    openTab: async () => {}, pageUrl: (base, page) => `${base}${page}`,
+    vm: async () => '', widgetTree: async () => ({ workspaceId: 'one', truncated: false, nodes: 0, root: null }),
+    preview: async () => { throw new Error('not used') }, screenshot: async () => '', copyUri: async () => {}
+  })
+  await service.ensureTooling()
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(calls.length, 1)
+  assert.equal((calls[0] as unknown[])[0], 'phone')
+  assert.deepEqual((calls[0] as unknown[])[1], [session])
+  service.dispose()
+})
+
 test('devtools service coalesces preview and stops it when the workspace changes', async () => {
   let starts = 0
   let stopped = 0

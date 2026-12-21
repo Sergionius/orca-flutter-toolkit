@@ -63,6 +63,7 @@ import type { RunService, ManagedRun } from './application/run/ports.ts'
 import { projectSessionSnapshot, type SnapshotRun } from './application/session/snapshot.ts'
 import { createDevToolsService, type DevToolsService } from './application/devtools/service.ts'
 import { createToolingAdapter } from './adapters/devtools/tooling.ts'
+import type { DebugSession } from './domain/devtools/debug-session.ts'
 import type { WorkspaceManager } from './application/session/ports.ts'
 import type { AvailableDevice, SelectedDevice } from './contracts/devices.ts'
 import type { SessionSnapshot } from './contracts/session.ts'
@@ -218,17 +219,17 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
     // Do not assign legacy global picks (including preLaunchTask) to an arbitrary project.
     await workspaceManager.init()
     await context()
-    void devtoolsService?.syncTooling()
+    void devtoolsService?.syncTooling().catch(() => {})
   }
 
   function focus(id: string | null, force = false) {
     workspaceManager.focus(id, force)
-    void devtoolsService?.syncTooling()
+    void devtoolsService?.syncTooling().catch(() => {})
   }
 
   async function remember(id: string, patch: Partial<PreferencesValue>) {
     await workspaceManager.remember(id, patch)
-    if (workspaceManager.id === id) void devtoolsService?.syncTooling()
+    if (workspaceManager.id === id) void devtoolsService?.syncTooling().catch(() => {})
   }
 
   async function runCommand({ tool, title, args, enter }: { tool: string; title: string; args: string; enter?: boolean }) {
@@ -467,7 +468,10 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
     createRun: (plan, notify) => new FlutterMachine(plan as MachinePlan, notify, spawnFlutter),
     activities,
     onLaunch: onLaunch ?? undefined,
-    onChange
+    onChange: () => {
+      onChange()
+      void devtoolsService?.syncTooling().catch(() => {})
+    }
   }
   runService = createRunService(runPorts)
 
@@ -481,21 +485,19 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
   const enablePlatform = (platform: string) => projectsService.enablePlatform(platform)
 
   // The Editor service DevTools pages (editor sidebar, property editor) call, as in Dart-Code tooling_daemon.ts.
-  const debugSessions = (id = workspaceManager.id) => {
+  const debugSessions = (id = workspaceManager.id): DebugSession[] => {
     const run = activeRun(id)
-    return run?.appId
-      ? [
-          {
-            id: run.appId,
-            name: run.title,
-            vmServiceUri: run.links.vmService ? (vmWsUrl(run.links.vmService) ?? undefined) : undefined,
-            flutterMode: run.mode,
-            flutterDeviceId: run.deviceId,
-            debuggerType: 'Flutter',
-            projectRootPath: run.root
-          }
-        ]
-      : []
+    if (!run?.appId) return []
+    return [{
+      id: run.appId,
+      name: run.title,
+      vmServiceUri: run.links.vmService ? (vmWsUrl(run.links.vmService) ?? undefined) : undefined,
+      vmServiceUriSource: run.links.vmService ?? undefined,
+      flutterMode: run.mode,
+      flutterDeviceId: run.deviceId,
+      debuggerType: 'Flutter',
+      projectRootPath: run.root
+    }]
   }
 
   async function editorDevices(ws: { id: string; path: string }) {
