@@ -34,10 +34,10 @@ export function projectSessionSnapshot(sources: SnapshotSources): SessionSnapsho
   const output = sources.run
   return {
     workspaceId: sources.workspaceId,
-    projects: sources.projects,
-    projectNames: sources.projectNames,
+    projects: [...sources.projects],
+    projectNames: { ...sources.projectNames },
     packageName: sources.packageName,
-    device: sources.device,
+    device: sources.device ? { ...sources.device } : null,
     configuration: sources.configuration,
     build: sources.build,
     state: active?.state ?? 'idle',

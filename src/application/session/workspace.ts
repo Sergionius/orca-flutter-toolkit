@@ -34,8 +34,8 @@ export function createWorkspaceManager(options: Options): WorkspaceManager {
       const saved = stored.get(workspaceId ?? '')
       return {
         workspaceId,
-        projects,
-        projectNames,
+        projects: [...projects],
+        projectNames: { ...projectNames },
         packageName: packageName(),
         device: saved?.device ?? null,
         configuration: saved?.configuration ?? null

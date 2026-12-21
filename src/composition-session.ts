@@ -155,21 +155,16 @@ function runHere(command: string, ws: { path: string | null; flutter: string; da
 
 // Inactive workspaces keep their own Flutter process. Only the focused one updates the panel.
 export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter = spawn, onLaunch: ((run: ManagedRun) => void | Promise<void>) | null = null, deviceCommands: DeviceCommands = {}, widgetConnect: unknown = null, activities: ActivityCoordinator = createActivityCoordinator()) {
-  let device: SelectedDevice | null = null
   let logsService: LogsService
   let deviceToolsService: ReturnType<typeof createDeviceToolsService>
-  let workspaceId: string | null = null
-  const preferences = { get: (id: string) => workspaceManager.preference(id) }
   const workspaceManager: WorkspaceManager = createWorkspaceManager({
     host: createOrcaWorkspaceHost(orca),
     preferences: createPreferencesStore(orca),
     discover: discoverProjects,
-    onChange: () => { syncWorkspaceState(); onChange() }
+    onChange
   })
-  let discovery: Promise<{ found: string[]; names: Record<string, string> }> | null = null
-  let projects: string[] = []
-  let projectNames: Record<string, string> = {}
-  const packageName = () => projects.includes(preferences.get(workspaceId ?? '')?.packageName ?? '') ? preferences.get(workspaceId ?? '')!.packageName : projects[0]
+  const preferences = { get: (id: string) => workspaceManager.preference(id) }
+  const packageName = () => workspaceManager.packageName() ?? null
 
   async function focusedWorkspace(): Promise<FocusedWorkspace> {
     return await workspaceManager.focusedWorkspace()
@@ -177,31 +172,20 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
 
   async function context(rescan = false) {
     await workspaceManager.context(rescan)
-    syncWorkspaceState()
     return snapshot()
   }
 
   async function selectPackage(name: string, id: string) {
     await workspaceManager.selectPackage(name, id, () => Boolean(activeRun() || buildService?.snapshot(id)))
-    syncWorkspaceState()
     return snapshot()
   }
-
-  function syncWorkspaceState() {
-    workspaceId = workspaceManager.id
-    projects = workspaceManager.projects
-    projectNames = workspaceManager.projectNames
-    const saved = workspaceManager.preference(workspaceId)
-    device = saved?.device ?? null
-    configuration = saved?.configuration ?? null
-  }
   let runService: RunService
-  const activeRun = (id?: string | null) => runService?.active(id ?? workspaceId ?? '') ?? null
+  const activeRun = (id?: string | null) => runService?.active(id ?? workspaceManager.id ?? '') ?? null
   let buildService: BuildService
   let testingService: TestingService
 
   function snapshot(): SessionSnapshot {
-    const output = runService?.output(workspaceId ?? '')
+    const output = runService?.output(workspaceManager.id ?? '')
     const run: SnapshotRun | null = output ? {
       state: output.state,
       progress: output.progress,
@@ -217,17 +201,16 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
     return projectSessionSnapshot({
       ...workspace,
       packageName: workspace.packageName ?? null,
-      build: buildService?.snapshot(workspaceId) ?? null,
+      build: buildService?.snapshot(workspaceManager.id) ?? null,
       run,
-      canRerun: Boolean(runService?.lastKind(workspaceId ?? '')),
-      tests: testingService?.snapshot(workspaceId) ?? null,
-      logStream: logsService?.snapshot(workspaceId) ?? null
+      canRerun: Boolean(runService?.lastKind(workspaceManager.id ?? '')),
+      tests: testingService?.snapshot(workspaceManager.id) ?? null,
+      logStream: logsService?.snapshot(workspaceManager.id) ?? null
     })
   }
   let tooling: Promise<unknown> | null = null // legacy infrastructure handle, accessed through the DevTools application service
   let devtoolsService: DevToolsService
   let preview: { child: ChildProcess; url: string; root: string } | null = null // { child, url } of `flutter widget-preview start`
-  let configuration: string | null = null // name of the .vscode/launch.json entry Run appends args from
   let announced = '' // the debug session last sent to DTD, to send only changes
   let registeredVm: string | null = null
 
@@ -238,21 +221,18 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
     await managedPids.clearStale(killStale)
     // Do not assign legacy global picks (including preLaunchTask) to an arbitrary project.
     await workspaceManager.init()
-    syncWorkspaceState()
-    await context(true)
+    await context()
     void devtoolsService?.syncTooling()
   }
 
   function focus(id: string | null, force = false) {
     workspaceManager.focus(id, force)
-    syncWorkspaceState()
     void devtoolsService?.syncTooling()
   }
 
   async function remember(id: string, patch: Partial<PreferencesValue>) {
     await workspaceManager.remember(id, patch)
-    syncWorkspaceState()
-    if (workspaceId === id) void devtoolsService?.syncTooling()
+    if (workspaceManager.id === id) void devtoolsService?.syncTooling()
   }
 
   async function runCommand({ tool, title, args, enter }: { tool: string; title: string; args: string; enter?: boolean }) {
@@ -330,7 +310,7 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
         const config = name ? launchList(ws).find((item) => item.name === name) : null
         return config ?? (name === null ? { args: [] } : null)
       },
-      isCurrent: async (id) => (await orca.host.call('workspace.readContext', {}))?.workspaceId === id && workspaceId === id
+      isCurrent: async (id) => (await orca.host.call('workspace.readContext', {}))?.workspaceId === id && workspaceManager.id === id
     },
     prepare: {
       prepare: ({ workspace, configuration, target, mode }) => buildPlan(workspace, {
@@ -387,7 +367,7 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
     const sdk = sdkRoot()
     if (!sdk) throw new Error('Android SDK system images are not installed locally.')
     const plan = avdCreatePlan(name ?? '', image ?? '', installedImages(sdk), sdk, process.env.HOME ?? '')
-    if ((await orca.host.call('workspace.readContext', {}))?.workspaceId !== ws.id || workspaceId !== ws.id) throw new Error('Workspace changed. Try again.')
+    if ((await orca.host.call('workspace.readContext', {}))?.workspaceId !== ws.id || workspaceManager.id !== ws.id) throw new Error('Workspace changed. Try again.')
     await openTerminal(orca, ws.id, 'Flutter: Create Android Emulator', `${shellQuote(plan.file)} ${plan.args.map((value) => shellQuote(value)).join(' ')}`, { enter: false })
     return 'Review the AVD command in the terminal and press Enter to create it. No SDK packages will be installed.'
   }
@@ -407,7 +387,7 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
       const list = JSON.parse(stdout).devices as Record<string, { udid: string; state: string }[]> | undefined
       isEmulator = Object.values(list ?? {}).some((devices) => Array.isArray(devices) && devices.some((device) => device.udid === id && device.state === 'Booted'))
     }
-    if ((await orca.host.call('workspace.readContext', {}))?.workspaceId !== ws.id || workspaceId !== ws.id || preferences.get(ws.id)?.device?.id !== id) {
+    if ((await orca.host.call('workspace.readContext', {}))?.workspaceId !== ws.id || workspaceManager.id !== ws.id || preferences.get(ws.id)?.device?.id !== id) {
       throw new Error('Workspace or selected emulator changed. Try again.')
     }
     return { ...live, isEmulator }
@@ -430,7 +410,7 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
   const setGps = (opts: { workspaceId?: string; id?: string; preset?: string } = {}) => deviceToolsService.setGps(opts)
   const deviceLogs = (opts: { workspaceId?: string; id?: string } = {}) => logsService.deviceLogs(opts)
   const startLogStream = (opts: { workspaceId?: string; id?: string } = {}) => logsService.start(opts)
-  const stopLogStream = (id: string | undefined) => logsService.stop(id ?? workspaceId ?? undefined)
+  const stopLogStream = (id: string | undefined) => logsService.stop(id ?? workspaceManager.id ?? undefined)
 
   // Read-only SDK facts for the Tools tab; upgrade and doctor stay terminal commands.
   const sdkInfo = () => sdkService.info()
@@ -456,7 +436,7 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
   const tests = () => testingService.tests()
   const startTests = (input: { workspaceId?: string; packageName?: string; scope: unknown; coverage?: boolean; device?: string | null }) => testingService.start(input)
   const cancelTests = (id: string | undefined) => {
-    if (id !== workspaceId) throw new Error('No tests are running in this workspace.')
+    if (id !== workspaceManager.id) throw new Error('No tests are running in this workspace.')
     return testingService.cancel(id)
   }
 
@@ -472,12 +452,12 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
 
   const runPorts: RunServicePorts = {
     workspace: {
-      id: () => workspaceId,
+      id: () => workspaceManager.id,
       current: async () => { const ws = await focusedWorkspace(); if (!ws.path) throw new Error('Focus a Flutter workspace first.'); return { ...ws, path: ws.path } },
       packageName,
       preference: (id) => preferences.get(id),
       remember: async (id, patch) => remember(id, patch),
-      isCurrent: async (id) => (await orca.host.call('workspace.readContext', {}))?.workspaceId === id && workspaceId === id
+      isCurrent: async (id) => (await orca.host.call('workspace.readContext', {}))?.workspaceId === id && workspaceManager.id === id
     },
     configurations: (ws) => launchList(ws),
     prepare: (ws, config, kind, deviceValue, mode, sdkPath) => launchPlan(config as Parameters<typeof launchPlan>[0], ws, kind, deviceValue, mode, sdkPath),
@@ -492,7 +472,7 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
   runService = createRunService(runPorts)
 
   const startRun = (kindId = 'run') => runService.startRun(kindId)
-  const control = (action: string, id = workspaceId) => runService.control(action, id)
+  const control = (action: string, id = workspaceManager.id) => runService.control(action, id)
   const reloadForSave = (input: { workspaceId: string | null; path: string }) => runService.reloadForSave(input)
 
   const analyze = () => projectAnalysis.analyze()
@@ -501,7 +481,7 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
   const enablePlatform = (platform: string) => projectsService.enablePlatform(platform)
 
   // The Editor service DevTools pages (editor sidebar, property editor) call, as in Dart-Code tooling_daemon.ts.
-  const debugSessions = (id = workspaceId) => {
+  const debugSessions = (id = workspaceManager.id) => {
     const run = activeRun(id)
     return run?.appId
       ? [
@@ -540,7 +520,7 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
       client.registerService('Editor', 'getDevices', async () => ({
         type: 'GetDevicesResult',
         devices: await editorDevices(ws),
-        selectedDeviceId: device?.id
+        selectedDeviceId: workspaceManager.preference(ws.id)?.device?.id
       })),
       client.registerService('Editor', 'getDebugSessions', () => ({ type: 'GetDebugSessionsResult', debugSessions: debugSessions(ws.id) })),
       client.registerService('Editor', 'getActiveLocation', () => ({ type: 'ActiveLocation', selections: [] })),
@@ -689,7 +669,7 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
       for (const child of node.children) mark(child)
     }
     if (tree.root) mark(tree.root)
-    return { workspaceId, truncated: tree.truncated, nodes: tree.nodes, root: tree.root }
+    return { workspaceId: workspaceManager.id, truncated: tree.truncated, nodes: tree.nodes, root: tree.root }
   }
 
   // Dart-Code dart.rerunLastDebugSession: stop the run (if any) and start the same kind again.
@@ -714,7 +694,7 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
   // the remaining Run integration is migrated; lifecycle and workspace checks are owned by this service.
   devtoolsService = createDevToolsService({
     workspace: async () => { const ws = await focusedWorkspace(); return { id: ws.id, path: ws.path, workspaceRoot: ws.workspaceRoot, dart: ws.dart, flutter: ws.flutter } },
-    currentDevice: () => device?.id ?? null,
+    currentDevice: () => workspaceManager.preference()?.device?.id ?? null,
     debugSessions: (id) => debugSessions(id),
     startTooling: async (ws) => {
       const current = await ensureTooling() as { client: { open: boolean; postEvent: (kind: string, data: unknown) => void; registerVmService?: (uri: string, name: string) => Promise<unknown>; unregisterVmService?: (uri: string) => Promise<unknown> }; baseUrl: string; dtd: { uri: string }; stop: () => void }

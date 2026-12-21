@@ -348,6 +348,37 @@ test('late init preferences do not overwrite selections made while loading', asy
   assert.equal(h.manager.packageName(), 'custom')
 })
 
+test('preferences remain workspace-scoped across focus changes and reinitialization', async () => {
+  const h = harness({
+    paths: { A: '/workspaces/A', B: '/workspaces/B' },
+    projects: { '/workspaces/A': ['.', 'app'], '/workspaces/B': ['web'] },
+    saved: {
+      A: { packageName: 'app', device: { id: 'a-device', name: 'A device' }, configuration: 'debug' },
+      B: { packageName: 'web', device: { id: 'b-device', name: 'B device' }, configuration: 'profile' }
+    }
+  })
+  await h.manager.init()
+  assert.deepEqual(h.manager.snapshotState(), {
+    workspaceId: 'A', projects: ['.', 'app'], projectNames: {}, packageName: 'app',
+    device: { id: 'a-device', name: 'A device' }, configuration: 'debug'
+  })
+
+  h.setFocus('B')
+  h.manager.focus('B')
+  await h.manager.context()
+  assert.deepEqual(h.manager.snapshotState(), {
+    workspaceId: 'B', projects: ['web'], projectNames: {}, packageName: 'web',
+    device: { id: 'b-device', name: 'B device' }, configuration: 'profile'
+  })
+
+  h.setFocus('A')
+  await h.manager.init()
+  assert.deepEqual(h.manager.snapshotState(), {
+    workspaceId: 'A', projects: ['.', 'app'], projectNames: {}, packageName: 'app',
+    device: { id: 'a-device', name: 'A device' }, configuration: 'debug'
+  })
+})
+
 test('missing focus, deleted workspace and workspace without local path keep existing behavior', async () => {
   const missing = harness({ focus: null, paths: { A: '/workspaces/A' }, projects: { '/workspaces/A': ['.'] } })
   await missing.manager.init()
