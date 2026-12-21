@@ -3,6 +3,8 @@ import { readdirSync, readFileSync, realpathSync, rmSync, type Dirent } from 'no
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
+import type { TestRunState, TestSnapshot } from './contracts/testing.ts'
+export type { TestRunState, TestSnapshot } from './contracts/testing.ts'
 
 // `flutter test --machine` as a tree: files, groups and tests with their results, plus the LCOV file a
 // coverage run writes. Discovery happens while the tests load (the reporter streams suites and groups), so
@@ -298,8 +300,6 @@ export function parseLcov(text: unknown): LcovResult {
 
 const strip = (text: unknown): string => String(text).replace(/\x1b\[[0-9;]*m/g, '').replace(/(?:https?|wss?):\/\/\S+/g, '[link]').trim()
 
-export type TestRunState = 'running' | 'passed' | 'failed' | 'cancelled' | 'cancelling'
-
 export type TestRunOptions = {
   root: string
   notify: NotifyFn
@@ -307,16 +307,6 @@ export type TestRunOptions = {
   preCommand?: string | null
   preCwd?: string | null
   env?: Record<string, string>
-}
-
-export type TestSnapshot = {
-  state: TestRunState
-  files: TreeFileNode[]
-  summary: TestSummary
-  coverage: LcovResult | null
-  logs: string[]
-  scope: { name: string | null; files: string[] | null; coverage: boolean; device: string | null; failed: number }
-  failed: string[]
 }
 
 /** One `flutter test` process: feeds the model, keeps the recent non-JSON output and reads the coverage file. */

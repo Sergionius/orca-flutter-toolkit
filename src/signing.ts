@@ -1,12 +1,13 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { isAbsolute, join, resolve } from 'node:path'
+import type { SigningCheck } from './contracts/quality.ts'
+export type SigningReport = SigningCheck
 
 // Read-only checks before a store release build. They read the Gradle and Xcode files the way a person
 // would and warn about the classic surprises: a release build type signed with the debug key, a
 // key.properties or keystore that a fresh worktree lacks, no iOS development team. They never prove
 // that an artifact can be published, and they never read or print key passwords.
 
-export type SigningReport = { platform: 'android' | 'ios'; level: string; messages: string[] }
 type SigningResult = (level: string, ...messages: string[]) => SigningReport
 
 const read = (path: string): string | null => {

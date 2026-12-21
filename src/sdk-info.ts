@@ -3,16 +3,9 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { findFvmRoot } from './sdk.ts'
-
-export type SdkVersionInfo = {
-  frameworkVersion: string | null
-  channel: string | null
-  dartSdkVersion: string | null
-  devToolsVersion: string | null
-  flutterRoot: string | null
-}
-
-export type FvmPin = { pinned: boolean; version: string | null; root: string | null }
+import type { FvmPinData, SdkVersionData } from './contracts/quality.ts'
+export type SdkVersionInfo = SdkVersionData
+export type FvmPin = FvmPinData
 
 // `flutter --version --machine` prints a JSON object; warnings may precede it.
 export function parseSdkVersion(stdout: unknown): SdkVersionInfo | null {

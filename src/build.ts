@@ -3,6 +3,8 @@ import { createInterface } from 'node:readline'
 import { existsSync, realpathSync, statSync } from 'node:fs'
 import { join as joinPath, sep } from 'node:path'
 import { launchPlan, type LaunchConfig, type LaunchPlan } from './launch-plan.ts'
+import type { BuildHistoryEntry, BuildSnapshot, BuildState } from './contracts/build.ts'
+export type { BuildHistoryEntry, BuildSnapshot, BuildState } from './contracts/build.ts'
 
 // Every target Flutter builds locally, with the folder it needs in the project and where its output lands.
 // `modes`: what the target accepts; `hosts`: where it can run at all.
@@ -72,16 +74,6 @@ export function buildPlan(
   return { ...plan, argv, target: target as string, directory, artifactPath: joinPath(plan.cwd, directory) }
 }
 
-export type BuildHistoryEntry = {
-  target: string
-  mode: string
-  at: number
-  state: string
-  packageName: string | null
-  configuration: string | null
-  directory: string | null
-}
-
 /** The builds remembered per workspace, newest first, one entry per target and mode (the latest). */
 export function rememberBuild(
   history: BuildHistoryEntry[] | null | undefined,
@@ -100,16 +92,6 @@ export type BuildRunPlan = LaunchPlan & { target: string; directory: string; art
 type BuildPlanSummary = { mode: string; target: string; directory: string }
 type SpawnFn = typeof spawn
 type NotifyFn = () => void
-
-export type BuildState = 'building' | 'success' | 'failed' | 'cancelled' | 'cancelling'
-
-export type BuildSnapshot = {
-  target: string
-  mode: string
-  state: BuildState
-  logs: string[]
-  directory: string | null
-}
 
 export class LocalBuild {
   plan: BuildRunPlan | BuildPlanSummary

@@ -3,6 +3,8 @@
 // configuration's `args` to `flutter run`, running its `preLaunchTask` first. Pure, so it is unit tested.
 
 import { validDeviceId } from './run.ts'
+import type { LaunchConfiguration } from './contracts/configuration.ts'
+export type { LaunchConfiguration } from './contracts/configuration.ts'
 
 // VS Code reads these files as JSONC: line and block comments, and trailing commas.
 export function stripJsonc(text: string): string {
@@ -68,20 +70,6 @@ export function stripJsonc(text: string): string {
 export function parseJsonc(text: string): unknown {
   // Editors save JSON with a byte-order mark at times; JSON.parse does not accept it.
   return JSON.parse(stripJsonc(text.replace(/^\uFEFF/, '')))
-}
-
-export type LaunchConfiguration = {
-  name: string
-  args: string[]
-  preLaunchTask: string | null
-  preCommand: string | null
-  program?: unknown
-  cwd?: unknown
-  env?: unknown
-  deviceId?: unknown
-  toolArgs?: unknown
-  flutterMode?: unknown
-  request?: unknown
 }
 
 const shellQuoteForTasks = (value: string): string => shellQuote(value)

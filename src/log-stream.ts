@@ -5,6 +5,8 @@ import { spawn as nodeSpawn, type ChildProcessWithoutNullStreams } from 'node:ch
 import { createInterface } from 'node:readline'
 import { killTree } from './dtd.ts'
 import { redactLine, type DeviceLike } from './device-logs.ts'
+import type { LogStreamSnapshot } from './contracts/session.ts'
+export type { LogStreamSnapshot } from './contracts/session.ts'
 
 export const MAX_STREAM_LINES = 500
 
@@ -27,14 +29,6 @@ type SpawnFn = typeof nodeSpawn
 type NotifyFn = () => void
 type KillFn = (pid: number | undefined) => void
 export type LogStreamState = 'starting' | 'running' | 'stopping' | 'stopped'
-
-export type LogStreamSnapshot = {
-  state: LogStreamState
-  source: string
-  lines: string[]
-  dropped: number
-  error: string
-}
 
 // One child per stream; nothing is kept alive after stop or dispose. Lines are redacted and bounded.
 // `kill` is injectable so tests never signal a real process group.

@@ -37,6 +37,9 @@ import { fvmPin, parseSdkVersion } from './sdk-info.ts'
 import { avdCreatePlan, installedImages } from './avd.ts'
 import { buildPlan, LocalBuild } from './build.ts'
 import { flutterProjects, flutterProjectNames } from './projects.ts'
+import type { AvailableDevice, SelectedDevice } from './contracts/devices.ts'
+import type { SessionSnapshot } from './contracts/session.ts'
+export type { SessionSnapshot } from './contracts/session.ts'
 
 const execAsync = promisify(exec)
 const execFileAsync = promisify(execFile) as (
@@ -57,7 +60,7 @@ const pageTitle = (page: string): string => {
 // Pages DevTools can show without a running app (Dart-Code isStaticTool).
 const STATIC_PAGES = ['deep-links']
 
-type Device = { id: string; name: string; platform: string; platformType?: string | null; emulatorId?: string | null; isEmulator?: boolean }
+type Device = AvailableDevice
 
 type HostWorkspace = { id: string; hostId: string | null; path: string }
 
@@ -194,7 +197,7 @@ function runHere(command: string, ws: { path: string | null; flutter: string; da
 
 // Inactive workspaces keep their own Flutter process. Only the focused one updates the panel.
 export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter = spawn, onLaunch: ((run: FlutterMachine) => void) | null = null, deviceCommands: DeviceCommands = {}, widgetConnect: unknown = null) {
-  let device: { id: string; name: string } | null = null
+  let device: SelectedDevice | null = null
   const runs = new Map<string, FlutterMachine>()
   const builds = new Map<string, LocalBuild>()
   const testRuns = new Map<string, TestRun>()
@@ -238,7 +241,7 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
     const run = runs.get(id ?? workspaceId ?? '')
     return run && !run.done ? run : null
   }
-  function snapshot() {
+  function snapshot(): SessionSnapshot {
     const run = activeRun()
     const output = runs.get(workspaceId ?? '')
     return {

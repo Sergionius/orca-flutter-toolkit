@@ -37,6 +37,13 @@ import {
 import { resolveLanguage, translate, type Language } from './i18n'
 import { configurationFromForm, emptyForm, formFromEntry, type ConfigForm } from './config-form'
 import type { PluginRequestOptions } from 'orca'
+import type { AvailableDevice, AvailableEmulator } from './contracts/devices.ts'
+import type { LaunchConfiguration } from './contracts/configuration.ts'
+import type { BuildSnapshot, BuildOption, BuildHistoryEntry } from './contracts/build.ts'
+import type { SessionSnapshot } from './contracts/session.ts'
+import type { TestNode, TestSnapshot } from './contracts/testing.ts'
+import type { ProjectSnapshot, SigningCheck, SdkInfoSnapshot } from './contracts/quality.ts'
+import type { WidgetTreeNode, WidgetTreeSnapshot } from './contracts/devtools.ts'
 
 // The worker request names become a shared typed contract in Task 3. Until then, keep the
 // untyped transport at this boundary while preserving strict checking for the panel itself.
@@ -45,39 +52,10 @@ const plugin = orcaPlugin as unknown as {
   on(event: string, handler: (payload: any) => void): { dispose(): void }
 }
 
-type Device = { id: string; name: string; platform: string; platformType?: string | null; emulatorId?: string | null }
-type Emulator = { id: string; name: string; platform: string; platformType?: string | null }
-type Build = { target: string; mode: string; state: string; logs: string[]; directory: string | null }
-type Snapshot = {
-  build?: Build | null
-  workspaceId: string | null
-  projects: string[]
-  projectNames?: Record<string, string>
-  packageName: string | null
-  device: { id: string; name: string } | null
-  configuration: string | null
-  state: string
-  progress?: string
-  error?: string
-  logs?: string[]
-  canRerun?: boolean
-  tests?: TestSnapshot | null
-  logStream?: LogStream | null
-  session: { title: string; device: string | null; mode: string; canReload: boolean } | null
-}
-type LaunchConfiguration = {
-  name: string
-  program?: string | null
-  deviceId?: string | null
-  flutterMode?: string | null
-  preCommand: string | null
-  request?: string | null
-  cwd?: string | null
-  preLaunchTask?: string | null
-  toolArgs?: string[]
-  args?: string[]
-  env?: Record<string, string>
-}
+type Device = AvailableDevice
+type Emulator = AvailableEmulator
+type Build = BuildSnapshot
+type Snapshot = SessionSnapshot
 type LaunchListing = { workspaceId?: string; configurations?: LaunchConfiguration[]; selected?: string | null; text?: string | null }
 // What the editor shows of the file it will change; `expected` goes back to the worker unchanged.
 type Editor = {
@@ -87,19 +65,7 @@ type Editor = {
   preview: { text: string; jsonc: boolean; created: boolean; count: number; linked?: boolean; linkTarget?: string | null } | null
   removing: boolean
 }
-type Project = { platforms: string[]; extensions: string[] }
-type SigningCheck = { platform: string; level: 'ok' | 'warning' | 'error' | 'unknown'; messages: string[] }
-type TestNode = {
-  key: string; kind: 'file' | 'group' | 'test'; name: string; fullName?: string; file: string; line: number | null
-  state?: string; duration?: number | null; error?: string | null; stack?: string | null; prints?: { kind: string; text: string }[]
-  skip?: boolean | string; children?: TestNode[]
-}
-type TestSnapshot = {
-  state: string; files: TestNode[]; failed: string[]; logs: string[]
-  summary: { total: number; passed: number; failed: number; skipped: number; running: number; time: number | null }
-  coverage: { files: { path: string; lines: number; hit: number; percent: number | null }[]; lines: number; hit: number; percent: number | null } | null
-  scope: { name: string | null; files: string[] | null; failed: number; coverage: boolean; device: string | null }
-}
+type Project = ProjectSnapshot
 type PubPackage = { name: string; dev: boolean; current: string | null; upgradable: string | null; latest: string | null; update: string; discontinued: boolean; replacedBy: string | null; retracted: boolean; advisory: boolean }
 type Problem = { severity: string; file: string; line: number; message: string; display: string }
 type Localizations = { workspaceId: string; packageName: string; template: string | null; notice: string | null; locales: { file: string; locale: string; total: number; missing: string[]; error?: string }[] }
@@ -128,8 +94,7 @@ const buildKind = atom('apk:debug')
 // Signing checks by release target; a debug artifact has none.
 const signing = atom<Record<string, { workspaceId: string | null; checks: SigningCheck[] }>>({})
 const releaseTarget = (kind: string) => (kind.endsWith(':release') ? kind.split(':')[0] : '')
-type BuildOption = { target: string; modes: string[] }
-type BuildHistory = { target: string; mode: string; at: number; state: string; packageName: string | null; configuration: string | null; directory: string | null }[]
+type BuildHistory = BuildHistoryEntry[]
 const targetLabel = (target: string, t: (text: string) => string): string => {
   switch (target) {
     case 'aab': return t('Android App Bundle')
@@ -186,14 +151,14 @@ const avdName = atom('')
 const nativeLogs = atom<{ workspaceId: string; id: string; source: string; lines: string[] } | null>(null)
 const logSearch = atom('')
 // Widget summary tree from the running app; a click on a node opens its source file.
-type WidgetNode = { name: string; state?: string | null; file?: string | null; line?: number | null; column?: number | null; inside?: boolean; children?: WidgetNode[] }
-type WidgetTreeData = { workspaceId: string | null; truncated: boolean; nodes: number; root: WidgetNode | null }
+type WidgetNode = WidgetTreeNode
+type WidgetTreeData = WidgetTreeSnapshot
 const widgetTree = atom<WidgetTreeData | null>(null)
 const widgetSelected = atom<string | null>(null)
 const widgetExpanded = atom<string[]>([])
-type LogStream = { state: string; source: string; lines: string[]; dropped: number; error: string }
+type LogStream = NonNullable<SessionSnapshot['logStream']>
 const logStream = atom<LogStream | null>(null)
-type SdkInfo = { workspaceId: string; sdk: { frameworkVersion: string | null; channel: string | null; dartSdkVersion: string | null; devToolsVersion: string | null; flutterRoot: string | null } | null; fvm: { pinned: boolean; version: string | null; root: string | null } }
+type SdkInfo = SdkInfoSnapshot
 const sdkInfoData = atom<SdkInfo | null>(null)
 const session = atom<Snapshot['session']>(null)
 const project = atom<Project>({ platforms: [], extensions: [] })
@@ -737,7 +702,8 @@ const groupKeys = (nodes: TestNode[]): string[] => nodes.flatMap((node) => (node
 function testTreeItems(nodes: TestNode[], t: (text: string, vars?: Record<string, string | number | boolean | null | undefined>) => string, prefix = ''): TreeItem[] {
   return nodes.map((node) => {
     // Test names carry their group prefix; inside the tree the prefix is already above them.
-    const label = node.kind === 'test' && prefix && node.name.startsWith(`${prefix} `) ? node.name.slice(prefix.length + 1) : node.name
+    const name = node.name ?? ''
+    const label = node.kind === 'test' && prefix && name.startsWith(`${prefix} `) ? name.slice(prefix.length + 1) : name
     if (node.kind === 'test') {
       const state = node.state === 'failed' || node.state === 'error' ? 'failed' : node.state ?? 'running'
       const icon = state === 'passed' ? 'check' : state === 'failed' ? 'error' : state === 'skipped' ? 'next' : 'activity'
@@ -747,7 +713,7 @@ function testTreeItems(nodes: TestNode[], t: (text: string, vars?: Record<string
     return {
       key: node.key, label, icon: node.kind === 'file' ? 'file' : 'branch',
       description: `${count.passed}/${count.total}${count.running ? ` · ${t('{count} running', { count: count.running })}` : ''}`,
-      children: testTreeItems(node.children ?? [], t, node.fullName ?? `${prefix} ${node.name}`.trim())
+      children: testTreeItems(node.children ?? [], t, node.fullName ?? `${prefix} ${name}`.trim())
     }
   })
 }
@@ -779,7 +745,7 @@ function TestsTab() {
       {tree.length ? (
         <Tree label={t('Tests')} items={testTreeItems(tree, t)} selected={read(testSelected) ?? undefined} expanded={read(testExpanded).length ? read(testExpanded) : groupKeys(tree)}
           onSelect={(item) => set(testSelected, item.key)} onToggle={(item) => set(testExpanded, item.expanded ? [...read(testExpanded), item.key] : read(testExpanded).filter((key) => key !== item.key))}
-          onAction={(item) => { const node = findNode(tree, item.key); if (node) void openProblem(node.file) }} />
+          onAction={(item) => { const node = findNode(tree, item.key); if (node) void openProblem(node.file ?? '') }} />
       ) : null}
       {selected && selected.kind === 'test' ? (
         <Collapsible title={t('Selected test')} defaultOpen>
@@ -792,7 +758,7 @@ function TestsTab() {
             {selected.prints?.map((entry, i) => <Text key={i} size="xs" tone={entry.kind === 'error' ? 'danger' : 'neutral'}>{entry.text}</Text>)}
             <Row gap="xs">
               <Button size="sm" variant="outline" icon="play" disabled={running} onPress={() => void startTests(testScope(selected))}>{t('Run this test')}</Button>
-              <Button size="sm" variant="outline" icon="open-external" onPress={() => void openProblem(selected.file)}>{t('Open file')}</Button>
+              <Button size="sm" variant="outline" icon="open-external" onPress={() => void openProblem(selected.file ?? '')}>{t('Open file')}</Button>
             </Row>
           </Stack>
         </Collapsible>

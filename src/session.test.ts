@@ -55,6 +55,24 @@ async function fixture(t, options = {}) {
 
 const flush = () => new Promise((resolve) => setImmediate(resolve))
 
+test('session snapshot has one stable transport shape across workspace changes', async (t) => {
+  const { session, focus } = await fixture(t)
+  const idle = session.snapshot()
+  assert.deepEqual(Object.keys(idle).sort(), ['build', 'canRerun', 'configuration', 'device', 'error', 'logStream', 'logs', 'packageName', 'progress', 'projectNames', 'projects', 'session', 'state', 'tests', 'workspaceId'])
+  assert.equal(idle.workspaceId, 'A')
+  assert.equal(idle.build, null)
+  assert.equal(idle.tests, null)
+  assert.equal(idle.logStream, null)
+  assert.equal(idle.device, null)
+  focus('B')
+  await flush()
+  const switched = session.snapshot()
+  assert.equal(switched.workspaceId, 'B')
+  assert.equal(switched.build, null)
+  assert.equal(switched.tests, null)
+  assert.equal(switched.logStream, null)
+})
+
 test('Run refuses a selected macOS device when the project has no macos platform', async (t) => {
   const { session } = await fixture(t, { deviceCommands: { listDevices: async () => [{ id: 'macos', name: 'macOS', platformType: 'macos' }] } })
   await session.selectDevice('macos', 'A')

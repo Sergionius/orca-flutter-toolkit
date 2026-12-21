@@ -2,19 +2,13 @@
 // No Orca or process access, so they are unit tested.
 import { isAbsolute, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import type { AvailableDevice } from './contracts/devices.ts'
+export type FlutterDevice = AvailableDevice & { platformType: string | null; emulatorId: string | null }
 
 // Device and emulator ids are typed into a shell command, so only plain id characters pass
 // (adb serials, UDIDs, `chrome`, `windows`, AVD names).
 export const validDeviceId = (id: unknown): id is string =>
   typeof id === 'string' && /^[A-Za-z0-9._:-]+$/.test(id)
-
-export type FlutterDevice = {
-  id: string
-  name: string
-  platform: string
-  platformType: string | null
-  emulatorId: string | null
-}
 
 // `flutter devices --machine` prints a JSON array; take it from the first [ to the last ] in case a banner precedes it.
 export function parseDevices(stdout: string): FlutterDevice[] {
