@@ -28,6 +28,7 @@
   ],
   "exclude": [
     "src/**/*.test.ts",
+    "src/*test-support.ts",
     "src/panel.check.ts",
     "src/panel.test.ts",
     "src/panel.tsx",

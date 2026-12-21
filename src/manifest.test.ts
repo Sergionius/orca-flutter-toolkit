@@ -2,10 +2,10 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import activate from '../main.ts'
+import { DEVTOOLS_PAGES } from './domain/devtools/pages.ts'
+import { exportedPanelEntrypoints, panelActionIds, panelRpcRequests, panelUsesSharedDevToolsPages } from './panel-source.test-support.ts'
 
 const manifest = JSON.parse(readFileSync(new URL('../orca-plugin.json', import.meta.url), 'utf8'))
-
-const panelSources = () => readFileSync(new URL('./panel.tsx', import.meta.url), 'utf8')
 
 // Loads the worker against a fake Orca and returns what it registered.
 async function load() {
@@ -50,28 +50,23 @@ test('the worker handles every hook the manifest declares', async () => {
 
 test('the panel only calls requests the worker handles', async () => {
   const { panels } = await load()
-  const source = panelSources()
-  const requested = [...source.matchAll(/(?:rpc|plugin)\.request\('([^']+)'/g)].map((m) => m[1])
+  const requested = panelRpcRequests()
   assert.ok(requested.length > 0)
   for (const name of new Set(requested)) assert.ok(panels.includes(name), name)
 })
 
 test('every action id the panel triggers exists in the manifest', () => {
-  const source = panelSources()
   const declared = new Set(manifest.contributes.commands.map((c) => c.id.replace('flutter.', '')))
-  const groups = source.slice(source.indexOf('const TOOL_GROUPS'), source.indexOf('function ToolList'))
-  const ids = [
-    ...source.matchAll(/act\('([^']+)'\)/g),
-    ...groups.matchAll(/\{ id: '([^']+)', title:/g)
-  ].map((m) => m[1])
+  const ids = panelActionIds()
   assert.ok(ids.length > 20)
   for (const id of ids) assert.ok(declared.has(id), id)
 })
 
-test('the panel DevTools pages match the ones in run.ts', async () => {
-  const { DEVTOOLS_PAGES } = await import('./run.ts')
-  const full = readFileSync(new URL('./panel.tsx', import.meta.url), 'utf8')
-  const source = full.slice(full.indexOf('const DEVTOOLS_PAGES'), full.indexOf('const status ='))
-  const ids = [...source.matchAll(/\{ id: '([a-z-]+)', title: '[^']+', icon: '[a-z-]+'/g)].map((m) => m[1])
-  assert.deepEqual(ids, DEVTOOLS_PAGES.map((p) => p.id))
+test('the panel keeps the public setup and component entrypoints', () => {
+  assert.deepEqual(exportedPanelEntrypoints(), { setup: true, defaultComponent: true })
+})
+
+test('the panel DevTools pages use the shared declaration', () => {
+  assert.equal(panelUsesSharedDevToolsPages(), true)
+  assert.ok(DEVTOOLS_PAGES.length > 0)
 })

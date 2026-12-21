@@ -29,5 +29,9 @@
     "src/contracts/**/*.ts",
     "src/presentation/panel/**/*.ts",
     "src/presentation/panel/**/*.tsx"
+  ],
+  "exclude": [
+    "src/presentation/panel/**/*.test.ts",
+    "src/presentation/panel/**/*.check.ts"
   ]
 }

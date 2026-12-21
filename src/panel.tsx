@@ -43,6 +43,7 @@ import type { BuildSnapshot, BuildOption, BuildHistoryEntry } from './contracts/
 import type { SessionSnapshot } from './contracts/session.ts'
 import type { TestNode, TestSnapshot } from './contracts/testing.ts'
 import type { ProjectSnapshot, SigningCheck, SdkInfoSnapshot } from './contracts/quality.ts'
+import { DEVTOOLS_PAGES as SHARED_DEVTOOLS_PAGES } from './domain/devtools/pages.ts'
 import type { WidgetTreeNode, WidgetTreeSnapshot } from './contracts/devtools.ts'
 
 const transport = orcaPlugin as unknown as Parameters<typeof createPanelClient>[0] & {
@@ -69,19 +70,13 @@ type PubPackage = { name: string; dev: boolean; current: string | null; upgradab
 type Problem = { severity: string; file: string; line: number; message: string; display: string }
 type Localizations = { workspaceId: string; packageName: string; template: string | null; notice: string | null; locales: { file: string; locale: string; total: number; missing: string[]; error?: string }[] }
 
-// DevTools routes in the order of the Dart-Code sidebar (mirrored in run.ts DEVTOOLS_PAGES).
-// `needsSession`: greyed while nothing runs, as in the original.
-const DEVTOOLS_PAGES: { id: string; title: string; icon: IconName; needsSession?: boolean }[] = [
-  { id: 'inspector', title: 'Flutter Inspector', icon: 'search', needsSession: true },
-  { id: 'performance', title: 'Performance', icon: 'activity' },
-  { id: 'cpu-profiler', title: 'CPU Profiler', icon: 'gauge' },
-  { id: 'memory', title: 'Memory', icon: 'database' },
-  { id: 'network', title: 'Network', icon: 'globe' },
-  { id: 'logging', title: 'Logging', icon: 'file-text', needsSession: true },
-  { id: 'app-size', title: 'App Size', icon: 'package' },
-  { id: 'deep-links', title: 'Deep Links', icon: 'link' },
-  { id: 'dtd', title: 'DTD Tools', icon: 'settings' }
-]
+// DevTools routes are shared with the worker/application declaration.
+// `needsSession` remains a panel-only presentation detail.
+const DEVTOOLS_PAGES: { id: string; title: string; icon: IconName; needsSession?: boolean }[] = SHARED_DEVTOOLS_PAGES.map((page) => ({
+  ...page,
+  icon: page.icon as IconName,
+  needsSession: page.id === 'inspector' || page.id === 'logging'
+}))
 
 const status = atom('idle')
 const progress = atom('')
@@ -1057,7 +1052,7 @@ type Tool = { id: string; title: string; icon: IconName }
 
 // What the Dart-Code extension spreads over the debug toolbar, the palette and the Problems, Testing and
 // Dependencies views. Orca has none of those, so they are grouped here, collapsed, under the Tools tab.
-const TOOL_GROUPS: { title: string; tools: Tool[] }[] = [
+export const TOOL_GROUPS: { title: string; tools: Tool[] }[] = [
   {
     title: 'Debug',
     tools: [
@@ -1333,7 +1328,7 @@ function SettingsTab() {
 }
 
 // Declared after the functions above that read them, as the manifest is the source of these texts.
-const SETTING_TITLES: Record<string, string> = {
+export const SETTING_TITLES: Record<string, string> = {
   hotReloadOnSave: 'Hot reload on save',
   formatOnSave: 'Format Dart on save',
   sdkMode: 'SDK command',
@@ -1343,7 +1338,7 @@ const SETTING_TITLES: Record<string, string> = {
   panelLanguage: 'Panel language'
 }
 
-const SETTING_DESCRIPTIONS: Record<string, string> = {
+export const SETTING_DESCRIPTIONS: Record<string, string> = {
   hotReloadOnSave: 'Requests a confirmed hot reload in the matching debug workspace after an explicit Dart file save. Autosave does not trigger it.',
   formatOnSave: 'Runs dart format on a Dart file before an explicit save.',
   sdkMode: 'Auto uses fvm when the project pins a version (.fvmrc), fvm always uses it, flutter never does.',
