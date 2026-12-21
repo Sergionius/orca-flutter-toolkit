@@ -277,7 +277,10 @@ export async function startTooling({ dart, cwd, registerPid, unregisterPid }: {
     devTools.child.once('exit', () => { void unregisterPid?.(devTools?.child.pid) })
     const server = await devTools.found
     const pids = [dtdProcess.child.pid, devTools.child.pid]
+    let stopped = false
     const stop = () => {
+      if (stopped) return
+      stopped = true
       client.close()
       pids.forEach((pid) => killTree(pid))
     }

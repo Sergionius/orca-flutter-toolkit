@@ -18,9 +18,16 @@ export type DevToolsService = {
 }
 
 export function createDevToolsService(ports: DevToolsPorts): DevToolsService {
-  let tooling: Promise<Tooling> | null = null
+  type ToolingRequest = {
+    key: string
+    request: Promise<Tooling>
+    released: boolean
+    stopping?: Promise<void>
+  }
+  let tooling: ToolingRequest | null = null
   let toolingGeneration = 0
-  let toolingKey = ''
+  let ensureQueue = Promise.resolve()
+  let ensureInFlight: Promise<Tooling> | null = null
   type PreviewRequest = {
     key: string
     request: Promise<Awaited<ReturnType<DevToolsPorts['preview']>>>
@@ -34,57 +41,80 @@ export function createDevToolsService(ports: DevToolsPorts): DevToolsService {
   let syncGeneration = 0
   let disposed = false
 
-  const ensureTooling = async (): Promise<Tooling> => {
-    if (disposed) throw new Error('DevTools service is disposed')
-    const ws = await ports.workspace()
-    if (!ws.path) throw new Error('DevTools needs a local workspace')
-    const key = `${ws.id}:${ws.path}`
-    const currentRequest = tooling
-    if (currentRequest && toolingKey === key) {
-      const current = await currentRequest.catch(() => null)
-      if (current?.client.open) return current
-      if (tooling === currentRequest) {
-        tooling = null
-        toolingKey = ''
-      }
-    } else if (currentRequest) {
-      const current = await currentRequest.catch(() => null)
-      if (current) current.stop()
-      if (tooling === currentRequest) {
-        tooling = null
-        toolingKey = ''
-      }
+  const releaseTooling = (entry: ToolingRequest | null): Promise<void> => {
+    if (!entry || entry.released) return entry?.stopping ?? Promise.resolve()
+    entry.released = true
+    if (tooling === entry) {
+      tooling = null
+      toolingGeneration++
+      syncGeneration++
+      announced = ''
+      previousSession = undefined
+      releasePreview(preview)
     }
-    if (tooling && toolingKey === key) return await tooling
-    announced = ''
-    previousSession = undefined
-    syncGeneration++
-    const generation = ++toolingGeneration
-    toolingKey = key
-    const started = ports.startTooling({ id: ws.id, root: ws.path, workspaceRoot: ws.workspaceRoot, dart: ws.dart })
-    tooling = started.catch((error) => {
-      if (generation === toolingGeneration) {
-        tooling = null
-        toolingKey = ''
+    entry.stopping = entry.request.then((value) => { value.stop() }).catch(() => {})
+    return entry.stopping
+  }
+
+  const ensureTooling = (): Promise<Tooling> => {
+    if (ensureInFlight) return ensureInFlight
+    const operation = ensureQueue.then(async () => {
+      if (disposed) throw new Error('DevTools service is disposed')
+      const ws = await ports.workspace()
+      if (!ws.path) throw new Error('DevTools needs a local workspace')
+      const key = `${ws.id}:${ws.path}`
+      const currentRequest = tooling
+      if (currentRequest && currentRequest.key === key) {
+        const current = await currentRequest.request.catch(() => null)
+        if (current?.client.open && tooling === currentRequest && !currentRequest.released) return current
+        await releaseTooling(currentRequest)
+      } else if (currentRequest) {
+        await releaseTooling(currentRequest)
       }
-      throw error
+      if (disposed) throw new Error('DevTools service is disposed')
+      if (tooling && tooling.key === key) return tooling.request
+      announced = ''
+      previousSession = undefined
+      syncGeneration++
+      const generation = ++toolingGeneration
+      const request: ToolingRequest = {
+        key,
+        released: false,
+        request: Promise.resolve(undefined as never)
+      }
+      const started = ports.startTooling({ id: ws.id, root: ws.path, workspaceRoot: ws.workspaceRoot, dart: ws.dart })
+      request.request = started.catch((error) => {
+        if (generation === toolingGeneration && tooling === request) {
+          tooling = null
+        }
+        throw error
+      })
+      tooling = request
+      const value = await request.request
+      if (disposed || request.released || tooling !== request) {
+        await releaseTooling(request)
+        throw new Error('DevTools service is disposed or tooling was replaced')
+      }
+      void syncTooling().catch(() => {})
+      return value
     })
-    const request = tooling
-    const value = await request
-    if (disposed) {
-      value.stop()
-      throw new Error('DevTools service is disposed')
-    }
-    void syncTooling().catch(() => {})
-    return value
+    ensureQueue = operation.then(() => undefined, () => undefined)
+    ensureInFlight = operation
+    void operation.then(() => {
+      if (ensureInFlight === operation) ensureInFlight = null
+    }, () => {
+      if (ensureInFlight === operation) ensureInFlight = null
+    })
+    return operation
   }
 
   const syncTooling = async () => {
-    if (!tooling) return
-    const current = await tooling.catch(() => null)
-    if (!current) return
+    const request = tooling
+    if (!request) return
+    const current = await request.request.catch(() => null)
+    if (!current || request.released || tooling !== request) return
     const ws = await ports.workspace()
-    if (current.workspaceId !== ws.id) return
+    if (request.released || tooling !== request || current.workspaceId !== ws.id) return
     const sessions = ports.debugSessions(ws.id)
     const state = JSON.stringify({ d: ports.currentDevice(), s: sessions })
     if (state === announced) return
@@ -229,10 +259,7 @@ export function createDevToolsService(ports: DevToolsPorts): DevToolsService {
       syncGeneration++
       previousSession = undefined
       releasePreview(preview)
-      const currentTooling = tooling
-      tooling = null
-      toolingKey = ''
-      void currentTooling?.then((value) => value.stop()).catch(() => {})
+      void releaseTooling(tooling)
     }
   }
 }

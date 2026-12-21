@@ -34,11 +34,51 @@ test('devtools service coalesces concurrent tooling and restarts after connectio
 
   fixture.setClientOpen('tooling-1', false)
   const replacement = service.ensureTooling()
+  const concurrentReplacement = service.ensureTooling()
   while (!fixture.toolingGate) await new Promise((resolve) => setImmediate(resolve))
   fixture.resolveTooling(fixture.toolingStarts[1])
-  await replacement
+  assert.strictEqual(await replacement, await concurrentReplacement)
   assert.equal(fixture.toolingStarts.length, 2)
+  assert.equal(fixture.toolingStops.get('tooling-1'), 1)
   service.dispose()
+  service.dispose()
+})
+
+test('closed tooling can fail once and recover on a later request', async () => {
+  const fixture = createDevToolsFixture({ toolingStart: 'controlled' })
+  const service = createDevToolsService(fixture.ports)
+
+  const first = service.ensureTooling()
+  while (!fixture.toolingGate) await new Promise((resolve) => setImmediate(resolve))
+  fixture.resolveTooling(fixture.toolingStarts[0])
+  await first
+  fixture.setClientOpen('tooling-1', false)
+
+  const failed = service.ensureTooling()
+  while (!fixture.toolingGate) await new Promise((resolve) => setImmediate(resolve))
+  fixture.rejectTooling(new Error('replacement failed'))
+  await assert.rejects(failed, /replacement failed/)
+
+  const recovered = service.ensureTooling()
+  while (!fixture.toolingGate) await new Promise((resolve) => setImmediate(resolve))
+  fixture.resolveTooling(fixture.toolingStarts[2])
+  await recovered
+  assert.equal(fixture.toolingStarts.length, 3)
+  assert.equal(fixture.toolingStops.get('tooling-1'), 1)
+  service.dispose()
+})
+
+test('closed tooling replacement stops its linked preview before creating new tooling', async () => {
+  const fixture = createDevToolsFixture()
+  const service = createDevToolsService(fixture.ports)
+
+  await service.widgetPreview()
+  fixture.setClientOpen('tooling-1', false)
+  await service.ensureTooling()
+
+  assert.equal(fixture.toolingStarts.length, 2)
+  assert.equal(fixture.toolingStops.get('tooling-1'), 1)
+  assert.equal(fixture.previewStops.get('preview-1'), 1)
   service.dispose()
 })
 
