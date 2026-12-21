@@ -21,7 +21,7 @@ import { createConfigurationService } from './application/configuration/service.
 import { createLaunchFiles } from './adapters/node/launch-files.ts'
 import { dartCommand, flutterCommand, sdkInvocation, SDK_MODES } from './sdk.ts'
 import { configuredDevice, shellQuote, type LaunchConfiguration } from './launch.ts'
-import { FlutterMachine, type MachinePlan } from './machine.ts'
+import { FlutterMachine, type MachinePlan } from './adapters/flutter/machine.ts'
 import { releaseChecks as signingChecks } from './adapters/node/signing.ts'
 import { createTestingService, type TestingService } from './application/testing/service.ts'
 import { findTestFiles } from './adapters/node/test-files.ts'

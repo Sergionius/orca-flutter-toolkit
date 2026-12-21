@@ -3,19 +3,9 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, realpathSync, unlinkSync }
 import { createConnection, createServer } from 'node:net'
 import { homedir } from 'node:os'
 import { dirname, join, relative, resolve, sep } from 'node:path'
+import type { ManagedRun } from './application/run/ports.ts'
 
-export type AgentRun = {
-  root: string
-  done: boolean
-  state: string
-  device: unknown
-  mode: string
-  progress: string
-  error: string | null
-  logs: string[]
-  restart: (force: boolean, reason: string) => Promise<string>
-  closed: Promise<void>
-}
+export type AgentRun = ManagedRun
 
 export function projectRoot(cwd: string): string {
   let dir = realpathSync(cwd)

@@ -1,14 +1,9 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, watch, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { agentCommand, type AgentRun } from './agent.ts'
+import { agentCommand } from './agent.ts'
+import type { ManagedRun } from './application/run/ports.ts'
 
-export type RefreshRun = {
-  root: string
-  done: boolean
-  started: boolean
-  mode: string
-  closed: Promise<void>
-}
+export type RefreshRun = Pick<ManagedRun, 'root' | 'done' | 'mode' | 'closed'> & { started: boolean }
 
 type RefreshReply = (status: string, message: string, performedMode?: string | null) => void
 
@@ -17,7 +12,7 @@ type WatchImpl = typeof watch
 // Compatible with Flutter Agent Refresh v1. Only the signal directory is watched, not source files.
 // `watchImpl` exists for the tests: a stand-in that reports nothing proves the sweep alone answers.
 export function watchRefreshRequests(
-  run: RefreshRun & AgentRun,
+  run: RefreshRun & ManagedRun,
   report: (error: unknown) => void,
   watchImpl: WatchImpl = watch
 ): () => void {
