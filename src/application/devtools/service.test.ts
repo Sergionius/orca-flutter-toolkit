@@ -68,6 +68,24 @@ test('devtools public actions share one tooling session', async () => {
   service.dispose()
 })
 
+test('sidebar, DevTools page and preview share one ready tooling and preview', async () => {
+  const fixture = createDevToolsFixture({ previewStart: 'controlled' })
+  const service = createDevToolsService(fixture.ports)
+
+  await service.ensureTooling()
+  const sidebar = service.openSidebar()
+  const page = service.openDevToolsPage({ page: 'inspector' })
+  const preview = service.widgetPreview()
+  while (fixture.previewStarts.length < 1) await new Promise((resolve) => setImmediate(resolve))
+  fixture.resolvePreview(fixture.previewStarts[0])
+  await Promise.all([sidebar, page, preview])
+
+  assert.equal(fixture.toolingStarts.length, 1)
+  assert.equal(fixture.previewStarts.length, 1)
+  assert.equal(fixture.previewStarts.filter((resource) => resource.running).length, 1)
+  service.dispose()
+})
+
 test('devtools service coalesces preview and stops it when the workspace changes', async () => {
   const fixture = createDevToolsFixture()
   const service = createDevToolsService(fixture.ports)
@@ -79,5 +97,22 @@ test('devtools service coalesces preview and stops it when the workspace changes
   await service.widgetPreview()
   assert.equal(fixture.previewStarts.length, 2)
   assert.equal(fixture.previewStops.get('preview-1'), 1)
+  service.dispose()
+})
+
+test('devtools service reuses a preview request after tooling is already ready', async () => {
+  const fixture = createDevToolsFixture({ previewStart: 'controlled' })
+  const service = createDevToolsService(fixture.ports)
+
+  await service.ensureTooling()
+  const first = service.widgetPreview()
+  const second = service.widgetPreview()
+  const third = service.widgetPreview()
+  while (fixture.previewStarts.length < 1) await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(fixture.previewStarts.length, 1)
+
+  fixture.resolvePreview(fixture.previewStarts[0])
+  await Promise.all([first, second, third])
+  assert.equal(fixture.previewStarts.length, 1)
   service.dispose()
 })
