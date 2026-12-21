@@ -502,6 +502,27 @@ test('a failed configuration write is observable in the Orca panel runner', asyn
   } finally { ui.unmount() }
 })
 
+test('a failed configuration preview keeps the form open, clears the preview and reports the error', async () => {
+  const entry = { name: 'Development', program: 'lib/main.dart', preCommand: null, deviceId: null, flutterMode: 'debug', request: 'launch', cwd: null, preLaunchTask: null, toolArgs: [], args: [], env: {} }
+  const text = '{ "configurations": [{ "type": "dart", "name": "Development" }] }'
+  const { host, calls } = hostWith({
+    'flutter.devices': () => ({ ...snapshot, configuration: 'Development', devices: [] }),
+    'flutter.launchConfigurations': { workspaceId: 'app', configurations: [entry], selected: 'Development', text },
+    'flutter.writeLaunchConfiguration': () => { throw hostError('preview_failed', 'launch.json changed on disk') }
+  })
+  const ui = await mount(panel, { host })
+  try {
+    await ui.emit('workspace.changed', { context })
+    await ui.press({ type: 'IconButton', label: 'Edit configurations' })
+    await ui.type({ type: 'Input', label: 'Name' }, 'Staging', { replace: true })
+    await ui.press({ type: 'Button', text: 'Show changes' })
+    assert.ok(ui.find({ type: 'Input', label: 'Name' }))
+    assert.equal(ui.find({ type: 'Button', text: 'Write file' })?.props.disabled, true)
+    assert.ok(ui.find({ text: 'launch.json changed on disk' }))
+    assert.equal(calls.filter((call) => call.name === 'flutter.writeLaunchConfiguration').length, 1)
+  } finally { ui.unmount() }
+})
+
 test('a new configuration starts empty, a removal needs its preview, and Cancel closes the editor', async () => {
   const entry = { name: 'Development', program: null, preCommand: null, deviceId: null, flutterMode: null, request: 'launch', cwd: null, preLaunchTask: null, toolArgs: [], args: [], env: {} }
   const text = '{ "configurations": [{ "type": "dart", "name": "Development" }] }'

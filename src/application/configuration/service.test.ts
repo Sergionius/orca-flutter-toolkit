@@ -26,7 +26,9 @@ test('configuration application service projects files and selection', async () 
 
 test('configuration application service preserves dry-run and removes selection', async () => {
   const { service } = fixture()
-  const result = await service.writeLaunchConfiguration({ workspaceId: 'A', expected: '{"configurations":[{"type":"dart","name":"Dev","args":[]}]}', configuration: { name: 'Dev' }, dryRun: true })
+  const original = '{"configurations":[{"type":"dart","name":"Dev","args":[]}]}'
+  const result = await service.writeLaunchConfiguration({ workspaceId: 'A', expected: original, configuration: { name: 'Dev' }, dryRun: true })
   assert.equal(result.created, false)
-  assert.equal(result.text, '{"configurations":[{"type":"dart","name":"Dev","args":[]}]}')
+  assert.equal(result.text, original)
+  assert.equal((await service.configurations()).text, original)
 })

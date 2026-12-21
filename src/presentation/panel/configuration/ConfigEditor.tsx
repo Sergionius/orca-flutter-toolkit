@@ -15,7 +15,7 @@ export function ConfigEditor({ t, onClose, actions, openEditor }: ConfigEditorPr
   const show = () => {
     const request = read(editing)
     if (!request || request.pending) return
-    set(editing, { ...request, pending: 'preview' })
+    set(editing, { ...request, pending: 'preview', preview: null })
     void (async () => {
       const result = await actions?.preview(request)
       const current = read(editing)

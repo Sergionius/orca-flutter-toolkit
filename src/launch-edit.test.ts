@@ -41,6 +41,17 @@ test('the editor previews without writing, then creates the file and selects the
   assert.equal((await session.launchConfigurations()).selected, 'Dev')
 })
 
+test('a file changed between preview and write is refused without overwriting the external change', async (t) => {
+  const { session, file, write } = await fixture(t)
+  const preview = await session.writeLaunchConfiguration({ workspaceId: 'A', expected: null, configuration: DEV, dryRun: true })
+  mkdirSync(join(file, '..'), { recursive: true })
+  const external = '{ "configurations": [{ "type": "dart", "name": "External" }] }'
+  write(external)
+  await assert.rejects(session.writeLaunchConfiguration({ workspaceId: 'A', expected: null, configuration: DEV }), /changed on disk/)
+  assert.equal(readFileSync(file, 'utf8'), external)
+  assert.equal(preview.created, true)
+})
+
 test('a file changed since the editor opened, an invalid entry and a commented file are refused until confirmed', async (t) => {
   const { session, root, file, write } = await fixture(t)
   mkdirSync(join(root, '.vscode'))
