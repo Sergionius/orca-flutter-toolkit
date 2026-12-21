@@ -30,6 +30,15 @@ test('Run service reserves before preparation and remembers the run kind', async
   assert.equal(result.output('A'), runs[0])
 })
 
+test('Run control rejects a stale registration before touching the process', async () => {
+  const { result, runs } = service()
+  await result.startRun()
+  let restarts = 0
+  runs[0].restart = async () => { restarts++; return 'restarted' }
+  await assert.rejects(() => result.control('restart', 'A', { run: runs[0], isCurrent: () => false }), /Flutter session changed/)
+  assert.equal(restarts, 0)
+})
+
 test('Run service keeps reload bound to the original process and root', async () => {
   const { result, runs } = service()
   await result.startRun()

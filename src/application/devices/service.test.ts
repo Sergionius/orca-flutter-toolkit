@@ -19,6 +19,24 @@ test('devices service revalidates selection and keeps workspace preferences', as
   await assert.rejects(() => service.selectDevice('phone', 'other'), /Workspace changed/)
 })
 
+test('device selection does not remember after context changes while devices load', async () => {
+  let current = true
+  let release!: () => void
+  const listed = new Promise<void>((resolve) => { release = resolve })
+  let remembered = 0
+  const service = createDevicesService({
+    workspace: async () => ({ id: 'one', path: '/one', flutter: 'flutter', dart: 'dart' }),
+    list: async () => { await listed; return [{ id: 'phone', name: 'Phone', platform: 'ios', platformType: 'ios', emulatorId: null }] },
+    emulators: async () => [], selected: () => null,
+    remember: async () => { remembered++ }, launch: async () => 'typed'
+  })
+  const request = service.selectDevice('phone', 'one', () => current)
+  current = false
+  release()
+  await assert.rejects(request, /Workspace changed/)
+  assert.equal(remembered, 0)
+})
+
 test('device verification uses the requested workspace and rejects stale selection', async () => {
   let workspaceId = 'one'
   let selected = 'phone'

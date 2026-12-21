@@ -18,14 +18,24 @@ export function createProjectsService(ports: ProjectPorts) {
     const info = ports.project(ws.path, platformTypes)
     return { platforms: availableProjectPlatforms(info.present, platformTypes), extensions: info.extensions }
   }
-  async function enablePlatform(platform: string) {
+  async function enablePlatform(platform: string, context?: import('./ports.ts').ProjectContext) {
     if (!PLATFORMS.includes(platform)) throw new Error(`Unknown platform: ${platform}`)
+    if (context && !context.isCurrent()) throw new Error('Workspace changed')
     const ws = await workspace()
     if (!ws.path) throw new Error('This needs a local workspace')
+    if (context && (context.workspaceId !== ws.id || !context.isCurrent())) throw new Error('Workspace changed')
     try {
       const { stdout } = await ports.run(`${ws.flutter} config --machine`, ws)
-      if (JSON.parse(stdout.slice(stdout.indexOf('{')))[`enable-${platform}`] === false) await ports.run(`${ws.flutter} config --enable-${platform}`, ws)
-    } catch { /* create reports unavailable platforms */ }
+      if (context && !context.isCurrent()) throw new Error('Workspace changed')
+      if (JSON.parse(stdout.slice(stdout.indexOf('{')))[`enable-${platform}`] === false) {
+        await ports.run(`${ws.flutter} config --enable-${platform}`, ws)
+        if (context && !context.isCurrent()) throw new Error('Workspace changed')
+      }
+    } catch (error) {
+      if (context && !context.isCurrent()) throw new Error('Workspace changed')
+      // create reports unavailable platforms
+    }
+    if (context && !context.isCurrent()) throw new Error('Workspace changed')
     return ports.terminal({ workspaceId: ws.id, title: `Flutter: Enable ${platform}`, command: `${ws.flutter} create --platforms ${platform} --empty .` })
   }
   async function allProjects(task: string) {

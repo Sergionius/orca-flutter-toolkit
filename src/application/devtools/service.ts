@@ -8,7 +8,7 @@ export type DevToolsService = {
   ensureTooling: () => Promise<Tooling>
   syncTooling: () => Promise<void>
   openSidebar: () => Promise<string>
-  openDevToolsPage: (options?: { page?: string; debugSessionId?: string; requiresDebugSession?: boolean }) => Promise<string>
+  openDevToolsPage: (options?: { page?: string; debugSessionId?: string; requiresDebugSession?: boolean }, isCurrent?: () => boolean) => Promise<string>
   widgetPreview: () => Promise<string>
   widgetTree: () => Promise<WidgetTreeSnapshot>
   screenshot: () => Promise<string>
@@ -262,10 +262,13 @@ export function createDevToolsService(ports: DevToolsPorts): DevToolsService {
       await ports.openTab(url, { split: 'right', worktree: t.workspaceRoot, title: 'Flutter Sidebar' })
       return 'Opened the Flutter sidebar'
     },
-    async openDevToolsPage({ page = 'inspector', debugSessionId, requiresDebugSession } = {}) {
+    async openDevToolsPage({ page = 'inspector', debugSessionId, requiresDebugSession } = {}, isCurrent = () => true) {
+      if (!isCurrent()) throw new Error('Workspace changed')
       if (!/^[A-Za-z0-9_-]+$/.test(page)) throw new Error(`Invalid DevTools page: ${String(page)}`)
       const t = await ensureTooling()
+      if (!isCurrent()) throw new Error('Workspace changed')
       const sessions = ports.debugSessions(t.workspaceId) as Array<{ id?: string; vmServiceUri?: string }>
+      if (!isCurrent()) throw new Error('Workspace changed')
       const run = sessions[0]
       if (debugSessionId && debugSessionId !== run?.id) throw new Error('Flutter session changed.')
       const vm = STATIC_DEVTOOLS_PAGES.includes(page as never) ? undefined : run?.vmServiceUri
@@ -273,7 +276,7 @@ export function createDevToolsService(ports: DevToolsPorts): DevToolsService {
       if (!currentTooling(t)) throw new Error('DevTools session changed.')
       const url = ports.pageUrl(t.baseUrl, page, { vmServiceUri: vm })
       if (!url) throw new Error('DevTools page is unavailable.')
-      if (!currentTooling(t)) throw new Error('DevTools session changed.')
+      if (!currentTooling(t) || !isCurrent()) throw new Error('DevTools session changed.')
       await ports.openTab(url, { worktree: t.workspaceRoot, title: pageTitle(page) })
       return `Opened DevTools ${page}`
     },

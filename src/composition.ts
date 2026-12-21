@@ -1,5 +1,4 @@
 import { execFile, spawn } from 'node:child_process'
-import { relative } from 'node:path'
 import { promisify } from 'node:util'
 import type { OrcaAPI } from './orca-ambient.ts'
 import { isInside } from './domain/projects/analysis.ts'
@@ -245,8 +244,8 @@ export function createApplication(
     selected: (id) => preferences.get(id)?.device,
     launch: async (ws, id) => openWorkspaceCommand(orca, { workspaceId: ws.id, workspaceRoot: ws.workspaceRoot ?? ws.path, path: ws.path, title: 'Flutter: Launch Emulator', tool: ws.flutter, args: `emulators --launch ${id}` })
   })
-  const devices = async (workspace?: { id: string; path: string | null; flutter: string; dart: string }): Promise<Device[]> =>
-    devicesService.devices() as Promise<Device[]>
+  const devices = async (context?: { workspaceId: string; isCurrent: () => boolean }): Promise<Device[]> =>
+    devicesService.devices(context) as Promise<Device[]>
 
   const configurationService = createConfigurationService({
     workspace: { current: async () => { const ws = await focusedWorkspace(); return { id: ws.id, path: ws.path } } },
@@ -450,29 +449,32 @@ export function createApplication(
   }
 
   const editorService = createEditorService({
-    devices: async (id) => {
-      if (workspaceManager.id !== id) throw new Error('Workspace changed')
-      const result = await devices()
-      if (workspaceManager.id !== id) throw new Error('Workspace changed')
+    devices: async (id, isCurrent) => {
+      const result = await devices({ workspaceId: id, isCurrent })
       return result.map((d: Device) => ({ id: d.id, name: d.name, platform: d.platform, platformType: d.platformType ?? undefined }))
     },
     selectedDevice: (id) => workspaceManager.preference(id)?.device?.id,
     debugSessions,
-    selectDevice: async (id, workspaceId) => { await selectDevice(id, workspaceId) },
-    enablePlatform: async (platform, workspaceId) => {
-      if (workspaceManager.id !== workspaceId) throw new Error('Workspace changed')
-      await enablePlatform(platform)
-      if (workspaceManager.id !== workspaceId) throw new Error('Workspace changed')
+    selectDevice: async (id, workspaceId, isCurrent) => { await devicesService.selectDevice(id, workspaceId, isCurrent) },
+    enablePlatform: async (platform, workspaceId, isCurrent) => {
+      await projectsService.enablePlatform(platform, { workspaceId, isCurrent })
     },
-    hotReload: async (workspaceId) => { await control('reload', workspaceId) },
-    hotRestart: async (workspaceId) => { await control('restart', workspaceId) },
-    navigateToCode: async (file, workspaceId, root) => {
-      if (workspaceManager.id !== workspaceId || !isInside(root, file)) throw new Error('That file is not in the focused workspace')
-      await openEditorFile(orca, workspaceId, file, relative(root, file).replaceAll('\\\\', '/'))
+    hotReload: async (workspaceId, isCurrent) => {
+      const run = runService.active(workspaceId)
+      if (!run) { await runService.control('reload', workspaceId); return }
+      await runService.control('reload', workspaceId, { run, isCurrent })
     },
-    openDevToolsPage: async (params, workspaceId) => {
-      if (workspaceManager.id !== workspaceId) throw new Error('Workspace changed')
-      await devtoolsService.openDevToolsPage(params as { page?: string; debugSessionId?: string; requiresDebugSession?: boolean })
+    hotRestart: async (workspaceId, isCurrent) => {
+      const run = runService.active(workspaceId)
+      if (!run) { await runService.control('restart', workspaceId); return }
+      await runService.control('restart', workspaceId, { run, isCurrent })
+    },
+    navigateToCode: async (file, workspaceId, shown) => {
+      await openEditorFile(orca, workspaceId, file, shown)
+    },
+    openDevToolsPage: async (params, workspaceId, isCurrent) => {
+      if (!isCurrent() || workspaceManager.id !== workspaceId) throw new Error('Workspace changed')
+      await devtoolsService.openDevToolsPage(params as { page?: string; debugSessionId?: string; requiresDebugSession?: boolean }, isCurrent)
     },
     files: { directories: projectDirectories, hasPubspec, fromFileUri: filePathFromUri }
   })

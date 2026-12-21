@@ -92,16 +92,19 @@ export function createRunService(ports: RunServicePorts): RunService {
     await ports.onLaunch?.(run)
   }
 
-  async function control(action: string, id?: string | null) {
+  async function control(action: string, id?: string | null, guard?: import('./ports.ts').RunActionGuard) {
+    if (guard && !guard.isCurrent()) throw new Error('Flutter session changed. Try again.')
     const targetId = id ?? (await ports.workspace.current()).id
     const run = active(targetId)
     if (!run) throw new Error('Nothing is running in this workspace.')
-    if (!(await ports.workspace.isCurrent(targetId)) || active(targetId) !== run) throw new Error('Flutter session changed. Try again.')
+    if (guard && guard.run !== run) throw new Error('Flutter session changed. Try again.')
+    if (!(await ports.workspace.isCurrent(targetId)) || active(targetId) !== run || (guard && !guard.isCurrent())) throw new Error('Flutter session changed. Try again.')
     if (action === 'stop') {
       await run.stop()
       if (run.error) throw new Error(run.error)
       return 'Stopped'
     }
+    if (guard && (!guard.isCurrent() || active(targetId) !== guard.run)) throw new Error('Flutter session changed. Try again.')
     return run.restart(action === 'restart')
   }
 

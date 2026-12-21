@@ -1,4 +1,4 @@
-import { isInside } from '../../domain/projects/analysis.ts'
+import { isInside, relativePath } from '../../domain/projects/analysis.ts'
 import type { DebugSession } from '../../domain/devtools/debug-session.ts'
 import type { EditorPorts } from './ports.ts'
 
@@ -49,7 +49,7 @@ export function createEditorService(ports: EditorPorts): EditorService {
         assertCurrent()
         const present = new Set(ports.files.directories(workspace.path))
         const hasProject = ports.files.hasPubspec(workspace.path)
-        const devices = await ports.devices(workspace.id)
+        const devices = await ports.devices(workspace.id, isCurrent)
         if (!isCurrent()) throw new Error('Workspace changed')
         return {
           devices: devices.map((device) => ({
@@ -67,26 +67,26 @@ export function createEditorService(ports: EditorPorts): EditorService {
       async selectDevice(deviceId) {
         assertCurrent()
         if (typeof deviceId !== 'string') throw new Error('Invalid device id')
-        await ports.selectDevice(deviceId, workspace.id)
+        await ports.selectDevice(deviceId, workspace.id, isCurrent)
         if (!isCurrent()) throw new Error('Workspace changed')
         return ok
       },
       async enablePlatformType(platformType) {
         assertCurrent()
         if (typeof platformType !== 'string') throw new Error('Invalid platform type')
-        await ports.enablePlatform(platformType, workspace.id)
+        await ports.enablePlatform(platformType, workspace.id, isCurrent)
         if (!isCurrent()) throw new Error('Workspace changed')
         return ok
       },
       async hotReload() {
         assertCurrent()
-        await ports.hotReload(workspace.id)
+        await ports.hotReload(workspace.id, isCurrent)
         if (!isCurrent()) throw new Error('Workspace changed')
         return ok
       },
       async hotRestart() {
         assertCurrent()
-        await ports.hotRestart(workspace.id)
+        await ports.hotRestart(workspace.id, isCurrent)
         if (!isCurrent()) throw new Error('Workspace changed')
         return ok
       },
@@ -95,13 +95,13 @@ export function createEditorService(ports: EditorPorts): EditorService {
         if (typeof uri !== 'string' || !uri.startsWith('file:')) throw new Error('Unsupported URI scheme')
         const file = ports.files.fromFileUri(uri)
         if (!isInside(workspace.path, file)) throw new Error('That file is not in the focused workspace')
-        await ports.navigateToCode(file, workspace.id, workspace.path)
+        await ports.navigateToCode(file, workspace.id, relativePath(workspace.path, file).replaceAll('\\', '/'))
         if (!isCurrent()) throw new Error('Workspace changed')
         return ok
       },
       async openDevToolsPage(params) {
         assertCurrent()
-        await ports.openDevToolsPage(params, workspace.id)
+        await ports.openDevToolsPage(params, workspace.id, isCurrent)
         if (!isCurrent()) throw new Error('Workspace changed')
         return ok
       }

@@ -34,6 +34,24 @@ test('project service preserves Problems file opening and IDE actions', async ()
   assert.deepEqual(androidStudio, ['/opt/android-studio|/workspace/app/android|darwin'])
 })
 
+test('enablePlatform does not fall back to a terminal after context changes', async () => {
+  let current = true
+  let release!: () => void
+  const config = new Promise<void>((resolve) => { release = resolve })
+  let terminals = 0
+  const service = createProjectsService({
+    workspace: async () => ({ id: 'ws', path: '/workspace/app', workspaceRoot: '/workspace', flutter: 'flutter', dart: 'dart' }),
+    run: async () => { await config; return { stdout: '{}' } },
+    terminal: async () => { terminals++; return '' }, openFile: async () => {}, project: () => ({ present: [], extensions: [] }),
+    exists: () => false, folders: () => [], isFlutterProject: () => false, openXcode: async () => {}, openAndroidStudio: async () => {}, platform: 'darwin'
+  })
+  const request = service.enablePlatform('ios', { workspaceId: 'ws', isCurrent: () => current })
+  current = false
+  release()
+  await assert.rejects(request, /Workspace changed/)
+  assert.equal(terminals, 0)
+})
+
 test('discovery ignores pure Dart, generated packages and links; nested apps precede libraries', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'projects-'))
   t.after(() => rmSync(root, { force: true, recursive: true }))

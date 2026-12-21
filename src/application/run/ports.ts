@@ -50,10 +50,15 @@ export type RunLaunchPlan = {
   mode: string
 }
 
+export type RunActionGuard = {
+  run: ManagedRun
+  isCurrent: () => boolean
+}
+
 export type RunService = {
   startRun(kindId?: string): Promise<void>
   launch(workspace: RunWorkspace, kindId: string, reservation: { release(): void; setPhase(phase: 'starting' | 'running'): void }): Promise<void>
-  control(action: string, workspaceId?: string | null): Promise<string>
+  control(action: string, workspaceId?: string | null, guard?: RunActionGuard): Promise<string>
   rerun(): Promise<void>
   reloadForSave(input: { workspaceId: string | null; path: string }): (() => Promise<void>) & { fullRestart?: boolean; owner?: unknown } | null
   active(workspaceId?: string | null): ManagedRun | null

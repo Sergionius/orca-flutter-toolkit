@@ -6,6 +6,11 @@ export type ProjectWorkspace = {
   dart: string
 }
 
+export type ProjectContext = {
+  workspaceId: string
+  isCurrent: () => boolean
+}
+
 export type ProjectPorts = {
   workspace: () => Promise<ProjectWorkspace>
   run: (command: string, workspace: ProjectWorkspace, options?: { timeout?: number }) => Promise<{ stdout: string; stderr?: string }>

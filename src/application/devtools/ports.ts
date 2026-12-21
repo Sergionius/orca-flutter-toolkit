@@ -3,15 +3,15 @@ import type { DebugSession } from '../../domain/devtools/debug-session.ts'
 import type { MachineState } from '../../domain/run/machine-state.ts'
 
 export type EditorPorts = {
-  devices: (workspaceId: string) => Promise<Array<{ id: string; name: string; platform?: string; platformType?: string }>>
+  devices: (workspaceId: string, isCurrent: () => boolean) => Promise<Array<{ id: string; name: string; platform?: string; platformType?: string }>>
   selectedDevice: (workspaceId: string) => string | undefined
   debugSessions: (workspaceId: string) => DebugSession[]
-  selectDevice: (deviceId: string, workspaceId: string) => Promise<void>
-  enablePlatform: (platformType: string, workspaceId: string) => Promise<void>
-  hotReload: (workspaceId: string) => Promise<void>
-  hotRestart: (workspaceId: string) => Promise<void>
-  navigateToCode: (file: string, workspaceId: string, root: string) => Promise<void>
-  openDevToolsPage: (params: unknown, workspaceId: string) => Promise<void>
+  selectDevice: (deviceId: string, workspaceId: string, isCurrent: () => boolean) => Promise<void>
+  enablePlatform: (platformType: string, workspaceId: string, isCurrent: () => boolean) => Promise<void>
+  hotReload: (workspaceId: string, isCurrent: () => boolean) => Promise<void>
+  hotRestart: (workspaceId: string, isCurrent: () => boolean) => Promise<void>
+  navigateToCode: (file: string, workspaceId: string, relativePath: string) => Promise<void>
+  openDevToolsPage: (params: unknown, workspaceId: string, isCurrent: () => boolean) => Promise<void>
   files: {
     directories: (root: string) => string[]
     hasPubspec: (root: string) => boolean

@@ -85,13 +85,16 @@ test('invalidated registrations reject synchronous callbacks without touching ex
   const service = createEditorService(basePorts({
     devices: async () => { externalCalls++; return [] },
     debugSessions: () => { externalCalls++; return [] },
-    files: { directories: () => { externalCalls++; return [] }, hasPubspec: () => { externalCalls++; return true }, fromFileUri: () => '/workspace/main.dart' }
+    files: { directories: () => { externalCalls++; return [] }, hasPubspec: () => { externalCalls++; return true }, fromFileUri: () => '/workspace/main.dart' },
+    navigateToCode: async () => { externalCalls++ }, openDevToolsPage: async () => { externalCalls++ }
   }))
   const registration = service.registration({ id: 'one', path: '/workspace' }, () => active)
   active = false
   await assert.rejects(() => registration.devices(), /Workspace changed/)
   assert.throws(() => registration.debugSessions(), /Workspace changed/)
   assert.throws(() => registration.activeLocation(), /Workspace changed/)
+  await assert.rejects(() => registration.navigateToCode('file:///workspace/main.dart'), /Workspace changed/)
+  await assert.rejects(() => registration.openDevToolsPage({ page: 'inspector' }), /Workspace changed/)
   assert.equal(externalCalls, 0)
 })
 
