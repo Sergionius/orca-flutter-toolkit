@@ -36,7 +36,11 @@ import { fetchWidgetTree, type WidgetTreeNode } from './widgets.ts'
 import { fvmPin, parseSdkVersion } from './sdk-info.ts'
 import { avdCreatePlan, installedImages } from './avd.ts'
 import { buildPlan, LocalBuild } from './build.ts'
-import { flutterProjects, flutterProjectNames } from './projects.ts'
+import { discoverProjects } from './adapters/node/project-discovery.ts'
+import { createOrcaWorkspaceHost } from './adapters/orca/workspace.ts'
+import { createPreferencesStore } from './adapters/storage/preferences.ts'
+import { createWorkspaceManager } from './application/session/workspace.ts'
+import type { WorkspaceManager } from './application/session/ports.ts'
 import type { AvailableDevice, SelectedDevice } from './contracts/devices.ts'
 import type { SessionSnapshot } from './contracts/session.ts'
 export type { SessionSnapshot } from './contracts/session.ts'
@@ -81,7 +85,7 @@ type PreferencesValue = {
   configuration: string | null
 }
 
-type DeviceCommands = {
+export type DeviceCommands = {
   listDevices?: (ws: unknown) => unknown
   sdkRoot?: () => string | null
   execFile?: typeof execFileAsync
@@ -207,35 +211,42 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
   const launching = new Set<string>()
 
   let workspaceId: string | null = null
-  const preferences = new Map<string, PreferencesValue>()
+  const preferences = { get: (id: string) => workspaceManager.preference(id) }
+  const workspaceManager: WorkspaceManager = createWorkspaceManager({
+    host: createOrcaWorkspaceHost(orca),
+    preferences: createPreferencesStore(orca),
+    discover: discoverProjects,
+    onChange: () => { syncWorkspaceState(); onChange() }
+  })
   let discovery: Promise<{ found: string[]; names: Record<string, string> }> | null = null
   let projects: string[] = []
   let projectNames: Record<string, string> = {}
   const packageName = () => projects.includes(preferences.get(workspaceId ?? '')?.packageName ?? '') ? preferences.get(workspaceId ?? '')!.packageName : projects[0]
 
   async function focusedWorkspace(): Promise<FocusedWorkspace> {
-    const ws = await workspaceContext(orca)
-    if (ws.id !== workspaceId) throw new Error('Workspace changed. Try again.')
-    await discovery
-    if (ws.id !== workspaceId) throw new Error('Workspace changed. Try again.')
-    const name = packageName()
-    const path = name && ws.path ? join(ws.path, name) : ws.path
-    return { ...ws, workspaceRoot: ws.path, path, flutter: flutterCommand(path, ws.mode, ws.sdkPath), dart: dartCommand(path, ws.mode, ws.sdkPath) }
+    return await workspaceManager.focusedWorkspace()
   }
 
   async function context(rescan = false) {
-    const id = (await orca.host.call('workspace.readContext', {}))?.workspaceId ?? null
-    if (id !== workspaceId || rescan) focus(id, rescan)
-    await discovery
+    await workspaceManager.context(rescan)
+    syncWorkspaceState()
     return snapshot()
   }
 
   async function selectPackage(name: string, id: string) {
-    if (id !== workspaceId || !projects.includes(name)) throw new Error('Select a package in the current workspace.')
-    if (activeRun() || building(id)) throw new Error('Stop Flutter or the build before switching packages.')
+    await workspaceManager.selectPackage(name, id, () => Boolean(activeRun() || building(id)))
+    syncWorkspaceState()
     builds.delete(id)
-    await remember(id, { packageName: name, configuration: null })
     return snapshot()
+  }
+
+  function syncWorkspaceState() {
+    workspaceId = workspaceManager.id
+    projects = workspaceManager.projects
+    projectNames = workspaceManager.projectNames
+    const saved = workspaceManager.preference(workspaceId)
+    device = saved?.device ?? null
+    configuration = saved?.configuration ?? null
   }
   const activeRun = (id?: string | null) => {
     const run = runs.get(id ?? workspaceId ?? '')
@@ -268,56 +279,21 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
     killStale(await orca.storage.get('pids'))
     await orca.storage.set('pids', [])
     // Do not assign legacy global picks (including preLaunchTask) to an arbitrary project.
-    const saved = await orca.storage.get('workspacePreferences')
-    for (const [id, value] of Object.entries(saved ?? {})) {
-      const v = value as Record<string, unknown>
-      const d = v.device
-      preferences.set(id, {
-        packageName: typeof v.packageName === 'string' ? v.packageName : null,
-        device: d && typeof d === 'object' && d !== null && validDeviceId((d as { id: string }).id) && typeof (d as { name: unknown }).name === 'string' ? { id: (d as { id: string }).id, name: (d as { name: string }).name } : null,
-        configuration: typeof v.configuration === 'string' ? v.configuration : null
-      })
-    }
+    await workspaceManager.init()
+    syncWorkspaceState()
     await context(true)
   }
 
   function focus(id: string | null, force = false) {
-    if (id === workspaceId && !force) return
-    workspaceId = id
-    projects = []
-    projectNames = {}
-    const scan = async () => {
-      if (!id) return { found: [], names: {} }
-      const { workspaces = [] } = await orca.host.call('workspace.list', {})
-      const ws = workspaces.find((w: HostWorkspace) => w.id === id)
-      const root = ws?.hostId && ws.hostId !== 'local' ? null : ws?.path
-      const found = await flutterProjects(root as string | undefined)
-      return { found, names: root ? await flutterProjectNames(root as string, found) : {} }
-    }
-    const pending = scan().catch(() => ({ found: [], names: {} }))
-    discovery = pending
-    void pending.then(({ found, names }) => {
-      if (pending !== discovery) return
-      projects = found
-      projectNames = names
-      onChange()
-    })
-    device = preferences.get(id ?? '')?.device ?? null
-    configuration = preferences.get(id ?? '')?.configuration ?? null
-    onChange()
+    workspaceManager.focus(id, force)
+    syncWorkspaceState()
     void syncTooling()
   }
 
   async function remember(id: string, patch: Partial<PreferencesValue>) {
-    const value = { ...preferences.get(id), ...patch }
-    preferences.set(id, value as PreferencesValue)
-    if (workspaceId === id) {
-      device = value.device ?? null
-      configuration = value.configuration ?? null
-      onChange()
-      void syncTooling()
-    }
-    await orca.storage.set('workspacePreferences', Object.fromEntries(preferences))
+    await workspaceManager.remember(id, patch)
+    syncWorkspaceState()
+    if (workspaceId === id) void syncTooling()
   }
 
   async function runCommand({ tool, title, args, enter }: { tool: string; title: string; args: string; enter?: boolean }) {

@@ -4,7 +4,8 @@ import { serveAgent } from './src/agent.ts'
 import { watchRefreshRequests } from './src/refresh-bridge.ts'
 import { formatDart } from './src/format.ts'
 import { dartCommand } from './src/sdk.ts'
-import { createSession, sdkMode, TabUnavailable } from './src/session.ts'
+import { sdkMode, TabUnavailable } from './src/session.ts'
+import { createApplication } from './src/composition.ts'
 import { assertCommandInput, assertCommandOutput } from './src/presentation/worker/requests.ts'
 import type { CommandInput, CommandOutput, PanelCommandName } from './src/contracts/commands.ts'
 
@@ -50,7 +51,7 @@ const STATES: Record<string, { label: string; tone: 'neutral' | 'accent' | 'succ
 }
 
 export default async function activate(orca: OrcaAPI) {
-  const session = createSession(orca, changed, undefined, async (run) => {
+  const session = createApplication(orca, changed, { onLaunch: async (run) => {
     try {
       if (await orca.settings.get('agentBridge') === false || run.done) return
       await serveAgent(run)
@@ -60,7 +61,7 @@ export default async function activate(orca: OrcaAPI) {
     } catch (error) {
       orca.log(`Agent bridge: ${(error as Error).message}`)
     }
-  })
+  } })
   const statusItems = new Map<string, string>()
 
   function changed() {
