@@ -19,8 +19,10 @@ import {
 import { killStale, killTree, pageUrl, startTooling } from './dtd.ts'
 import { callExtension, cancelInspect, toggle as toggleVm, vmWsUrl, type VmClient } from './vm.ts'
 import { launchPlan, type LaunchConfig } from './launch-plan.ts'
+import { createConfigurationService } from './application/configuration/service.ts'
+import { createLaunchFiles } from './adapters/node/launch-files.ts'
 import { dartCommand, flutterCommand, sdkInvocation, SDK_MODES } from './sdk.ts'
-import { configuredDevice, launchConfigurations as parseLaunchConfigurations, shellQuote, updateLaunchDocument, type LaunchConfiguration } from './launch.ts'
+import { configuredDevice, shellQuote, type LaunchConfiguration } from './launch.ts'
 import { FlutterMachine, type MachinePlan } from './machine.ts'
 import { releaseChecks as signingChecks } from './adapters/node/signing.ts'
 import { createTestingService, type TestingService } from './application/testing/service.ts'
@@ -330,32 +332,12 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
     return parseDevices(stdout)
   }
 
-  // The Dart and Flutter entries of the workspace's .vscode/launch.json, with their preLaunchTask command.
-  function launchList(ws: { path: string | null }): LaunchConfiguration[] {
-    if (!ws.path) return []
-    const read = (file: string) => {
-      try {
-        return readFileSync(join(ws.path as string, '.vscode', file), 'utf8')
-      } catch {
-        return null
-      }
-    }
-    try {
-      return parseLaunchConfigurations(read('launch.json'), read('tasks.json'))
-    } catch (error) {
-      throw new Error(`Invalid .vscode/launch.json or tasks.json: ${(error as Error).message}`)
-    }
-  }
-
-  const launchFile = (ws: { path: string | null }) => join(ws.path as string, '.vscode', 'launch.json')
-  const readLaunch = (ws: { path: string | null }) => {
-    try {
-      return readFileSync(launchFile(ws), 'utf8')
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
-      throw error
-    }
-  }
+  const configurationService = createConfigurationService({
+    workspace: { current: async () => { const ws = await focusedWorkspace(); return { id: ws.id, path: ws.path } } },
+    files: createLaunchFiles(),
+    preferences: { selected: (id) => preferences.get(id)?.configuration ?? null, remember: async (id, value) => { await remember(id, { configuration: value }) } }
+  })
+  const launchList = (ws: { path: string | null }): LaunchConfiguration[] => configurationService.listFor(ws)
 
   testingService = createTestingService({
     workspace: {
@@ -404,79 +386,9 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
     onChange
   })
 
-  async function configurations() {
-    const ws = await focusedWorkspace()
-    const list = launchList(ws)
-    const selected = preferences.get(ws.id)?.configuration
-    const envOf = (value: unknown) => value && typeof value === 'object' && !Array.isArray(value)
-      ? Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([key, item]) => [key, String(item)]))
-      : {}
-    return {
-      workspaceId: ws.id,
-      configurations: list.map((c) => ({
-        name: c.name, program: c.program ?? null, preCommand: c.preCommand,
-        deviceId: configuredDevice(c) ?? null, flutterMode: c.flutterMode ?? null,
-        request: c.request ?? null, cwd: c.cwd ?? null, preLaunchTask: c.preLaunchTask ?? null,
-        toolArgs: Array.isArray(c.toolArgs) ? c.toolArgs : [], args: c.args,
-        env: envOf(c.env)
-      })),
-      selected: list.some((c) => c.name === selected) ? selected : null,
-      text: readLaunch(ws)
-    }
-  }
-
-  // Adds, replaces or removes one entry of the package's .vscode/launch.json. A dry run only returns the
-  // file the panel will show; the write follows once the person has seen it.
-  async function writeLaunchConfiguration(input: { workspaceId?: string; expected?: string | null; originalName?: string | null; configuration: LaunchConfiguration | null; remove?: boolean; dryRun?: boolean; acceptReformat?: boolean }) {
-    const ws = await focusedWorkspace()
-    if (!ws.path) throw new Error('Select a local Flutter project first.')
-    if (input?.workspaceId !== ws.id) throw new Error('Workspace changed. Try again.')
-    const file = launchFile(ws)
-    const current = readLaunch(ws)
-    if ((input.expected ?? null) !== current) throw new Error('.vscode/launch.json changed on disk. Reopen the editor to see the current file.')
-    let result: { text: string; jsonc: boolean; created: boolean; count: number }
-    try {
-      result = updateLaunchDocument(current, { originalName: input.originalName ?? null, configuration: input.configuration ?? null, remove: input.remove === true })
-    } catch (error) {
-      throw new Error(`Invalid launch configuration: ${(error as Error).message}`)
-    }
-    if (input.dryRun === true) {
-      const linked = current !== null && lstatSync(file).isSymbolicLink()
-      return { text: result.text, jsonc: result.jsonc, created: result.created, count: result.count, linked, linkTarget: linked ? realpathSync(file) : null }
-    }
-    if (result.jsonc && input.acceptReformat !== true) throw new Error('launch.json has comments or trailing commas. Show the changes, then write to remove them.')
-    const target = current === null ? file : realpathSync(file)
-    mkdirSync(dirname(target), { recursive: true })
-    const temporary = `${target}.${process.pid}.tmp`
-    try {
-      writeFileSync(temporary, result.text, { mode: 0o644 })
-      if (current !== null) chmodSync(temporary, statSync(target).mode & 0o777)
-      renameSync(temporary, target)
-    } catch (error) {
-      rmSync(temporary, { force: true })
-      throw error
-    }
-    if (input.remove === true) {
-      if (preferences.get(ws.id)?.configuration === input.originalName) await remember(ws.id, { configuration: null })
-      return { message: `Removed ${input.originalName} from launch.json`, ...await configurations() }
-    }
-    const name = input.configuration!.name.trim()
-    await remember(ws.id, { configuration: name })
-    return { message: `Saved ${name} to launch.json`, ...await configurations() }
-  }
-
-  async function selectConfiguration(name: string, expectedId?: string) {
-    const ws = await focusedWorkspace()
-    if (expectedId && expectedId !== ws.id) throw new Error('Workspace changed. Select the configuration again.')
-    if (!name) {
-      await remember(ws.id, { configuration: null })
-      return 'Default configuration'
-    }
-    const found = launchList(ws).find((c) => c.name === name)
-    if (!found) throw new Error(`Launch configuration not found: ${name}`)
-    await remember(ws.id, { configuration: found.name })
-    return `Configuration: ${found.name}${found.preCommand ? ` (runs \`${found.preCommand}\` before flutter run)` : ''}`
-  }
+  const configurations = () => configurationService.configurations()
+  const writeLaunchConfiguration = (input: Parameters<typeof configurationService.writeLaunchConfiguration>[0]) => configurationService.writeLaunchConfiguration(input)
+  const selectConfiguration = (name: string, expectedId?: string) => configurationService.selectConfiguration(name, expectedId)
 
   async function choose(ws: { id: string }, next: { id: string; name: string }) {
     await remember(ws.id, { device: { id: next.id, name: next.name } })
