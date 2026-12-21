@@ -44,7 +44,7 @@ export type WorkspaceManager = {
   snapshotState(): WorkspaceProjection
   init(): Promise<void>
   focus(id: string | null, force?: boolean): void
-  context(rescan?: boolean): Promise<unknown>
+  context(rescan?: boolean): Promise<void>
   focusedWorkspace(): Promise<WorkspaceContext & { workspaceRoot: string | null }>
   packageName(): string | undefined
   preference(id?: string | null): PreferencesValue | undefined

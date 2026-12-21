@@ -15,12 +15,16 @@ export function createWorkspaceManager(options: Options): WorkspaceManager {
   let projects: string[] = []
   let projectNames: Record<string, string> = {}
   let discovery: Promise<{ found: string[]; names: Record<string, string> }> | null = null
+  // A new focus/rescan or a package selection makes older in-flight context requests stale.
+  let focusGeneration = 0
+  let contextGeneration = 0
   const stored = new Map<string, PreferencesValue>()
 
-  const packageName = () => {
-    const selected = stored.get(workspaceId ?? '')?.packageName
-    return projects.includes(selected ?? '') ? selected ?? undefined : projects[0]
+  const packageFrom = (id: string | null, found: string[]) => {
+    const selected = stored.get(id ?? '')?.packageName
+    return found.includes(selected ?? '') ? selected ?? undefined : found[0]
   }
+  const packageName = () => packageFrom(workspaceId, projects)
 
   const manager: WorkspaceManager = {
     get id() { return workspaceId },
@@ -39,36 +43,54 @@ export function createWorkspaceManager(options: Options): WorkspaceManager {
     },
 
     async init() {
+      const generation = focusGeneration
       const saved = await options.preferences.load()
       for (const [id, value] of Object.entries(saved ?? {})) {
+        if (stored.has(id)) continue
         const item = value as Record<string, unknown>
         const device = item.device as Record<string, unknown> | null | undefined
-        stored.set(id, {
+        const loaded: PreferencesValue = {
           packageName: typeof item.packageName === 'string' ? item.packageName : null,
           device: device && validId(device.id) && typeof device.name === 'string'
             ? { id: device.id, name: device.name } as SelectedDevice : null,
           configuration: typeof item.configuration === 'string' ? item.configuration : null
-        })
+        }
+        stored.set(id, loaded)
+        if (id === workspaceId && loaded.packageName) contextGeneration += 1
+      }
+      if (generation !== focusGeneration) {
+        await discovery
+        return
       }
       const current = (await options.host.context())?.workspaceId ?? null
+      if (generation !== focusGeneration) {
+        await discovery
+        return
+      }
       manager.focus(current, true)
       await discovery
     },
 
     focus(id, force = false) {
       if (id === workspaceId && !force) return
+      focusGeneration += 1
+      contextGeneration += 1
+      const generation = focusGeneration
       workspaceId = id
       projects = []
       projectNames = {}
       const pending = (async () => {
         if (!id) return { found: [], names: {} }
         const current = await options.host.contextFor(id)
+        if (generation !== focusGeneration) return { found: [], names: {} }
         if (!current.path) return { found: [], names: {} }
-        return await options.discover(current.path)
+        const result = await options.discover(current.path)
+        if (generation !== focusGeneration) return { found: [], names: {} }
+        return result
       })().catch(() => ({ found: [], names: {} }))
       discovery = pending
       void pending.then(({ found, names }) => {
-        if (pending !== discovery) return
+        if (pending !== discovery || generation !== focusGeneration) return
         projects = found
         projectNames = names
         options.onChange()
@@ -77,19 +99,27 @@ export function createWorkspaceManager(options: Options): WorkspaceManager {
     },
 
     async context(rescan = false) {
+      const generation = focusGeneration
       const current = (await options.host.context())?.workspaceId ?? null
+      if (generation !== focusGeneration) {
+        await discovery
+        return
+      }
       if (current !== workspaceId || rescan) manager.focus(current, rescan)
       await discovery
     },
 
     async focusedWorkspace() {
+      const generation = contextGeneration
       const current = await options.host.context()
       if (!current?.workspaceId) throw new Error('Focus a workspace first')
-      if (current.workspaceId !== workspaceId) throw new Error('Workspace changed. Try again.')
-      await discovery
-      if (current.workspaceId !== workspaceId) throw new Error('Workspace changed. Try again.')
+      if (generation !== contextGeneration || current.workspaceId !== workspaceId) throw new Error('Workspace changed. Try again.')
+      const pending = discovery
+      const discovered = pending ? await pending : { found: [], names: {} }
+      if (generation !== contextGeneration || current.workspaceId !== workspaceId) throw new Error('Workspace changed. Try again.')
       const base = await options.host.contextFor(current.workspaceId)
-      const name = packageName()
+      if (generation !== contextGeneration || current.workspaceId !== workspaceId) throw new Error('Workspace changed. Try again.')
+      const name = packageFrom(current.workspaceId, discovered.found)
       const path = name && base.path ? `${base.path}/${name}` : base.path
       return { ...base, workspaceRoot: base.path, path }
     },
@@ -97,7 +127,9 @@ export function createWorkspaceManager(options: Options): WorkspaceManager {
     packageName,
     preference(id = workspaceId) { return stored.get(id ?? '') },
     async remember(id, patch) {
+      const previousPackage = stored.get(id)?.packageName ?? null
       const value = { packageName: null, device: null, configuration: null, ...stored.get(id), ...patch }
+      if (id === workspaceId && (value.packageName ?? null) !== previousPackage) contextGeneration += 1
       stored.set(id, value)
       await options.preferences.save(Object.fromEntries(stored))
       options.onChange()
