@@ -1,6 +1,6 @@
-import { set } from 'orca'
+import { read, set } from 'orca'
 import type { PanelClient } from '../shared/requests.ts'
-import type { ConfigEditorState } from '../configuration/state.ts'
+import { editing, type ConfigEditorState } from '../configuration/state.ts'
 import type { ConfigurationPreview, ConfigurationWriteResult, LaunchConfiguration } from '../../../contracts/configuration.ts'
 import { configuration, configs, workspace } from '../state/workspace.ts'
 import { launchText } from '../configuration/state.ts'
@@ -37,13 +37,17 @@ export function createConfigurationActions(rpc: PanelClient, workspaceId: () => 
     ...(state.removing ? { remove: true, configuration: null } : { configuration: configurationFromForm(state.form) }),
     dryRun, acceptReformat: !dryRun
   }, { timeoutMs: 30000 })
-  const execute = async <T>(work: () => Promise<T>): Promise<ConfigurationActionResult<T>> => {
+  const isCurrent = (state: ConfigEditorState, requestGeneration = state.generation): boolean => {
+    const current = read(editing)
+    return requestGeneration === generation() && state.generation === requestGeneration && current?.id === state.id && current.revision === state.revision
+  }
+  const execute = async <T>(state: ConfigEditorState, work: () => Promise<T>): Promise<ConfigurationActionResult<T>> => {
     const requestGeneration = generation()
     try {
       const value = await work()
-      return requestGeneration === generation() ? { status: 'success', value } : { status: 'stale' }
+      return isCurrent(state, requestGeneration) ? { status: 'success', value } : { status: 'stale' }
     } catch (error) {
-      if (requestGeneration === generation()) { if (fail) fail(error); else throw error; return { status: 'error' } }
+      if (isCurrent(state, requestGeneration)) { if (fail) fail(error); else throw error; return { status: 'error' } }
       return { status: 'stale' }
     }
   }
@@ -56,7 +60,7 @@ export function createConfigurationActions(rpc: PanelClient, workspaceId: () => 
     }),
     request,
     save: async (state: ConfigEditorState): Promise<ConfigurationActionResult<string | null>> => {
-      const result = await execute(() => request(state, false))
+      const result = await execute(state, () => request(state, false))
       if (result.status !== 'success') return result
       if (!isListing(result.value)) {
         if (fail) fail(new Error('Invalid configuration save result'))
@@ -67,7 +71,7 @@ export function createConfigurationActions(rpc: PanelClient, workspaceId: () => 
       return { status: 'success', value: result.value.message }
     },
     preview: async (state: ConfigEditorState): Promise<ConfigurationActionResult<ConfigurationPreview>> => {
-      const result = await execute(() => request(state, true))
+      const result = await execute(state, () => request(state, true))
       if (result.status !== 'success') return result
       if (!isPreview(result.value)) {
         if (fail) fail(new Error('Invalid configuration preview result'))

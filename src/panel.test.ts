@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
 import { hostError, mockHost, mount, test } from 'orca/testing'
 import * as panel from './panel'
+import { formFromEntry } from './domain/configuration/form.ts'
+import { openConfigurationEditor } from './presentation/panel/configuration/state.ts'
+import { requests } from './presentation/panel/state/workspace.ts'
 
 const snapshot = { workspaceId: 'app', projects: ['.'], packageName: '.', state: 'idle', session: null, device: null, configuration: null }
 const context = { workspaceId: 'app', branch: 'main', displayName: 'App', terminals: [] }
@@ -444,6 +447,36 @@ test('the configuration editor previews the resulting launch.json and writes onl
     assert.ok(ui.find({ text: 'Saved Staging to launch.json' }))
     assert.deepEqual(ui.errors, [])
     assert.deepEqual(ui.warnings, [])
+  } finally { ui.unmount() }
+})
+
+test('configuration responses cannot change a newly identified form or generation', async () => {
+  const entry = { name: 'Development', program: 'lib/main.dart', preCommand: null, deviceId: null, flutterMode: 'debug', request: 'launch', cwd: null, preLaunchTask: null, toolArgs: [], args: [], env: {} }
+  const text = '{ "configurations": [{ "type": "dart", "name": "Development" }] }'
+  const { host } = hostWith({
+    'flutter.devices': () => ({ ...snapshot, configuration: 'Development', devices: [] }),
+    'flutter.launchConfigurations': { workspaceId: 'app', configurations: [entry], selected: 'Development', text },
+    'flutter.writeLaunchConfiguration': (input: { dryRun?: boolean }) => {
+      if (!input.dryRun) {
+        requests.next()
+        openConfigurationEditor('Development', entry, formFromEntry, text, requests.get())
+      }
+      return input.dryRun
+        ? { text, jsonc: false, created: false, count: 1 }
+        : { message: 'old form', workspaceId: 'app', configurations: [], selected: null, text }
+    }
+  })
+  const ui = await mount(panel, { host })
+  try {
+    await ui.emit('workspace.changed', { context })
+    await ui.press({ type: 'IconButton', label: 'Edit configurations' })
+    await ui.type({ type: 'Input', label: 'Name' }, 'Changed', { replace: true })
+    await ui.press({ type: 'Button', text: 'Show changes' })
+    await ui.press({ type: 'Button', text: 'Write file' })
+    assert.equal(ui.find({ type: 'Input', label: 'Name' })?.props.value, 'Development')
+    assert.equal(ui.find({ text: 'old form' }), null)
+    assert.equal(ui.find({ type: 'Select', label: 'Configuration' })?.props.value, 'Development')
+    assert.deepEqual(ui.errors, [])
   } finally { ui.unmount() }
 })
 
