@@ -4,7 +4,7 @@ import type { ConfigEditorState } from '../configuration/state.ts'
 import type { LaunchConfiguration } from '../../../contracts/configuration.ts'
 import { configuration, configs, workspace } from '../state/workspace.ts'
 import { launchText } from '../configuration/state.ts'
-import { configurationFromForm } from '../configuration/form.ts'
+import { configurationFromForm } from '../../../domain/configuration/form.ts'
 
 type LaunchListing = { workspaceId?: string; configurations?: LaunchConfiguration[]; selected?: string | null; text?: string | null }
 

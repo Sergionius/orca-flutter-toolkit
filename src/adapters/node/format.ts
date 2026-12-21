@@ -1,4 +1,7 @@
 import { spawn } from 'node:child_process'
+import { dirname } from 'node:path'
+
+export const directoryOf = dirname
 
 export function formatDart(dart: string, text: string, cwd: string, timeoutMs = 1500): Promise<string | null> {
   return new Promise((done) => {

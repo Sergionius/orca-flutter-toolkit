@@ -1,1 +1,1 @@
-export { formatDart } from '../node/format.ts'
+export { directoryOf, formatDart } from '../node/format.ts'

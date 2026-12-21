@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import activate from '../main.ts'
 import { DEVTOOLS_PAGES } from './domain/devtools/pages.ts'
-import { exportedPanelEntrypoints, panelActionIds, panelRpcRequests, panelUsesSharedDevToolsPages } from './panel-source.test-support.ts'
+import { exportedPanelEntrypoints, panelActionIds, panelRpcRequests, panelUsesSharedConfigurationForm, panelUsesSharedDevToolsPages } from './panel-source.test-support.ts'
 
 const manifest = JSON.parse(readFileSync(new URL('../orca-plugin.json', import.meta.url), 'utf8'))
 
@@ -66,7 +66,8 @@ test('the panel keeps the public setup and component entrypoints', () => {
   assert.deepEqual(exportedPanelEntrypoints(), { setup: true, defaultComponent: true })
 })
 
-test('the panel DevTools pages use the shared declaration', () => {
+test('the panel uses shared pure declarations for forms and DevTools pages', () => {
+  assert.equal(panelUsesSharedConfigurationForm(), true)
   assert.equal(panelUsesSharedDevToolsPages(), true)
   assert.ok(DEVTOOLS_PAGES.length > 0)
 })

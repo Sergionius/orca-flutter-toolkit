@@ -1,6 +1,6 @@
 import { atom, set } from 'orca'
 import type { LaunchConfiguration } from '../../../contracts/configuration.ts'
-import type { ConfigForm } from './form.ts'
+import type { ConfigForm } from '../../../domain/configuration/form.ts'
 
 export type ConfigPreview = { text: string; jsonc: boolean; created: boolean; count: number; linked?: boolean; linkTarget?: string | null }
 export type ConfigEditorState = {

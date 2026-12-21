@@ -3,7 +3,7 @@ import { execSync } from 'node:child_process'
 import { join, resolve } from 'node:path'
 import { test } from 'node:test'
 import { pathToFileURL } from 'node:url'
-import { formatDart } from './adapters/node/format.ts'
+import { directoryOf, formatDart } from './adapters/flutter/format.ts'
 import { isInside, parseAnalyze } from './domain/projects/analysis.ts'
 import { parseDevices, validDeviceId } from './domain/devices/devices.ts'
 import { parseEmulators } from './domain/devices/emulators.ts'
@@ -71,6 +71,10 @@ const hasDart = (() => {
     return false
   }
 })()
+
+test('formatting integration resolves the saved file directory', () => {
+  assert.equal(directoryOf('/work/app/lib/main.dart'), '/work/app/lib')
+})
 
 test('formatDart formats through the real dart and leaves broken code alone', { skip: !hasDart }, async () => {
   // A long limit: this checks the output, not the speed (a cold `dart` start can take over the 1.5 s the save hook allows).

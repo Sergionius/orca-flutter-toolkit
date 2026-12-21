@@ -9,7 +9,7 @@ import { serveAgent } from './src/adapters/agent/server.ts'
 import { watchRefreshRequests } from './src/adapters/agent/refresh.ts'
 import { TabUnavailable } from './src/adapters/orca/tabs.ts'
 import { createSdkSettingsAdapter } from './src/adapters/orca/settings.ts'
-import { formatDart } from './src/adapters/flutter/format.ts'
+import { directoryOf, formatDart } from './src/adapters/flutter/format.ts'
 import { dartCommand } from './src/adapters/flutter/sdk.ts'
 
 export default async function activate(orca: OrcaAPI) {
@@ -38,6 +38,7 @@ export default async function activate(orca: OrcaAPI) {
   const sdkSettings = createSdkSettingsAdapter(orca)
   const clearEditorTimers = registerEditorSave(orca, session, {
     formatDart,
+    directoryOf,
     dartCommand,
     sdkMode: async () => await sdkSettings.sdkMode() ?? 'auto',
     sdkPath: sdkSettings.sdkPath

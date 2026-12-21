@@ -66,7 +66,13 @@ export function panelActionIds(): string[] {
 }
 
 export function panelUsesSharedDevToolsPages(): boolean {
-  return /SHARED_DEVTOOLS_PAGES/.test(panelSourceText())
+  return /DEVTOOLS_PAGES as SHARED_DEVTOOLS_PAGES/.test(panelSourceText())
+}
+
+export function panelUsesSharedConfigurationForm(): boolean {
+  const source = panelSourceText()
+  return /from ['"]\.\/domain\/configuration\/form\.ts['"]/.test(source) &&
+    !/presentation\/panel\/configuration\/form/.test(source)
 }
 
 export function exportedPanelEntrypoints(): { setup: boolean; defaultComponent: boolean } {

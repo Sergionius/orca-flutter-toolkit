@@ -1,4 +1,3 @@
-import { dirname } from 'node:path'
 import type { OrcaAPI } from '../../orca-ambient.ts'
 
 type EditorSession = {
@@ -9,6 +8,7 @@ type SaveEvent = { workspaceId: string | null; path: string; text: string; [key:
 
 export function registerEditorSave(orca: OrcaAPI, session: EditorSession, dependencies: {
   formatDart: (dart: string, text: string, cwd: string) => Promise<string | null>
+  directoryOf: (path: string) => string
   dartCommand: (dir: string | null, mode?: string, path?: string) => string
   sdkMode: () => Promise<string>
   sdkPath: () => Promise<string>
@@ -21,7 +21,7 @@ export function registerEditorSave(orca: OrcaAPI, session: EditorSession, depend
     const reload = session.reloadForSave(save)
     let result
     if (await orca.settings.get('formatOnSave') === true) {
-      const dir = dirname(save.path)
+      const dir = dependencies.directoryOf(save.path)
       const formatted = await dependencies.formatDart(
         dependencies.dartCommand(dir, await dependencies.sdkMode(), await dependencies.sdkPath()),
         save.text,
