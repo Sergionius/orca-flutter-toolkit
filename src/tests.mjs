@@ -46,7 +46,7 @@ export function testPlan({ files = null, name = null, failed = null, coverage = 
   if (device && !files?.some((f) => f.startsWith('integration_test/'))) throw new Error('A device is only used for integration_test files')
   if (name && (typeof name !== 'string' || /[\r\n\0]/.test(name))) throw new Error('Invalid test name')
   const coveragePath = '.dart_tool/flutter_toolkit/coverage.lcov'
-  const [file, ...prefix] = sdk.split(' ')
+  const { file, prefix } = typeof sdk === 'string' ? { file: sdk === 'fvm flutter' ? 'fvm' : sdk, prefix: sdk === 'fvm flutter' ? ['flutter'] : [] } : sdk
   const argv = [...prefix, 'test', '--machine']
   if (coverage) argv.push('--coverage', `--coverage-path=${coveragePath}`)
   if (failed?.length) argv.push('--name', failed.map(escapeRegex).join('|'))

@@ -62,6 +62,33 @@ test('panel keeps the run controls above tabs and only draws the selected tab', 
   } finally { ui.unmount() }
 })
 
+test('root package has a readable label and unsupported macOS is not offered as a runnable device', async () => {
+  const selected = { id: 'macos', name: 'macOS' }
+  const state = { ...snapshot, projects: ['.', 'packages/shared'], projectNames: { '.': 'panavto_app', 'packages/shared': 'shared_widgets' }, device: selected }
+  const { host } = hostWith({
+    'flutter.context': state,
+    'flutter.devices': { ...state, devices: [
+      { id: 'macos', name: 'macOS', platformType: 'macos' },
+      { id: 'ios', name: 'iPhone', platformType: 'ios' }
+    ] },
+    'flutter.project': { extensions: [], platforms: ['macos'] },
+    'flutter.selectDevice': { message: 'Device: iPhone' }
+  })
+  const ui = await mount(panel, { host })
+  try {
+    await ui.emit('workspace.changed', { context })
+    await ui.settled()
+    assert.deepEqual(ui.find({ type: 'Select', label: 'Package' })?.props.options?.map((o: { label: string }) => o.label), ['panavto_app', 'shared_widgets'])
+    const options = ui.find({ type: 'Select', label: 'Device' })?.props.options ?? []
+    assert.ok(!options.some((o: { value: string }) => o.value === 'macos'))
+    assert.ok(options.some((o: { value: string }) => o.value === 'ios'))
+    assert.equal(ui.find({ type: 'Select', label: 'Device' })?.props.value, '')
+    assert.equal(ui.find({ type: 'Button', text: 'Run' })?.props.disabled, true)
+    await ui.select({ type: 'Select', label: 'Device' }, 'ios')
+    assert.deepEqual(ui.errors, [])
+  } finally { ui.unmount() }
+})
+
 test('build tab sends the chosen artifact and cancels; other tabs stay reachable while it runs', async () => {
   const { host, calls } = hostWith({
     'flutter.build': (input: { target: string }) => ({ state: 'building', target: input.target, mode: 'release', logs: [] }),
@@ -246,11 +273,16 @@ test('settings tab shows and changes the plugin settings', async () => {
     assert.equal(ui.find({ type: 'Switch', label: 'Format Dart on save' })?.props.checked, true)
     assert.equal(ui.find({ type: 'Switch', label: 'Hot reload on save' })?.props.checked, true)
     assert.equal(ui.find({ type: 'Select', label: 'SDK command' })?.props.value, 'fvm')
+    assert.equal(ui.find({ type: 'Input', label: 'Flutter SDK path' })?.props.value, '')
+    await ui.type({ type: 'Input', label: 'Flutter SDK path' }, '/opt/flutter', { replace: true })
+    assert.equal(host.data().settings.flutterSdkPath, undefined, 'typing does not save partial SDK paths')
+    await ui.press({ type: 'Button', text: 'Save SDK path' })
     await ui.toggle({ type: 'Switch', label: 'Format Dart on save' })
     await ui.select({ type: 'Select', label: 'SDK command' }, 'flutter')
     await ui.settled()
     assert.equal(host.data().settings.formatOnSave, false)
     assert.equal(host.data().settings.sdkMode, 'flutter')
+    assert.equal(host.data().settings.flutterSdkPath, '/opt/flutter')
     assert.equal(ui.find({ type: 'Switch', label: 'Format Dart on save' })?.props.checked, false)
     assert.deepEqual(ui.errors, [])
     assert.deepEqual(ui.refusals, [])

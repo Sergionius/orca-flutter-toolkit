@@ -12,7 +12,7 @@ async function fixture(t) {
   const saved = new Map()
   const orca = {
     storage: { get: async (key) => saved.get(key), set: async (key, value) => saved.set(key, value) },
-    settings: { get: async () => 'flutter' },
+    settings: { get: async (key) => key === 'sdkMode' ? 'flutter' : undefined },
     host: { call: async (method) => ({
       'workspace.readContext': { workspaceId: 'A' }, 'workspace.list': { workspaces: [{ id: 'A', path: root }] }
     })[method] }

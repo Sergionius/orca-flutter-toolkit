@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { dartCommand, findFvmRoot, flutterCommand } from './sdk.mjs'
+import { dartCommand, findFvmRoot, flutterCommand, sdkInvocation, sdkRoot } from './sdk.mjs'
 
 function project(setup) {
   const root = mkdtempSync(join(tmpdir(), 'orca-flutter-'))
@@ -13,7 +13,7 @@ function project(setup) {
 
 test('plain project uses flutter', () => {
   const root = project(() => {})
-  assert.equal(flutterCommand(root), 'flutter')
+  assert.match(flutterCommand(root), /flutter'?$/)
   rmSync(root, { recursive: true })
 })
 
@@ -44,7 +44,7 @@ test('a monorepo package inherits the root pin', () => {
 })
 
 test('no directory falls back to flutter', () => {
-  assert.equal(flutterCommand(null), 'flutter')
+  assert.match(flutterCommand(null), /flutter'?$/)
 })
 
 test('sdkMode overrides the detection for flutter and dart', () => {
@@ -52,10 +52,30 @@ test('sdkMode overrides the detection for flutter and dart', () => {
   const pinned = project((r) => writeFileSync(join(r, '.fvmrc'), '{}'))
   assert.equal(flutterCommand(plain, 'fvm'), 'fvm flutter')
   assert.equal(dartCommand(plain, 'fvm'), 'fvm dart')
-  assert.equal(flutterCommand(pinned, 'flutter'), 'flutter')
-  assert.equal(dartCommand(pinned, 'flutter'), 'dart')
+  assert.match(flutterCommand(pinned, 'flutter'), /flutter'?$/)
+  assert.match(dartCommand(pinned, 'flutter'), /dart'?$/)
   assert.equal(dartCommand(pinned), 'fvm dart')
-  assert.equal(dartCommand(plain, 'auto'), 'dart')
+  assert.match(dartCommand(plain, 'auto'), /dart'?$/)
   rmSync(plain, { recursive: true })
   rmSync(pinned, { recursive: true })
+})
+
+test('GUI worker without Flutter on PATH finds a conventional local SDK and preserves spaces in argv', (t) => {
+  const home = project(() => {})
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const root = join(home, 'development', 'flutter')
+  mkdirSync(join(root, 'bin'), { recursive: true })
+  writeFileSync(join(root, 'bin', 'flutter'), '')
+  writeFileSync(join(root, 'bin', 'dart'), '')
+  assert.equal(sdkRoot('', { PATH: '/usr/bin' }, home), root)
+  assert.deepEqual(sdkInvocation('flutter', null, 'flutter', '', { PATH: '/usr/bin' }, home), { file: join(root, 'bin', 'flutter'), prefix: [] })
+  const spaced = join(home, 'SDK with spaces')
+  mkdirSync(join(spaced, 'bin'), { recursive: true })
+  writeFileSync(join(spaced, 'bin', 'flutter'), '')
+  writeFileSync(join(spaced, 'bin', 'dart'), '')
+  assert.deepEqual(sdkInvocation('dart', null, 'flutter', spaced, { PATH: '/usr/bin' }, home), { file: join(spaced, 'bin', 'dart'), prefix: [] })
+  assert.equal(sdkRoot('~/SDK with spaces', {}, home), spaced)
+  assert.throws(() => sdkRoot(join(home, 'wrong'), {}, home), /not a Flutter SDK/)
+  assert.throws(() => sdkRoot('relative/path', {}, home), /absolute/)
+  assert.throws(() => sdkInvocation('flutter', null, 'flutter', '', { PATH: '' }, join(home, 'none')), /Flutter SDK not found/)
 })

@@ -18,7 +18,7 @@ import {
 } from './run.mjs'
 import { killStale, killTree, pageUrl, startTooling } from './dtd.mjs'
 import { callExtension, cancelInspect, toggle as toggleVm, vmWsUrl } from './vm.mjs'
-import { dartCommand, flutterCommand, SDK_MODES } from './sdk.mjs'
+import { dartCommand, flutterCommand, sdkInvocation, SDK_MODES } from './sdk.mjs'
 import { configuredDevice, launchConfigurations as parseLaunchConfigurations, shellQuote, updateLaunchDocument } from './launch.mjs'
 import { FlutterMachine } from './machine.mjs'
 import { releaseChecks as signingChecks } from './signing.mjs'
@@ -35,7 +35,7 @@ import { fvmPin, parseSdkVersion } from './sdk-info.mjs'
 import { avdCreatePlan, installedImages } from './avd.mjs'
 import { launchPlan } from './launch-plan.mjs'
 import { buildPlan, LocalBuild } from './build.mjs'
-import { flutterProjects } from './projects.mjs'
+import { flutterProjects, flutterProjectNames } from './projects.mjs'
 
 const execAsync = promisify(exec)
 const execFileAsync = promisify(execFile)
@@ -133,7 +133,8 @@ async function workspaceContext(orca) {
   // shortcut: FVM is detected only on this machine; SSH and runtime workspaces use plain `flutter`. Revisit with remote support.
   const path = !ws?.hostId || ws.hostId === 'local' ? (ws?.path ?? null) : null
   const mode = await sdkMode(orca)
-  return { id: ctx.workspaceId, path, mode, flutter: flutterCommand(path, mode), dart: dartCommand(path, mode) }
+  const sdkPath = await orca.settings.get('flutterSdkPath') ?? ''
+  return { id: ctx.workspaceId, path, mode, sdkPath, flutter: flutterCommand(path, mode, sdkPath), dart: dartCommand(path, mode, sdkPath) }
 }
 
 // With enter: false the command is typed but not run, so the user can finish it (e.g. the project name).
@@ -167,6 +168,7 @@ export function createSession(orca, onChange, spawnFlutter = spawn, onLaunch = n
   const preferences = new Map()
   let discovery = null
   let projects = []
+  let projectNames = {}
   const packageName = () => projects.includes(preferences.get(workspaceId)?.packageName) ? preferences.get(workspaceId).packageName : projects[0]
 
   async function focusedWorkspace() {
@@ -176,7 +178,7 @@ export function createSession(orca, onChange, spawnFlutter = spawn, onLaunch = n
     if (ws.id !== workspaceId) throw new Error('Workspace changed. Try again.')
     const name = packageName()
     const path = name && ws.path ? join(ws.path, name) : ws.path
-    return { ...ws, workspaceRoot: ws.path, path, flutter: flutterCommand(path, ws.mode), dart: dartCommand(path, ws.mode) }
+    return { ...ws, workspaceRoot: ws.path, path, flutter: flutterCommand(path, ws.mode, ws.sdkPath), dart: dartCommand(path, ws.mode, ws.sdkPath) }
   }
 
   async function context(rescan = false) {
@@ -201,7 +203,7 @@ export function createSession(orca, onChange, spawnFlutter = spawn, onLaunch = n
     const run = activeRun()
     const output = runs.get(workspaceId)
     return {
-      workspaceId, projects, packageName: packageName() ?? null, device, configuration,
+      workspaceId, projects, projectNames, packageName: packageName() ?? null, device, configuration,
       build: builds.get(workspaceId)?.snapshot() ?? null,
       state: run?.state ?? 'idle', progress: run?.progress ?? '', error: output?.error ?? '',
       canRerun: lastKind.has(workspaceId),
@@ -240,17 +242,21 @@ export function createSession(orca, onChange, spawnFlutter = spawn, onLaunch = n
     if (id === workspaceId && !force) return
     workspaceId = id
     projects = []
+    projectNames = {}
     const scan = async () => {
-      if (!id) return []
+      if (!id) return { found: [], names: {} }
       const { workspaces = [] } = await orca.host.call('workspace.list', {})
       const ws = workspaces.find((w) => w.id === id)
-      return flutterProjects(ws?.hostId && ws.hostId !== 'local' ? null : ws?.path)
+      const root = ws?.hostId && ws.hostId !== 'local' ? null : ws?.path
+      const found = await flutterProjects(root)
+      return { found, names: root ? await flutterProjectNames(root, found) : {} }
     }
-    const pending = scan().catch(() => [])
+    const pending = scan().catch(() => ({ found: [], names: {} }))
     discovery = pending
-    void pending.then((found) => {
+    void pending.then(({ found, names }) => {
       if (pending !== discovery) return
       projects = found
+      projectNames = names
       onChange()
     })
     device = preferences.get(id)?.device ?? null
@@ -553,7 +559,7 @@ const STARTING = { state: 'starting', snapshot: () => ({ state: 'starting', sour
     if (!ws.path || !packageName() || ws.id !== input?.workspaceId || packageName() !== input.packageName) throw new Error('Project changed. Refresh and try again.')
     const current = testRuns.get(ws.id)
     if (current?.state === 'running' || current?.state === 'cancelling') throw new Error('Tests are already running in this workspace.')
-    const plan = testPlan({ ...input.scope, coverage: input.coverage === true, device: input.device ?? null, sdk: ws.flutter })
+    const plan = testPlan({ ...input.scope, coverage: input.coverage === true, device: input.device ?? null, sdk: sdkInvocation('flutter', ws.path, ws.mode, ws.sdkPath) })
     const run = new TestRun(plan, { root: ws.path, start: spawnFlutter, notify: () => {
       if (workspaceId === ws.id && testRuns.get(ws.id) === run) onChange()
     } })
@@ -674,7 +680,11 @@ const STARTING = { state: 'starting', snapshot: () => ({ state: 'starting', sour
       await remember(ws.id, { configuration: null })
       throw new Error('The saved launch configuration was removed. Select another one or run again for defaults.')
     }
-    const plan = launchPlan(chosen ?? { args: [] }, ws, kind, device, ws.mode)
+    const plan = launchPlan(chosen ?? { args: [] }, ws, kind, device, ws.mode, ws.sdkPath)
+    const hostPlatform = { macos: 'macos', chrome: 'web', linux: 'linux', windows: 'windows' }[plan.deviceId]
+    if (hostPlatform && !existsSync(join(ws.path, hostPlatform))) {
+      throw new Error(`${hostPlatform} is not enabled for this project. Select a supported device.`)
+    }
     if (plan.deviceId === device?.id) plan.device = device?.name
     if (plan.deviceId && [...runs.values()].some((r) => !r.done && r.deviceId === plan.deviceId && r.root === plan.cwd)) {
       throw new Error('This project is already running on that device.')

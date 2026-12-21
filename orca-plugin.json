@@ -4,7 +4,7 @@
   "execution": "trusted-worker",
   "id": "flutter-toolkit",
   "name": "Flutter Toolkit",
-  "version": "1.3.0",
+  "version": "1.3.1",
   "description": "Run Flutter apps per workspace, hot reload or restart, inspect with DevTools, build locally and connect coding agents.",
   "author": {
     "name": "Sergio Malkin (Sergionius)"
@@ -383,6 +383,13 @@
         "default": "auto"
       },
       {
+        "key": "flutterSdkPath",
+        "title": "Flutter SDK path",
+        "description": "Optional absolute path to the Flutter SDK root (containing bin/flutter). Used when not running through FVM. Empty: FLUTTER_ROOT, PATH, then common local installs.",
+        "type": "string",
+        "default": ""
+      },
+      {
         "key": "panelLanguage",
         "title": "Panel language",
         "description": "Language of the Flutter panel. Auto follows the Orca interface language.",
@@ -413,31 +420,6 @@
         "text": "Flutter: Idle",
         "icon": "layers",
         "tooltip": "Flutter run state"
-      }
-    ],
-    "newFiles": [
-      {
-        "id": "dart-file",
-        "title": "New Dart file",
-        "extension": ".dart"
-      },
-      {
-        "id": "stateless-widget",
-        "title": "New Flutter StatelessWidget",
-        "extension": ".dart",
-        "template": "templates/stateless_widget.dart"
-      },
-      {
-        "id": "stateful-widget",
-        "title": "New Flutter StatefulWidget",
-        "extension": ".dart",
-        "template": "templates/stateful_widget.dart"
-      },
-      {
-        "id": "animated-widget",
-        "title": "New Flutter widget with AnimationController",
-        "extension": ".dart",
-        "template": "templates/animated_widget.dart"
       }
     ],
     "syntaxes": [

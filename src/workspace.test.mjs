@@ -13,6 +13,7 @@ test('workspace switches isolate stored devices, launch selections, commands and
   const workspaces = ['A', 'B'].map((id) => ({ id, path: join(root, id) }))
   for (const { id, path } of workspaces) {
     mkdirSync(join(path, '.vscode'), { recursive: true })
+    if (id === 'B') mkdirSync(join(path, 'web'))
     writeFileSync(join(path, 'pubspec.yaml'), 'dependencies:\n  flutter:\n    sdk: flutter\n')
     writeFileSync(join(path, '.vscode/launch.json'), JSON.stringify({ configurations: [{ name: id, type: 'dart', args: ['--flavor', id] }] }))
   }
@@ -20,7 +21,7 @@ test('workspace switches isolate stored devices, launch selections, commands and
   const saved = new Map([['workspacePreferences', { A: { device: { id: 'ios', name: 'iPhone' } }, B: { device: { id: 'chrome', name: 'Chrome' } } }]])
   const orca = {
     storage: { get: async (key) => saved.get(key), set: async (key, value) => saved.set(key, value) },
-    settings: { get: async () => 'path' },
+    settings: { get: async (key) => key === 'sdkMode' ? 'path' : undefined },
     host: { call: async (method) => ({
       'workspace.readContext': { workspaceId }, 'workspace.list': { workspaces },
       'terminal.create': { terminalId: 'term' }, 'terminal.focus': {}

@@ -29,7 +29,7 @@ async function fixture(t, options = {}) {
   const children = []
   let workspaceId = 'A'
   const session = createSession({
-    storage: options.storage ?? { get: async () => null, set: async () => {} }, settings: { get: async () => 'flutter' },
+    storage: options.storage ?? { get: async () => null, set: async () => {} }, settings: { get: async (key) => key === 'sdkMode' ? 'flutter' : undefined },
     host: { call: async (method, input) => {
       if (method === 'workspace.readContext') return { workspaceId }
       if (method === 'workspace.list') return { workspaces: ['A', 'B'].map((id) => ({ id, path: root })) }
@@ -51,6 +51,13 @@ async function fixture(t, options = {}) {
 }
 
 const flush = () => new Promise((resolve) => setImmediate(resolve))
+
+test('Run refuses a selected macOS device when the project has no macos platform', async (t) => {
+  const { session } = await fixture(t, { deviceCommands: { listDevices: async () => [{ id: 'macos', name: 'macOS', platformType: 'macos' }] } })
+  await session.selectDevice('macos', 'A')
+  await assert.rejects(session.startRun(), /macos is not enabled/)
+  assert.equal(session.snapshot().state, 'idle')
+})
 
 test('the l10n audit reads only the focused package', async (t) => {
   const { session, root } = await fixture(t)

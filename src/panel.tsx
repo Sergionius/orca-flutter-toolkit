@@ -42,6 +42,7 @@ type Snapshot = {
   build?: Build | null
   workspaceId: string | null
   projects: string[]
+  projectNames?: Record<string, string>
   packageName: string | null
   device: { id: string; name: string } | null
   configuration: string | null
@@ -144,6 +145,7 @@ const editing = atom<Editor | null>(null)
 const tab = atom('run')
 const lang = atom<Language>('en')
 const settings = atom<Record<string, unknown> | null>(null)
+const sdkPathDraft = atom('')
 const problemLevel = atom('all')
 const tests = atom<TestSnapshot | null>(null)
 const testFiles = atom<string[]>([])
@@ -161,6 +163,7 @@ const pubAddDev = atom(false)
 let workspaceId: string | null = null
 let generation = 0
 const packages = atom<string[] | null>(null)
+const projectNames = atom<Record<string, string>>({})
 const activePackage = atom<string | null>(null)
 const devices = atom<Device[]>([])
 const emulators = atom<Emulator[]>([])
@@ -203,6 +206,7 @@ function fail(error: unknown): void {
 function apply(snapshot: Snapshot): void {
   if (snapshot.workspaceId !== workspaceId) return
   set(packages, snapshot.projects)
+  set(projectNames, snapshot.projectNames ?? {})
   set(activePackage, snapshot.packageName)
   set(selected, snapshot.device?.id ?? null)
   set(configuration, snapshot.configuration ?? null)
@@ -436,6 +440,7 @@ async function loadSettings() {
   try {
     const { settings: values } = await host.call('settings.get', {})
     set(settings, values)
+    set(sdkPathDraft, typeof values.flutterSdkPath === 'string' ? values.flutterSdkPath : '')
     set(lang, resolveLanguage(env.locale, values.panelLanguage))
   } catch (error) {
     set(settings, {})
@@ -470,6 +475,7 @@ async function loadWorkspace(rescan = false, name?: string) {
   set(pubSelected, null)
   set(localizations, null)
   set(packages, null)
+  set(projectNames, {})
   set(activePackage, null)
   set(configs, [])
   set(project, { platforms: [], extensions: [] })
@@ -526,13 +532,15 @@ function runTarget() {
   const t = useText()
   const configsList = read(configs)
   const config = configsList.find((c) => c.name === read(configuration))
-  const list = read(devices)
+  // Flutter lists host platforms even when this package has no matching platform folder.
+  // Keep the raw list for "Enable macos/web", but never offer those as runnable devices.
+  const list = read(devices).filter((d) => !read(project).platforms.includes(d.platformType))
   const current = read(session)
-  const target = config?.deviceId ?? read(selected)
+  const preferred = config?.deviceId ?? read(selected)
+  const target = list.some((d) => d.id === preferred) ? preferred : null
   const runMode = current?.mode || read(mode) || config?.flutterMode || 'debug'
   const choices = list.map((d) => ({ value: d.id, label: d.name }))
-  if (target && !list.some((d) => d.id === target)) choices.unshift({ value: target, label: t('{id} · unavailable', { id: target }) })
-  const needsDevice = !target && list.length > 1 && !current
+  const needsDevice = !current && !target
   const start = () => void act(runMode === 'profile' ? 'runProfile' : runMode === 'release' ? 'runRelease' : read(mode) ? 'runDebug' : 'run')
   return { config, configsList, choices, target, runMode, needsDevice, start }
 }
@@ -1331,6 +1339,10 @@ function SettingsTab() {
           { value: 'auto', label: t('Auto (FVM when pinned)') }, { value: 'fvm', label: t('Always FVM') }, { value: 'flutter', label: t('Never FVM') }
         ]} onChange={(v) => change('sdkMode', v)} />
       </Setting>
+      <Setting description={SETTING_DESCRIPTIONS.flutterSdkPath}>
+        <Input label={t(SETTING_TITLES.flutterSdkPath)} placeholder="/path/to/flutter" value={read(sdkPathDraft)} onChange={(v) => set(sdkPathDraft, v)} />
+        <Button size="sm" variant="outline" disabled={read(sdkPathDraft) === (typeof values.flutterSdkPath === 'string' ? values.flutterSdkPath : '')} onPress={() => change('flutterSdkPath', read(sdkPathDraft))}>{t('Save SDK path')}</Button>
+      </Setting>
       <Setting description={SETTING_DESCRIPTIONS.panelLanguage}>
         <Select label={t(SETTING_TITLES.panelLanguage)} value={language} options={[
           { value: 'auto', label: t('Auto') }, { value: 'en', label: t('English') }, { value: 'ru', label: t('Русский') }
@@ -1345,6 +1357,7 @@ const SETTING_TITLES: Record<string, string> = {
   hotReloadOnSave: 'Hot reload on save',
   formatOnSave: 'Format Dart on save',
   sdkMode: 'SDK command',
+  flutterSdkPath: 'Flutter SDK path',
   agentBridge: 'Local agent bridge',
   agentRefresh: 'Agent refresh requests',
   panelLanguage: 'Panel language'
@@ -1354,6 +1367,7 @@ const SETTING_DESCRIPTIONS: Record<string, string> = {
   hotReloadOnSave: 'Requests a confirmed hot reload in the matching debug workspace after an explicit Dart file save. Autosave does not trigger it.',
   formatOnSave: 'Runs dart format on a Dart file before an explicit save.',
   sdkMode: 'Auto uses fvm when the project pins a version (.fvmrc), fvm always uses it, flutter never does.',
+  flutterSdkPath: 'Optional SDK root with bin/flutter. Empty uses FLUTTER_ROOT, PATH, then common local installs. Ignored for FVM.',
   agentBridge: 'Allow local clients running as your user to read status and recent logs and request reload or restart. Applies on next launch.',
   agentRefresh: 'Respond to local .dart_tool/pi_flutter_refresh requests from Pi, Claude Code or Codex in managed debug sessions. Disable if VS Code handles this package. Requires the agent bridge.',
   panelLanguage: 'Auto follows the Orca interface language.'
@@ -1375,7 +1389,7 @@ export default function Panel() {
   )
   return (
     <Stack gap="md">
-      {roots.length > 1 ? <Select label={t('Package')} value={read(activePackage) ?? ''} options={roots.map((v) => ({ value: v, label: v }))} disabled={!!read(session) || building()} onChange={(v) => void loadWorkspace(false, v)} /> : null}
+      {roots.length > 1 && roots.every((v) => read(projectNames)[v]) ? <Select label={t('Package')} value={read(activePackage) ?? ''} options={roots.map((v) => ({ value: v, label: read(projectNames)[v] }))} disabled={!!read(session) || building()} onChange={(v) => void loadWorkspace(false, v)} /> : null}
       <Header />
       {side ? (
         <Row justify="between" align="center">

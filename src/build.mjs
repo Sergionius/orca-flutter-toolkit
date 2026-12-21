@@ -32,7 +32,7 @@ export function buildPlan(ws, config, target, mode, platform = process.platform,
   if (!wanted.modes.includes(mode)) throw new Error(`${target.toUpperCase()} builds take ${wanted.modes.join(' or ')} mode.`)
   if (wanted.hosts && !wanted.hosts.includes(platform)) throw new Error(`${target.toUpperCase()} builds need ${wanted.hosts.map((host) => ({ darwin: 'macOS', linux: 'Linux', win32: 'Windows' })[host]).join(', ')}.`)
   if (!exists(joinPath(ws.path, wanted.folder))) throw new Error(`Enable ${wanted.folder} for this project first: the ${wanted.folder}/ folder is missing.`)
-  const plan = launchPlan({ ...config, request: 'launch', deviceId: null }, ws, { args: `run --${mode}`, mode }, null, ws.mode)
+  const plan = launchPlan({ ...config, request: 'launch', deviceId: null }, ws, { args: `run --${mode}`, mode }, null, ws.mode, ws.sdkPath)
   const spec = targets[target]
   const args = plan.argv.slice(plan.argv.indexOf('--machine') + 1)
   const argv = [...(plan.file === 'fvm' ? ['flutter'] : []), 'build', spec.command, `--${mode}`]

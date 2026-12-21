@@ -165,7 +165,7 @@ export default async function activate(orca) {
     let result
     if ((await orca.settings.get('formatOnSave')) === true) {
       const dir = dirname(event.path)
-      const formatted = await formatDart(dartCommand(dir, await sdkMode(orca)), event.text, dir)
+      const formatted = await formatDart(dartCommand(dir, await sdkMode(orca), await orca.settings.get('flutterSdkPath') ?? ''), event.text, dir)
       if (formatted !== null && formatted !== event.text) result = next({ ...event, text: formatted })
     }
     if (reload && (await orca.settings.get('hotReloadOnSave')) !== false) {

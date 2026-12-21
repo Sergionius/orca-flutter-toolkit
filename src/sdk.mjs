@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { homedir } from 'node:os'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
 
 // FVM looks for .fvmrc (current) or .fvm/fvm_config.json (legacy) in the project and its parents.
 export function findFvmRoot(dir) {
@@ -14,12 +15,45 @@ export const SDK_MODES = ['auto', 'fvm', 'flutter']
 // mode: `auto` uses FVM only when the project pins it, `fvm` always, `flutter` never (the sdkMode setting).
 const useFvm = (dir, mode) => mode === 'fvm' || (mode !== 'flutter' && Boolean(dir && findFvmRoot(dir)))
 
-// `fvm flutter` runs the SDK pinned by the project; otherwise plain `flutter` from PATH.
-export function flutterCommand(dir, mode = 'auto') {
-  return useFvm(dir, mode) ? 'fvm flutter' : 'flutter'
+// A GUI-launched worker does not inherit the user's login-shell PATH. Prefer an explicit SDK,
+// then FLUTTER_ROOT, PATH, then a few conventional local installs.
+// A configured path is authoritative: a typo must not silently run another Flutter version.
+export function sdkRoot(path = '', env = process.env, home = homedir()) {
+  const checked = (value, label) => {
+    const expanded = value === '~' ? home : value.startsWith('~/') ? join(home, value.slice(2)) : value
+    if (!isAbsolute(expanded)) throw new Error(`${label} must be an absolute Flutter SDK directory.`)
+    const root = resolve(expanded)
+    if (!existsSync(join(root, 'bin', 'flutter')) || !existsSync(join(root, 'bin', 'dart'))) {
+      throw new Error(`${label} is not a Flutter SDK (expected bin/flutter and bin/dart): ${root}`)
+    }
+    return root
+  }
+  if (typeof path === 'string' && path.trim()) return checked(path.trim(), 'Flutter SDK path')
+  if (env.FLUTTER_ROOT) return checked(env.FLUTTER_ROOT, 'FLUTTER_ROOT')
+  // Preserve explicit PATH shims (including test runners) ahead of conventional guesses.
+  if (env.PATH?.split(process.platform === 'win32' ? ';' : ':').some((part) => existsSync(join(part, 'flutter')))) return null
+  for (const root of [join(home, 'development', 'flutter'), join(home, 'develop', 'flutter'), join(home, 'flutter')]) {
+    if (existsSync(join(root, 'bin', 'flutter')) && existsSync(join(root, 'bin', 'dart'))) return root
+  }
+  return null
 }
 
-// Same rule for `dart`, so build_runner, analyze and format run on the pinned SDK too.
-export function dartCommand(dir, mode = 'auto') {
-  return useFvm(dir, mode) ? 'fvm dart' : 'dart'
+export function sdkInvocation(tool, dir, mode = 'auto', path = '', env = process.env, home = homedir()) {
+  if (tool !== 'flutter' && tool !== 'dart') throw new Error('Unsupported SDK tool')
+  if (useFvm(dir, mode)) return { file: 'fvm', prefix: [tool] }
+  const root = sdkRoot(path, env, home)
+  if (root) return { file: join(root, 'bin', tool), prefix: [] }
+  if (env.PATH?.split(process.platform === 'win32' ? ';' : ':').some((part) => existsSync(join(part, tool)))) return { file: tool, prefix: [] }
+  throw new Error('Flutter SDK not found. Set Flutter SDK path in Flutter Toolkit settings (SDK root directory).')
+}
+
+const shellQuote = (value) => `'${value.replace(/'/g, `'\\''`)}'`
+export function flutterCommand(dir, mode = 'auto', path = '') {
+  const { file, prefix } = sdkInvocation('flutter', dir, mode, path)
+  return [file, ...prefix].map((part) => isAbsolute(part) ? shellQuote(part) : part).join(' ')
+}
+
+export function dartCommand(dir, mode = 'auto', path = '') {
+  const { file, prefix } = sdkInvocation('dart', dir, mode, path)
+  return [file, ...prefix].map((part) => isAbsolute(part) ? shellQuote(part) : part).join(' ')
 }
