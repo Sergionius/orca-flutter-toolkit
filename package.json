@@ -9,7 +9,9 @@
     "test:worker": "node scripts/worker-tests.mjs",
     "typecheck:worker": "tsc --noEmit -p tsconfig.json",
     "typecheck:panel": "tsc --noEmit -p tsconfig.panel.json",
-    "typecheck": "npm run typecheck:worker && npm run typecheck:panel"
+    "typecheck": "npm run typecheck:worker && npm run typecheck:panel",
+    "check:architecture": "node scripts/check-architecture.mjs",
+    "test:architecture": "node --test scripts/check-architecture.test.mjs"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
