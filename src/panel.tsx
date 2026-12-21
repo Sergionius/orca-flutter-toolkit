@@ -36,8 +36,8 @@ import {
 } from 'orca'
 import { resolveLanguage, translate, type Language } from './i18n'
 import { configurationFromForm, emptyForm, formFromEntry, type ConfigForm } from './config-form'
-import type { PluginRequestOptions } from 'orca'
 import type { AvailableDevice, AvailableEmulator } from './contracts/devices.ts'
+import { createPanelClient } from './presentation/panel/shared/requests.ts'
 import type { LaunchConfiguration } from './contracts/configuration.ts'
 import type { BuildSnapshot, BuildOption, BuildHistoryEntry } from './contracts/build.ts'
 import type { SessionSnapshot } from './contracts/session.ts'
@@ -45,12 +45,11 @@ import type { TestNode, TestSnapshot } from './contracts/testing.ts'
 import type { ProjectSnapshot, SigningCheck, SdkInfoSnapshot } from './contracts/quality.ts'
 import type { WidgetTreeNode, WidgetTreeSnapshot } from './contracts/devtools.ts'
 
-// The worker request names become a shared typed contract in Task 3. Until then, keep the
-// untyped transport at this boundary while preserving strict checking for the panel itself.
-const plugin = orcaPlugin as unknown as {
-  request(name: string, input?: unknown, options?: PluginRequestOptions): Promise<Record<string, any>>
-  on(event: string, handler: (payload: any) => void): { dispose(): void }
+const transport = orcaPlugin as unknown as Parameters<typeof createPanelClient>[0] & {
+  on(event: string, handler: (payload: unknown) => void): { dispose(): void }
 }
+const rpc = createPanelClient(transport)
+const plugin = { on: transport.on.bind(transport) }
 
 type Device = AvailableDevice
 type Emulator = AvailableEmulator
@@ -215,7 +214,7 @@ function panelAction(name: 'flutter.do' | 'flutter.openDevToolsPage', input: { i
   set(fallback, null)
   set(result, null)
   return guarded(async () => {
-    const reply = await plugin.request(name, { ...input, workspaceId }, { timeoutMs: 120000 })
+    const reply = await rpc.request(name, { ...input, workspaceId }, { timeoutMs: 120000 })
     if (request !== generation) return
     if (!reply.externalUrl) return reply.message
     set(fallback, { message: reply.message, externalUrl: reply.externalUrl })
@@ -234,8 +233,8 @@ async function selecting(action: () => Promise<void>) {
 async function refreshProject(): Promise<void> {
   const request = generation
   try {
-    const types = [...read(devices).map((d) => d.platformType), ...read(emulators).map((e) => e.platformType)].filter(Boolean)
-    const data = await plugin.request('flutter.project', { platformTypes: types }, { timeoutMs: 30000 })
+    const types = [...read(devices).map((d) => d.platformType), ...read(emulators).map((e) => e.platformType)].filter((type): type is string => Boolean(type))
+    const data = await rpc.request('flutter.project', { platformTypes: types }, { timeoutMs: 30000 })
     if (request === generation) set(project, data)
   } catch (error) {
     if (request === generation) fail(error)
@@ -245,7 +244,7 @@ async function refreshProject(): Promise<void> {
 async function refreshDevices(): Promise<void> {
   const request = generation
   try {
-    const { devices: list, ...snapshot } = await plugin.request('flutter.devices', {}, { timeoutMs: 60000 })
+    const { devices: list, ...snapshot } = await rpc.request('flutter.devices', {}, { timeoutMs: 60000 })
     if (request !== generation) return
     set(devices, list)
     apply(snapshot as Snapshot)
@@ -258,7 +257,7 @@ async function refreshDevices(): Promise<void> {
 async function refreshEmulators(): Promise<void> {
   const request = generation
   try {
-    const { emulators: list } = await plugin.request('flutter.emulators', {}, { timeoutMs: 60000 })
+    const { emulators: list } = await rpc.request('flutter.emulators', {}, { timeoutMs: 60000 })
     if (request !== generation) return
     set(emulators, list as Emulator[])
     void refreshProject()
@@ -278,7 +277,7 @@ function applyLaunch(found: LaunchListing): void {
 async function refreshConfigurations(): Promise<void> {
   const request = generation
   try {
-    const found = await plugin.request('flutter.launchConfigurations', {}, { timeoutMs: 30000 })
+    const found = await rpc.request('flutter.launchConfigurations', {}, { timeoutMs: 30000 })
     if (request !== generation) return
     applyLaunch(found)
   } catch (error) {
@@ -288,18 +287,18 @@ async function refreshConfigurations(): Promise<void> {
 
 const pickConfiguration = (name: string) =>
   guarded(async () => {
-    const message = (await plugin.request('flutter.selectConfiguration', { name, workspaceId }, { timeoutMs: 30000 })).message
+    const message = (await rpc.request('flutter.selectConfiguration', { name, workspaceId }, { timeoutMs: 30000 })).message
     void refreshConfigurations()
     return message
   })
 
 const pick = (id: string) =>
-  guarded(async () => (await plugin.request('flutter.selectDevice', { id, workspaceId }, { timeoutMs: 60000 })).message)
+  guarded(async () => (await rpc.request('flutter.selectDevice', { id, workspaceId }, { timeoutMs: 60000 })).message)
 
 // Starts the emulator or simulator, then looks for the new device while it boots.
 const launchEmulator = (id: string) =>
   guarded(async () => {
-    const message = (await plugin.request('flutter.launchEmulator', { id })).message
+    const message = (await rpc.request('flutter.launchEmulator', { id })).message
     const request = generation
     if (typeof setTimeout === 'function') for (const seconds of [15, 30, 60]) setTimeout(() => {
       if (request === generation && read(activePackage)) void refreshDevices()
@@ -308,7 +307,7 @@ const launchEmulator = (id: string) =>
   })
 
 const enablePlatform = (platform: string) =>
-  guarded(async () => (await plugin.request('flutter.enablePlatform', { platform })).message)
+  guarded(async () => (await rpc.request('flutter.enablePlatform', { platform })).message)
 
 // A DevTools page opens in a browser tab inside Orca, connected to the running app.
 const openDevTools = (page: string) => panelAction('flutter.openDevToolsPage', { page })
@@ -318,7 +317,7 @@ const analyze = () =>
     const t = useText()
     const request = generation
     set(problems, null)
-    const found = await plugin.request('flutter.analyze', {}, { timeoutMs: 120000 })
+    const found = await rpc.request('flutter.analyze', {}, { timeoutMs: 120000 })
     // The workspace or package changed meanwhile: its problems are not this panel's.
     if (request !== generation) return
     set(problems, found.problems)
@@ -330,7 +329,7 @@ const analyze = () =>
 async function refreshTests(): Promise<void> {
   const request = generation
   try {
-    const found = await plugin.request('flutter.tests', {}, { timeoutMs: 30000 })
+    const found = await rpc.request('flutter.tests', {}, { timeoutMs: 30000 })
     if (request !== generation || found.workspaceId !== workspaceId) return
     set(testFiles, found.files)
     if (found.run) set(tests, found.run)
@@ -347,13 +346,13 @@ const startTests = (scope: { files?: string[] | null } & Record<string, unknown>
   guarded(async () => {
     const device = scope.files?.some((file) => file.startsWith('integration_test/')) ? read(testDevice) : ''
     set(testExpanded, [])
-    await plugin.request('flutter.startTests', { workspaceId, packageName: read(activePackage), scope, coverage: read(coverageWanted), device: device || null }, { timeoutMs: 60000 })
+    await rpc.request('flutter.startTests', { workspaceId, packageName: read(activePackage), scope, coverage: read(coverageWanted), device: device || null }, { timeoutMs: 60000 })
     return null
   })
 
 const cancelTests = () =>
   guarded(async () => {
-    await plugin.request('flutter.cancelTests', { workspaceId }, { timeoutMs: 30000 })
+    await rpc.request('flutter.cancelTests', { workspaceId }, { timeoutMs: 30000 })
     return null
   })
 
@@ -363,7 +362,7 @@ async function loadPackages(): Promise<void> {
   set(pubLoading, true)
   try {
     // 120 s is the longest a panel request may wait; the worker stops earlier and reports why.
-    const found = await plugin.request('flutter.pubOutdated', {}, { timeoutMs: 120000 })
+    const found = await rpc.request('flutter.pubOutdated', {}, { timeoutMs: 120000 })
     if (request !== generation || found.workspaceId !== workspaceId) return
     set(pub, found)
   } catch (error) {
@@ -375,7 +374,8 @@ async function loadPackages(): Promise<void> {
 
 const pubAction = (action: 'add' | 'remove' | 'upgrade' | 'major', names: string[], dev = false) =>
   guarded(async () => {
-    const message = (await plugin.request('flutter.pub', { action, names, dev }, { timeoutMs: 30000 })).message
+    const reply = await rpc.request('flutter.pub', { action, names, dev }, { timeoutMs: 30000 })
+    const message = typeof reply === 'string' ? reply : reply.message
     for (const seconds of [6, 20]) setTimeout(() => { if (read(pub)) void loadPackages() }, seconds * 1000)
     return message
   })
@@ -384,7 +384,7 @@ const pubAction = (action: 'add' | 'remove' | 'upgrade' | 'major', names: string
 async function loadBuildOptions(): Promise<void> {
   const request = generation
   try {
-    const found = await plugin.request('flutter.buildOptions', {}, { timeoutMs: 30000 })
+    const found = await rpc.request('flutter.buildOptions', {}, { timeoutMs: 30000 })
     if (request !== generation || found.workspaceId !== workspaceId) return
     set(buildOptions, found.targets)
     set(buildHistory, found.history)
@@ -401,7 +401,7 @@ async function loadSigning(kind: string): Promise<void> {
   if (!target || read(signing)[target]) return
   const request = generation
   try {
-    const found = await plugin.request('flutter.releaseChecks', { target, workspaceId }, { timeoutMs: 30000 })
+    const found = await rpc.request('flutter.releaseChecks', { target, workspaceId }, { timeoutMs: 30000 })
     if (request !== generation || found.workspaceId !== workspaceId) return
     set(signing, { ...read(signing), [target]: found })
   } catch (error) {
@@ -410,7 +410,7 @@ async function loadSigning(kind: string): Promise<void> {
 }
 
 const openProblem = (file: string) =>
-  guarded(async () => (await plugin.request('flutter.openFile', { path: file })).message)
+  guarded(async () => (await rpc.request('flutter.openFile', { path: file })).message)
 
 async function loadSettings() {
   try {
@@ -460,7 +460,7 @@ async function loadWorkspace(rescan = false, name?: string) {
   set(result, null)
   set(fallback, null)
   try {
-    const data = name ? await plugin.request('flutter.selectPackage', { name, workspaceId }) : await plugin.request('flutter.context', { rescan })
+    const data = name ? await rpc.request('flutter.selectPackage', { name, workspaceId: workspaceId ?? '' }) : await rpc.request('flutter.context', { rescan })
     if (request !== generation) return
     // The worker's id is the one its snapshots and checks use; a folder workspace may not have given
     // the panel one, so it is taken from this fresh answer rather than from the event alone.
@@ -484,7 +484,7 @@ export function setup(ctx: { subscriptions: unknown[] }): void {
   workspaceId = null
   generation++
   void loadSettings()
-  ctx.subscriptions.push(plugin.on('flutter.state', apply))
+  ctx.subscriptions.push(plugin.on('flutter.state', (payload) => apply(payload as Snapshot)))
   ctx.subscriptions.push(on('workspace.changed', ({ context }) => {
     const id = context?.workspaceId ?? null
     if (id === workspaceId && id !== null) return
@@ -609,9 +609,9 @@ function ConfigEditor() {
   const { originalName, form, preview, removing } = state
   const change = (patch: Partial<Editor>) => set(editing, { ...state, ...patch })
   const field = (key: keyof ConfigForm) => (value: string) => change({ form: { ...form, [key]: value }, preview: null })
-  const request = (dryRun: boolean) => plugin.request('flutter.writeLaunchConfiguration', {
+  const request = (dryRun: boolean) => rpc.request('flutter.writeLaunchConfiguration', {
     workspaceId, expected: state.expected, originalName,
-    ...(removing ? { remove: true } : { configuration: configurationFromForm(form) }),
+    ...(removing ? { remove: true, configuration: null } : { configuration: configurationFromForm(form) }),
     dryRun, acceptReformat: !dryRun
   }, { timeoutMs: 30000 })
   const showChanges = () => void guarded(async () => {
@@ -622,10 +622,10 @@ function ConfigEditor() {
   const write = () => void guarded(async () => {
     const result = await request(false)
     // The file changed even if the editor closed meanwhile: the listing follows it either way.
-    applyLaunch(result)
+    applyLaunch(result as LaunchListing)
     if (read(editing) !== state) return
     set(editing, null)
-    return result.message
+    return (result as LaunchListing & { message: string }).message
   })
   return (
     <Stack gap="xs">
@@ -846,10 +846,10 @@ function BuildTab() {
       {releaseTarget(read(buildKind)) ? <Text muted size="xs">{t('These checks warn before a store release; they do not prove that the artifact can be published.')}</Text> : null}
       <Row gap="xs">
         <Button icon="hammer" disabled={locked || !read(buildOptions)} onPress={() => void guarded(async () => {
-          await plugin.request('flutter.build', { workspaceId, packageName: read(activePackage), configuration: read(configuration), target, mode: buildMode })
+          await rpc.request('flutter.build', { workspaceId, packageName: read(activePackage), configuration: read(configuration), target, mode: buildMode })
         })}>{t('Start build')}</Button>
         {building() ? <Button variant="outline" disabled={job?.state === 'cancelling'} onPress={() => void guarded(async () => {
-          await plugin.request('flutter.cancelBuild', { workspaceId })
+          await rpc.request('flutter.cancelBuild', { workspaceId })
         })}>{t('Cancel')}</Button> : null}
       </Row>
       {job?.directory ? <Text tone="success">{job.directory}</Text> : null}
@@ -867,8 +867,8 @@ function BuildTab() {
           </List>
           {history.filter((item) => item.directory && item.state === 'success').map((item) => (
             <Button key={`${item.target}:${item.mode}:${item.packageName}`} size="sm" variant="outline" onPress={() => void guarded(async () => {
-              const reply = await plugin.request('flutter.openBuildDirectory', { workspaceId, packageName: read(activePackage), target: item.target, mode: item.mode })
-              return reply.message
+              const reply = await rpc.request('flutter.openBuildDirectory', { workspaceId, packageName: read(activePackage), target: item.target, mode: item.mode })
+              return typeof reply === 'string' ? reply : reply.message
             })}>{t('Open build folder')}: {buildKindLabel(`${item.target}:${item.mode}`, t)}</Button>
           ))}
           <Text muted size="xs">{t('Selecting a past build does not start it. Repeat uses the current configuration.')}</Text>
@@ -894,7 +894,7 @@ function Devices() {
       <Collapsible title={t('Android system images')}>
         <Button size="sm" variant="outline" onPress={() => void guarded(async () => {
           const request = generation
-          const found = await plugin.request('flutter.androidImages', {}, { timeoutMs: 30000 })
+          const found = await rpc.request('flutter.androidImages', {}, { timeoutMs: 30000 })
           if (request === generation && found.workspaceId === workspaceId) {
             set(avdImages, found.images)
             if (!found.images.some((image: { id: string }) => image.id === read(avdImage))) set(avdImage, found.images[0]?.id ?? '')
@@ -908,8 +908,8 @@ function Devices() {
           <Input label={t('New emulator name')} value={read(avdName)} onChange={(v) => set(avdName, v)} />
           <Text muted size="xs">{t('The command is typed but not run. Review it and press Enter in the terminal to create the AVD; nothing is downloaded.')}</Text>
           <Button size="sm" disabled={!read(avdImage) || !/^[A-Za-z][A-Za-z0-9_-]{1,39}$/.test(read(avdName))} onPress={() => void guarded(async () => {
-            const reply = await plugin.request('flutter.prepareAvd', { workspaceId, name: read(avdName), image: read(avdImage) })
-            return reply.message
+            const reply = await rpc.request('flutter.prepareAvd', { workspaceId, name: read(avdName), image: read(avdImage) })
+            return typeof reply === 'string' ? reply : reply.message
           })}>{t('Prepare AVD creation')}</Button>
         </Stack> : null}
       </Collapsible>
@@ -925,7 +925,7 @@ function Devices() {
           const id = read(selected)
           const preset = read(gpsPreset)
           if (!id || !preset) return
-          await plugin.request('flutter.setGps', { workspaceId, id, preset })
+          await rpc.request('flutter.setGps', { workspaceId, id, preset })
           set(gpsPreset, null)
         })}>{t('Set GPS on selected emulator')}</Button>
       </Collapsible> : null}
@@ -990,7 +990,7 @@ function DevToolsTab() {
         <Text muted size="xs">{t('Read-only summary from the running app. Opening a node shows its source.')}</Text>
         <Button size="sm" variant="outline" disabled={!running} onPress={() => void guarded(async () => {
           const request = generation
-          const found = await plugin.request('flutter.widgetTree', { workspaceId }, { timeoutMs: 60000 })
+          const found = await rpc.request('flutter.widgetTree', { workspaceId }, { timeoutMs: 60000 })
           if (request === generation && found.workspaceId === workspaceId) {
             set(widgetTree, found)
             set(widgetExpanded, found.root ? widgetGroupKeys(found.root) : [])
@@ -1145,16 +1145,19 @@ function ToolsTab() {
   const startStream = () => void guarded(async () => {
     const id = read(selected)
     if (!id) return
-    return (await plugin.request('flutter.startLogStream', { workspaceId, id }, { timeoutMs: 60000 })).message
+    const reply = await rpc.request('flutter.startLogStream', { workspaceId, id }, { timeoutMs: 60000 })
+    return typeof reply === 'string' ? reply : reply.message
   })
-  const stopStream = () => void guarded(async () =>
-    (await plugin.request('flutter.stopLogStream', { workspaceId }, { timeoutMs: 30000 })).message)
+  const stopStream = () => void guarded(async () => {
+    const reply = await rpc.request('flutter.stopLogStream', { workspaceId }, { timeoutMs: 30000 })
+    return typeof reply === 'string' ? reply : reply.message
+  })
   return (
     <Stack gap="xs">
       <Collapsible title={t('SDK info')}>
         <Button size="sm" variant="outline" onPress={() => void guarded(async () => {
           const request = generation
-          const found = await plugin.request('flutter.sdkInfo', {}, { timeoutMs: 90000 })
+          const found = await rpc.request('flutter.sdkInfo', {}, { timeoutMs: 90000 })
           if (request === generation && found.workspaceId === workspaceId) set(sdkInfoData, found)
         })}>{t('Show SDK info')}</Button>
         {(() => { const info = read(sdkInfoData); if (!info || info.workspaceId !== workspaceId) return null
@@ -1184,7 +1187,7 @@ function ToolsTab() {
         <Button disabled={!canReadLogs} onPress={() => void guarded(async () => {
           const request = generation
           const id = read(selected)
-          const found = await plugin.request('flutter.deviceLogs', { workspaceId, id }, { timeoutMs: 20000 })
+          const found = await rpc.request('flutter.deviceLogs', { workspaceId, id: id ?? '' }, { timeoutMs: 20000 })
           if (request === generation && found.workspaceId === workspaceId && found.id === read(selected)) set(nativeLogs, found)
         })}>{t('Read native errors')}</Button>
         {logs && logs.id === read(selected) ? <Stack gap="none">
@@ -1202,7 +1205,7 @@ function ToolsTab() {
       <Collapsible title={t('Localizations')}>
         <Button onPress={() => void guarded(async () => {
           const request = generation
-          const found = await plugin.request('flutter.localizations', {}, { timeoutMs: 30000 })
+          const found = await rpc.request('flutter.localizations', {}, { timeoutMs: 30000 })
           if (request === generation && found.workspaceId === workspaceId && found.packageName === read(activePackage)) set(localizations, found)
         })}>{t('Audit ARB files')}</Button>
         {audit?.notice ? <Text muted size="xs">{audit.notice}</Text> : null}

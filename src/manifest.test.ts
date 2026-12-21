@@ -51,7 +51,7 @@ test('the worker handles every hook the manifest declares', async () => {
 test('the panel only calls requests the worker handles', async () => {
   const { panels } = await load()
   const source = panelSources()
-  const requested = [...source.matchAll(/plugin\.request\('([^']+)'/g)].map((m) => m[1])
+  const requested = [...source.matchAll(/(?:rpc|plugin)\.request\('([^']+)'/g)].map((m) => m[1])
   assert.ok(requested.length > 0)
   for (const name of new Set(requested)) assert.ok(panels.includes(name), name)
 })
