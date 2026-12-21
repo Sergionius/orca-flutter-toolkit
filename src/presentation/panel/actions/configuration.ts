@@ -1,14 +1,26 @@
 import { set } from 'orca'
 import type { PanelClient } from '../shared/requests.ts'
 import type { ConfigEditorState } from '../configuration/state.ts'
-import type { LaunchConfiguration } from '../../../contracts/configuration.ts'
+import type { ConfigurationPreview, ConfigurationWriteResult, LaunchConfiguration } from '../../../contracts/configuration.ts'
 import { configuration, configs, workspace } from '../state/workspace.ts'
 import { launchText } from '../configuration/state.ts'
 import { configurationFromForm } from '../../../domain/configuration/form.ts'
 
 type LaunchListing = { workspaceId?: string; configurations?: LaunchConfiguration[]; selected?: string | null; text?: string | null }
+export type ConfigurationActionResult<T> =
+  | { status: 'success'; value: T }
+  | { status: 'error' }
+  | { status: 'stale' }
 
-export function createConfigurationActions(rpc: PanelClient, workspaceId: () => string | null, guarded: (work: () => Promise<string | void | null>) => Promise<void>, generation: () => number, fail?: (error: unknown) => void) {
+function isPreview(value: ConfigurationWriteResult): value is ConfigurationPreview {
+  return 'jsonc' in value && 'created' in value && 'count' in value && typeof value.text === 'string' && typeof value.jsonc === 'boolean' && typeof value.created === 'boolean' && typeof value.count === 'number'
+}
+
+function isListing(value: ConfigurationWriteResult): value is LaunchListing & { message: string | null } {
+  return !isPreview(value) && Array.isArray(value.configurations) && Object.hasOwn(value, 'selected') && typeof value.text === 'string' && Object.hasOwn(value, 'message')
+}
+
+export function createConfigurationActions(rpc: PanelClient, workspaceId: () => string | null, guarded: (work: () => Promise<string | void | null>) => Promise<void>, generation: () => number, fail?: (error: unknown) => void, succeed?: (message: string | null) => void) {
   const applyListing = (found: LaunchListing): void => {
     if (found.workspaceId && found.workspaceId !== workspaceId()) return
     set(configs, found.configurations ?? []); set(configuration, found.selected ?? null); set(launchText, found.text ?? null)
@@ -20,11 +32,21 @@ export function createConfigurationActions(rpc: PanelClient, workspaceId: () => 
       if (request === generation()) applyListing(found)
     } catch (error) { if (request === generation()) { if (fail) fail(error); else throw error } }
   }
-  const request = (state: ConfigEditorState, dryRun: boolean) => rpc.request('flutter.writeLaunchConfiguration', {
+  const request = (state: ConfigEditorState, dryRun: boolean): Promise<ConfigurationWriteResult> => rpc.request('flutter.writeLaunchConfiguration', {
     workspaceId: workspaceId(), expected: state.expected, originalName: state.originalName,
     ...(state.removing ? { remove: true, configuration: null } : { configuration: configurationFromForm(state.form) }),
     dryRun, acceptReformat: !dryRun
   }, { timeoutMs: 30000 })
+  const execute = async <T>(work: () => Promise<T>): Promise<ConfigurationActionResult<T>> => {
+    const requestGeneration = generation()
+    try {
+      const value = await work()
+      return requestGeneration === generation() ? { status: 'success', value } : { status: 'stale' }
+    } catch (error) {
+      if (requestGeneration === generation()) { if (fail) fail(error); else throw error; return { status: 'error' } }
+      return { status: 'stale' }
+    }
+  }
   return {
     refresh,
     applyListing,
@@ -33,8 +55,26 @@ export function createConfigurationActions(rpc: PanelClient, workspaceId: () => 
       void refresh(); return message
     }),
     request,
-    save: (state: ConfigEditorState) => guarded(async () => { const result = await request(state, false); applyListing(result); return (result as { message: string }).message }),
-    preview: (state: ConfigEditorState) => guarded(async () => { await request(state, true); return null })
+    save: async (state: ConfigEditorState): Promise<ConfigurationActionResult<string | null>> => {
+      const result = await execute(() => request(state, false))
+      if (result.status !== 'success') return result
+      if (!isListing(result.value)) {
+        if (fail) fail(new Error('Invalid configuration save result'))
+        return { status: 'error' }
+      }
+      applyListing(result.value)
+      succeed?.(result.value.message)
+      return { status: 'success', value: result.value.message }
+    },
+    preview: async (state: ConfigEditorState): Promise<ConfigurationActionResult<ConfigurationPreview>> => {
+      const result = await execute(() => request(state, true))
+      if (result.status !== 'success') return result
+      if (!isPreview(result.value)) {
+        if (fail) fail(new Error('Invalid configuration preview result'))
+        return { status: 'error' }
+      }
+      return { status: 'success', value: result.value }
+    }
   }
 }
 

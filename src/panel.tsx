@@ -44,7 +44,6 @@ import { PackagesView as PanelPackagesView } from './presentation/panel/componen
 import { LocalizationsView } from './presentation/panel/components/LocalizationsView.tsx'
 import type { AvailableDevice, AvailableEmulator } from './contracts/devices.ts'
 import { createPanelClient } from './presentation/panel/shared/requests.ts'
-import type { LaunchConfiguration } from './contracts/configuration.ts'
 import type { BuildSnapshot, BuildOption, BuildHistoryEntry } from './contracts/build.ts'
 import type { SessionSnapshot } from './contracts/session.ts'
 import type { ProjectSnapshot } from './contracts/quality.ts'
@@ -59,7 +58,6 @@ type Device = AvailableDevice
 type Emulator = AvailableEmulator
 type Build = BuildSnapshot
 type Snapshot = SessionSnapshot
-type LaunchListing = { workspaceId?: string; configurations?: LaunchConfiguration[]; selected?: string | null; text?: string | null }
 type Project = ProjectSnapshot
 
 const building = () => ['building', 'cancelling'].includes(read(build)?.state ?? '')
@@ -86,7 +84,7 @@ const deviceActions = createDeviceActions(rpc, {
   generation: requests.get, onSnapshot: (snapshot, list) => apply(snapshot as Snapshot, list as Device[]),
   refreshProject: projectActions.refreshProject, fail, guarded
 })
-const configurationActions = createConfigurationActions(rpc, workspace.get, guarded, requests.get, fail)
+const configurationActions = createConfigurationActions(rpc, workspace.get, guarded, requests.get, fail, (message) => set(result, message ? { tone: 'success', text: message } : null))
 const runActions = createRunActions(rpc, workspace.get, guarded, configurationActions.refresh, deviceActions.refreshDevices)
 const testingActions = createTestingActions(rpc, workspace.get, requests.get, guarded, fail)
 const resetPanelState = () => {

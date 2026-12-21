@@ -19,6 +19,17 @@ export type ConfigurationList = {
   text?: string | null
 }
 
+export type ConfigurationPreview = {
+  text: string
+  jsonc: boolean
+  created: boolean
+  count: number
+  linked?: boolean
+  linkTarget?: string | null
+}
+
+export type ConfigurationWriteResult = (ConfigurationList & { message: string | null }) | ConfigurationPreview
+
 export type EditableConfiguration = {
   originalName: string | null
   configuration: LaunchConfiguration | null

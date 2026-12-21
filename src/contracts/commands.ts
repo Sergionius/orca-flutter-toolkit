@@ -1,5 +1,5 @@
 import type { BuildHistoryEntry, BuildOption } from './build.ts'
-import type { ConfigurationList, EditableConfiguration, LaunchConfiguration } from './configuration.ts'
+import type { ConfigurationList, ConfigurationWriteResult, EditableConfiguration, LaunchConfiguration } from './configuration.ts'
 import type { AvailableDevice, AvailableEmulator } from './devices.ts'
 import type { ProjectSnapshot, SdkInfoSnapshot, SigningCheck } from './quality.ts'
 import type { SessionSnapshot } from './session.ts'
@@ -43,7 +43,7 @@ export type CommandMap = {
   'flutter.devices': { input: Record<string, never>; output: SessionSnapshot & { devices: AvailableDevice[] } }
   'flutter.launchConfigurations': { input: Record<string, never>; output: ConfigurationList }
   'flutter.selectConfiguration': { input: { name: string; workspaceId?: string | null }; output: MessageResult }
-  'flutter.writeLaunchConfiguration': { input: EditableCommandConfiguration & { workspaceId?: string | null }; output: ConfigurationList & MessageResult | { text: string; jsonc: boolean; created: boolean; count: number; linked?: boolean; linkTarget?: string | null } }
+  'flutter.writeLaunchConfiguration': { input: EditableCommandConfiguration & { workspaceId?: string | null }; output: ConfigurationWriteResult }
   'flutter.selectDevice': { input: { id: string; workspaceId?: string | null }; output: MessageResult }
   'flutter.emulators': { input: Record<string, never>; output: { emulators: AvailableEmulator[] } }
   'flutter.androidImages': { input: Record<string, never>; output: AndroidImagesResult }
