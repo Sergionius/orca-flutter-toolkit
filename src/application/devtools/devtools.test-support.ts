@@ -82,6 +82,7 @@ export function createDevToolsFixture(options: DevToolsFixtureOptions = {}): Dev
   let openTabError = options.openTabError
   let toolingGate: Deferred<FakeTooling> | null = null
   let previewGate: Deferred<FakePreview> | null = null
+  const previewGates = new Map<string, Deferred<FakePreview>>()
   let currentRun: ReturnType<DevToolsPorts['currentRun']> = null
   let toolingSequence = 0
   let previewSequence = 0
@@ -95,6 +96,7 @@ export function createDevToolsFixture(options: DevToolsFixtureOptions = {}): Dev
 
   const toolingById = new Map<string, FakeTooling>()
   const previewById = new Map<string, FakePreview>()
+  const previewRunning = new Map<string, boolean>()
 
   const startTooling = async (input: { id: string; root: string; workspaceRoot: string | null; dart: string }): Promise<Tooling> => {
     const id = `tooling-${++toolingSequence}`
@@ -138,16 +140,20 @@ export function createDevToolsFixture(options: DevToolsFixtureOptions = {}): Dev
       root: input.workspace.path,
       get running() { return running },
       stop: () => {
+        if (!previewRunning.get(id)) return
         running = false
+        previewRunning.set(id, false)
         previewStops.set(id, (previewStops.get(id) ?? 0) + 1)
       }
     }
     previewStarts.push(value)
+    previewRunning.set(id, true)
     previewToolingIds.set(id, value.toolingId)
     previewById.set(id, value)
     if (options.previewStart === 'controlled') {
       const gate = deferred<FakePreview>()
       previewGate = gate
+      previewGates.set(id, gate)
       return gate.promise
     }
     return value
@@ -195,7 +201,11 @@ export function createDevToolsFixture(options: DevToolsFixtureOptions = {}): Dev
     get previewGate() { return previewGate },
     resolveTooling: (value) => { toolingGate?.resolve(value); toolingGate = null },
     rejectTooling: (error = new Error('tooling failed')) => { toolingGate?.reject(error); toolingGate = null },
-    resolvePreview: (value) => { previewGate?.resolve(value); previewGate = null },
+    resolvePreview: (value) => {
+      previewGates.get(value.id)?.resolve(value)
+      previewGates.delete(value.id)
+      if (previewGate && !previewGates.size) previewGate = null
+    },
     rejectPreview: (error = new Error('preview failed')) => { previewGate?.reject(error); previewGate = null },
     setClientOpen: (id, value) => {
       const resource = toolingById.get(id)
@@ -207,6 +217,7 @@ export function createDevToolsFixture(options: DevToolsFixtureOptions = {}): Dev
       const resource = previewById.get(id)
       if (!resource) throw new Error(`Unknown preview ${id}`)
       let running = value
+      previewRunning.set(id, value)
       Object.defineProperty(resource, 'running', { configurable: true, get: () => running })
     },
     setOpenTabError: (error) => { openTabError = error },

@@ -21,8 +21,14 @@ export function createDevToolsService(ports: DevToolsPorts): DevToolsService {
   let tooling: Promise<Tooling> | null = null
   let toolingGeneration = 0
   let toolingKey = ''
-  let preview: Promise<Awaited<ReturnType<DevToolsPorts['preview']>>> | null = null
-  let previewKey = ''
+  type PreviewRequest = {
+    key: string
+    request: Promise<Awaited<ReturnType<DevToolsPorts['preview']>>>
+    openAttempts: number
+    opened: boolean
+    released: boolean
+  }
+  let preview: PreviewRequest | null = null
   let announced = ''
   let previousSession: DebugSession | undefined
   let syncGeneration = 0
@@ -94,9 +100,66 @@ export function createDevToolsService(ports: DevToolsPorts): DevToolsService {
     if (generation !== syncGeneration) return
   }
 
+  const releasePreview = (entry: PreviewRequest | null) => {
+    if (!entry || entry.released) return
+    entry.released = true
+    if (preview === entry) preview = null
+    void entry.request.then((value) => value.stop()).catch(() => {})
+  }
+
+  const widgetPreview = async () => {
+    const ws = await ports.workspace()
+    if (!ws.path) throw new Error('Widget preview needs a local workspace')
+    const t = await ensureTooling()
+    if (t.workspaceId !== ws.id || t.root !== ws.path) throw new Error('Workspace changed while starting Widget Preview')
+    const key = `${ws.id}:${ws.path}`
+    if (preview && preview.key !== key) releasePreview(preview)
+    const existing = preview && preview.key === key ? preview : null
+    const entry = existing ?? (() => {
+      const request: PreviewRequest = {
+        key,
+        request: Promise.resolve(undefined as never),
+        openAttempts: 1,
+        opened: false,
+        released: false
+      }
+      request.request = ports.preview({
+        workspace: { id: ws.id, path: ws.path, workspaceRoot: ws.workspaceRoot, flutter: ws.flutter },
+        tooling: t
+      }).catch((error) => {
+        if (preview === request) preview = null
+        throw error
+      })
+      preview = request
+      return request
+    })()
+    if (existing) entry.openAttempts++
+    const value = await entry.request
+    if (entry.released || preview !== entry || disposed) {
+      releasePreview(entry)
+      throw new Error('Workspace changed while starting Widget Preview')
+    }
+    if (!value.running) {
+      releasePreview(entry)
+      return widgetPreview()
+    }
+    try {
+      await ports.openTab(value.url, { worktree: ws.workspaceRoot, title: 'Flutter Widget Preview' })
+      entry.opened = true
+      return 'Opened the widget preview'
+    } catch (error) {
+      if (!entry.opened) {
+        entry.openAttempts--
+        if (entry.openAttempts === 0) releasePreview(entry)
+      }
+      throw error
+    }
+  }
+
   return {
     ensureTooling,
     syncTooling,
+    widgetPreview,
     async openSidebar() {
       const t = await ensureTooling()
       await ports.openTab(ports.pageUrl(t.baseUrl, 'editorSidebar', { ide: true }) as string, { split: 'right', worktree: t.workspaceRoot, title: 'Flutter Sidebar' })
@@ -112,52 +175,6 @@ export function createDevToolsService(ports: DevToolsPorts): DevToolsService {
       if (requiresDebugSession && !vm) throw new Error('Run the app first')
       await ports.openTab(ports.pageUrl(t.baseUrl, page, { vmServiceUri: vm }) as string, { worktree: t.workspaceRoot, title: pageTitle(page) })
       return `Opened DevTools ${page}`
-    },
-    async widgetPreview() {
-      const ws = await ports.workspace()
-      if (!ws.path) throw new Error('Widget preview needs a local workspace')
-      const t = await ensureTooling()
-      if (t.workspaceId !== ws.id || t.root !== ws.path) throw new Error('Workspace changed while starting Widget Preview')
-      const key = `${ws.id}:${ws.path}`
-      const existing = previewKey === key ? preview : null
-      if (existing) {
-        const current = await existing.catch(() => null)
-        if (current?.running) {
-          await ports.openTab(current.url, { worktree: ws.workspaceRoot, title: 'Flutter Widget Preview' })
-          return 'Opened the widget preview'
-        }
-        if (preview === existing) preview = null
-      }
-      if (previewKey !== key) {
-        const stale = preview
-        preview = null
-        previewKey = key
-        void stale?.then((value) => value?.stop()).catch(() => {})
-      }
-      if (!preview) {
-        const started = ports.preview({
-          workspace: { id: ws.id, path: ws.path, workspaceRoot: ws.workspaceRoot, flutter: ws.flutter },
-          tooling: t
-        })
-        let request: Promise<Awaited<ReturnType<DevToolsPorts['preview']>>>
-        request = started.catch((error) => {
-          if (preview === request) {
-            preview = null
-            previewKey = ''
-          }
-          throw error
-        })
-        preview = request
-      }
-      const request = preview
-      if (!request) throw new Error('Widget preview could not be started')
-      const value = await request
-      if (preview !== request || previewKey !== key || disposed) {
-        value?.stop()
-        throw new Error('Workspace changed while starting Widget Preview')
-      }
-      await ports.openTab(value.url, { worktree: ws.workspaceRoot, title: 'Flutter Widget Preview' })
-      return 'Opened the widget preview'
     },
     async widgetTree() {
       const ws = await ports.workspace()
@@ -211,10 +228,7 @@ export function createDevToolsService(ports: DevToolsPorts): DevToolsService {
       toolingGeneration++
       syncGeneration++
       previousSession = undefined
-      const currentPreview = preview
-      preview = null
-      previewKey = ''
-      void currentPreview?.then((value) => value?.stop()).catch(() => {})
+      releasePreview(preview)
       const currentTooling = tooling
       tooling = null
       toolingKey = ''

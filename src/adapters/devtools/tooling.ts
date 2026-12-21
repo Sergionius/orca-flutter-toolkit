@@ -70,14 +70,18 @@ export function createToolingAdapter(ports: ToolingAdapterPorts) {
       unregisterPid: ports.removePid
     })
     let child: ChildProcessWithoutNullStreams | null = started.child
+    let stopped = false
+    child.once('exit', () => { child = null; stopped = true })
     return {
       url: started.url,
       root: started.root,
       get running() { return child?.exitCode === null && !child.killed },
       stop() {
-        if (!child) return
-        killTree(child.pid)
+        if (stopped) return
+        stopped = true
+        const current = child
         child = null
+        if (current && current.exitCode === null && !current.killed) killTree(current.pid)
       }
     }
   }

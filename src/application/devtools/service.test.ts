@@ -116,3 +116,93 @@ test('devtools service reuses a preview request after tooling is already ready',
   assert.equal(fixture.previewStarts.length, 1)
   service.dispose()
 })
+
+test('preview startup failure clears the request and permits a retry', async () => {
+  const fixture = createDevToolsFixture({ previewStart: 'controlled' })
+  const service = createDevToolsService(fixture.ports)
+
+  const first = service.widgetPreview()
+  while (fixture.previewStarts.length < 1) await new Promise((resolve) => setImmediate(resolve))
+  fixture.rejectPreview()
+  await assert.rejects(first, /preview failed/)
+
+  const second = service.widgetPreview()
+  while (fixture.previewStarts.length < 2) await new Promise((resolve) => setImmediate(resolve))
+  fixture.resolvePreview(fixture.previewStarts[1])
+  await second
+  assert.equal(fixture.previewStarts.length, 2)
+  service.dispose()
+})
+
+test('a completed preview is replaced on the next request', async () => {
+  const fixture = createDevToolsFixture()
+  const service = createDevToolsService(fixture.ports)
+
+  await service.widgetPreview()
+  fixture.setPreviewRunning('preview-1', false)
+  await service.widgetPreview()
+
+  assert.equal(fixture.previewStarts.length, 2)
+  assert.equal(fixture.previewStops.get('preview-1') ?? 0, 0)
+  assert.equal(fixture.previewStarts[1].running, true)
+  service.dispose()
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(fixture.previewStops.get('preview-2'), 1)
+})
+
+test('stale preview completion cannot replace a newer workspace preview', async () => {
+  const fixture = createDevToolsFixture({ previewStart: 'controlled' })
+  const service = createDevToolsService(fixture.ports)
+
+  const first = service.widgetPreview()
+  while (fixture.previewStarts.length < 1) await new Promise((resolve) => setImmediate(resolve))
+  fixture.setWorkspace(fixture.workspaces.two)
+  const second = service.widgetPreview()
+  while (fixture.previewStarts.length < 2) await new Promise((resolve) => setImmediate(resolve))
+  fixture.resolvePreview(fixture.previewStarts[1])
+  await second
+  fixture.resolvePreview(fixture.previewStarts[0])
+  await assert.rejects(first, /Workspace changed/)
+  assert.equal(fixture.previewStops.get('preview-1'), 1)
+  service.dispose()
+})
+
+test('failed tab opens release only an unused new preview', async () => {
+  const fixture = createDevToolsFixture({ openTabError: new Error('tab failed') })
+  const service = createDevToolsService(fixture.ports)
+
+  const results = await Promise.allSettled([service.widgetPreview(), service.widgetPreview()])
+  assert.equal(results.filter((result) => result.status === 'rejected').length, 2)
+  assert.equal(fixture.previewStarts.length, 1)
+  assert.equal(fixture.previewStops.get('preview-1'), 1)
+
+  fixture.setOpenTabError()
+  await service.widgetPreview()
+  assert.equal(fixture.previewStarts.length, 2)
+  service.dispose()
+})
+
+test('a tab error does not stop an already opened preview', async () => {
+  const fixture = createDevToolsFixture()
+  const service = createDevToolsService(fixture.ports)
+
+  await service.widgetPreview()
+  fixture.setOpenTabError(new Error('tab failed'))
+  await assert.rejects(service.widgetPreview(), /tab failed/)
+  assert.equal(fixture.previewStops.get('preview-1') ?? 0, 0)
+  fixture.setOpenTabError()
+  service.dispose()
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(fixture.previewStops.get('preview-1'), 1)
+})
+
+test('dispose is idempotent for every preview instance', async () => {
+  const fixture = createDevToolsFixture()
+  const service = createDevToolsService(fixture.ports)
+
+  await service.widgetPreview()
+  service.dispose()
+  service.dispose()
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(fixture.previewStops.get('preview-1'), 1)
+})

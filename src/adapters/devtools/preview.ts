@@ -19,8 +19,17 @@ export async function startPreview(
   const child = (ports.spawn ?? spawn)(`${flutter} widget-preview start --machine --web-server --dtd-url ${dtdUri} --devtools-server-address ${devToolsUrl}`, {
     cwd, shell: true, windowsHide: true, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe']
   }) as unknown as ChildProcessWithoutNullStreams
+  let terminated = false
+  const stopChild = () => {
+    if (terminated) return
+    terminated = true
+    ;(ports.kill ?? killTree)(child.pid)
+  }
   await ports.registerPid?.(child.pid)
-  child.once('exit', () => { void ports.unregisterPid?.(child.pid) })
+  child.once('exit', () => {
+    terminated = true
+    void ports.unregisterPid?.(child.pid)
+  })
   const url = await new Promise<string>((resolve, reject) => {
     let buffer = ''
     const timer = setTimeout(() => reject(new Error('The widget preview did not start in 3 minutes')), 180_000)
@@ -39,6 +48,6 @@ export async function startPreview(
     })
     child.on('exit', (code) => { clearTimeout(timer); reject(new Error(`flutter widget-preview exited with code ${code}`)) })
     child.on('error', reject)
-  }).catch((error) => { (ports.kill ?? killTree)(child.pid); throw error })
+  }).catch((error) => { stopChild(); throw error })
   return { child, url, root: cwd }
 }
