@@ -33,9 +33,11 @@ import { flutterPubCommand } from './adapters/flutter/pub.ts'
 import type { PubPlan } from './domain/quality/pub.ts'
 import { refreshMode } from './agent.ts'
 import { auditArb } from './adapters/node/localizations.ts'
-import { locationPlan } from './device-tools.ts'
-import { deviceLogPlan, nativeLogLines } from './device-logs.ts'
-import { logStreamPlan, NativeLogStream } from './log-stream.ts'
+import { createDeviceToolsAdapter } from './adapters/flutter/device-tools.ts'
+import { createLogStreamAdapter } from './adapters/flutter/log-stream.ts'
+import { createDeviceToolsService } from './application/devices/tools.ts'
+import { createLogsService, type LogsService } from './application/logs/service.ts'
+import { createManagedPidStore } from './adapters/storage/managed-pids.ts'
 import { fetchWidgetTree, type WidgetTreeNode } from './widgets.ts'
 import { fvmPin, parseSdkVersion } from './sdk-info.ts'
 import { avdCreatePlan, installedImages } from './avd.ts'
@@ -213,7 +215,8 @@ function runHere(command: string, ws: { path: string | null; flutter: string; da
 export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter = spawn, onLaunch: ((run: FlutterMachine) => void) | null = null, deviceCommands: DeviceCommands = {}, widgetConnect: unknown = null, activities: ActivityCoordinator = createActivityCoordinator()) {
   let device: SelectedDevice | null = null
   const runs = new Map<string, FlutterMachine>()
-  const logStreams = new Map<string, NativeLogStream>()
+  let logsService: LogsService
+  let deviceToolsService: ReturnType<typeof createDeviceToolsService>
   const lastKind = new Map<string, string>()
   let workspaceId: string | null = null
   const preferences = { get: (id: string) => workspaceManager.preference(id) }
@@ -280,7 +283,7 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
       run,
       canRerun: lastKind.has(workspaceId ?? ''),
       tests: testingService?.snapshot(workspaceId) ?? null,
-      logStream: logStreams.get(workspaceId ?? '')?.snapshot() ?? null
+      logStream: logsService?.snapshot(workspaceId) ?? null
     })
   }
   let tooling: Promise<unknown> | null = null // Promise of { client, dtd, baseUrl, root, stop }: DTD + DevTools server, started on first use
@@ -290,11 +293,10 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
   let registeredVm: string | null = null
 
   // Orca can stop the worker without a chance to clean up, so the pids of what we started are kept and killed next time.
-  const rememberPids = (pids: Array<number | undefined>) => orca.storage.set('pids', pids.filter((pid): pid is number => pid != null))
+  const managedPids = createManagedPidStore(orca.storage)
 
   async function init() {
-    killStale(await orca.storage.get('pids'))
-    await orca.storage.set('pids', [])
+    await managedPids.clearStale(killStale)
     // Do not assign legacy global picks (including preLaunchTask) to an arbitrary project.
     await workspaceManager.init()
     syncWorkspaceState()
@@ -552,70 +554,24 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
     return { ...live, isEmulator }
   }
 
-  async function setGps(opts: { workspaceId?: string; id?: string; preset?: string } = {}) {
-    const { workspaceId: expectedId, id, preset } = opts
-    const ws = await focusedWorkspace()
-    if (ws.id !== expectedId) throw new Error('Workspace changed. Try again.')
-    const device = await verifiedEmulator(ws, id)
-    const { file, args } = locationPlan(device, preset)
-    await (deviceCommands.execFile ?? execFileAsync)(file, args, { timeout: 10_000, windowsHide: true })
-    return 'GPS location set on the selected emulator.'
-  }
+  const deviceExecutor = createDeviceToolsAdapter(deviceCommands.execFile ?? execFileAsync)
+  const streamAdapter = createLogStreamAdapter({ spawn: deviceCommands.spawn ?? spawn, kill: deviceCommands.killStream ?? killTree })
+  const verifyDevice = async (id: string, selected: string | undefined) => verifiedEmulator(await focusedWorkspace(), selected)
+  const currentWorkspace = async () => ({ id: (await focusedWorkspace()).id })
+  deviceToolsService = createDeviceToolsService({ currentWorkspace, verifyDevice: async (id, selected) => verifyDevice(id, selected), execute: deviceExecutor.execute })
+  logsService = createLogsService({
+    currentWorkspace,
+    verifyDevice: async (id, selected) => verifyDevice(id, selected),
+    execute: deviceExecutor.execute,
+    createStream: (plan, _workspaceId, notify) => streamAdapter.create(plan, notify),
+    addPid: (pid) => managedPids.add(pid),
+    onChange
+  })
 
-  async function deviceLogs(opts: { workspaceId?: string; id?: string } = {}) {
-    const { workspaceId: expectedId, id } = opts
-    const ws = await focusedWorkspace()
-    if (ws.id !== expectedId) throw new Error('Workspace changed. Try again.')
-    const device = await verifiedEmulator(ws, id)
-    const { file, args, source } = deviceLogPlan(device)
-    const { stdout } = await (deviceCommands.execFile ?? execFileAsync)(file, args, { timeout: 15_000, maxBuffer: 128 * 1024, windowsHide: true })
-    if ((await orca.host.call('workspace.readContext', {}))?.workspaceId !== ws.id || workspaceId !== ws.id || preferences.get(ws.id)?.device?.id !== id) throw new Error('Workspace or emulator changed. Try again.')
-    return { workspaceId: ws.id, id, source, lines: nativeLogLines(stdout) }
-  }
-
-// Reserved synchronously at the start of startLogStream, so a double click cannot start two streams:
-// the second call sees this entry and refuses before any await. Has a snapshot, so state pushes stay safe.
-const STARTING: { state: 'starting'; snapshot: () => { state: 'starting'; source: ''; lines: string[]; dropped: number; error: string } } = {
-  state: 'starting',
-  snapshot: () => ({ state: 'starting', source: '', lines: [], dropped: 0, error: '' })
-}
-
-  // A live native log stream owned by the worker; stopped on demand, on dispose and after the device leaves.
-  async function startLogStream(opts: { workspaceId?: string; id?: string } = {}) {
-    const { workspaceId: expectedId, id } = opts
-    const key = typeof expectedId === 'string' ? expectedId : null
-    const reserved = key !== null ? logStreams.get(key) : null
-    if (reserved && reserved.state !== 'stopped') throw new Error('A log stream is already running in this workspace. Stop it first.')
-    if (key !== null) logStreams.set(key, STARTING as unknown as NativeLogStream)
-    try {
-      const ws = await focusedWorkspace()
-      if (ws.id !== expectedId) throw new Error('Workspace changed. Try again.')
-      const device = await verifiedEmulator(ws, id)
-      const plan = logStreamPlan(device)
-      const stream = new NativeLogStream(plan, {
-        spawn: deviceCommands.spawn ?? spawn,
-        kill: deviceCommands.killStream ?? killTree,
-        notify: () => {
-          if (workspaceId === ws.id && logStreams.get(ws.id) === stream) onChange()
-        }
-      })
-      logStreams.set(ws.id, stream)
-      stream.start()
-      if (stream.child?.pid) await rememberPids([...((await orca.storage.get('pids')) as unknown as number[] ?? []), stream.child.pid])
-      if (stream.state !== 'running') throw new Error(stream.error || 'The log stream could not start.')
-      return 'Streaming native errors from the emulator. Device logs may include other apps and are never sent to an agent.'
-    } catch (error) {
-      if (key !== null && logStreams.get(key) === STARTING) logStreams.delete(key)
-      throw error
-    }
-  }
-
-  async function stopLogStream(id: string | undefined) {
-    const stream = logStreams.get(id ?? workspaceId ?? '')
-    if (!stream || typeof stream.stop !== 'function' || stream.state === 'stopped') throw new Error('No log stream is running in this workspace.')
-    stream.stop()
-    return 'Log stream stopped. The lines stay until the next stream.'
-  }
+  const setGps = (opts: { workspaceId?: string; id?: string; preset?: string } = {}) => deviceToolsService.setGps(opts)
+  const deviceLogs = (opts: { workspaceId?: string; id?: string } = {}) => logsService.deviceLogs(opts)
+  const startLogStream = (opts: { workspaceId?: string; id?: string } = {}) => logsService.start(opts)
+  const stopLogStream = (id: string | undefined) => logsService.stop(id ?? workspaceId ?? undefined)
 
   // Read-only SDK facts for the Tools tab; upgrade and doctor stay terminal commands.
   async function sdkInfo() {
@@ -891,7 +847,7 @@ const STARTING: { state: 'starting'; snapshot: () => { state: 'starting'; source
     tooling = (async () => {
       const root = ws.path as string
       const t = await startTooling({ dart: ws.dart, cwd: root })
-      await rememberPids((t as { pids: number[] }).pids)
+      await managedPids.replace((t as { pids: number[] }).pids)
       try {
         await registerEditor(t as { client: { registerService: (service: string, method: string, handler: unknown, options?: unknown) => void; setWorkspaceRoots: (roots: string[]) => void } }, { ...ws, path: root })
       } catch (error) {
@@ -969,7 +925,7 @@ const STARTING: { state: 'starting'; snapshot: () => { state: 'starting'; source
     const t = await ensureTooling() as { dtd: { uri: string }; baseUrl: string }
     const args = `widget-preview start --machine --web-server --dtd-url ${t.dtd.uri} --devtools-server-address ${t.baseUrl}`
     const child = spawn(`${ws.flutter} ${args}`, { cwd: ws.path as string, shell: true, windowsHide: true, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'] }) as unknown as ChildProcessWithoutNullStreams
-    await rememberPids([...((await orca.storage.get('pids')) as unknown as Array<number | undefined> ?? []), child.pid])
+    await managedPids.add(child.pid)
     const url = await new Promise<string>((resolve, reject) => {
       let buffer = ''
       const timer = setTimeout(() => reject(new Error('The widget preview did not start in 3 minutes')), 180_000)
@@ -1140,7 +1096,7 @@ const STARTING: { state: 'starting'; snapshot: () => { state: 'starting'; source
   function dispose() {
     buildService.dispose()
     testingService.dispose()
-    for (const stream of logStreams.values()) if (typeof stream.stop === 'function') stream.stop()
+    logsService?.dispose()
     for (const run of runs.values()) if (!run.done) run.signal('SIGTERM')
     if (preview) killTree(preview.child.pid)
     tooling?.then((t: unknown) => (t as { stop: () => void }).stop()).catch(() => {})
