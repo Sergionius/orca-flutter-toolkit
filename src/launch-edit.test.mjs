@@ -4,6 +4,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { createSession } from './session.mjs'
+import { installTestSdk } from './test-sdk-fixture.mjs'
+
+installTestSdk()
 
 async function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'launch-edit-'))

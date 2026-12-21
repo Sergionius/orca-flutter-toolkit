@@ -6,6 +6,9 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { launchPlan } from './launch-plan.mjs'
 import { launchConfigurations } from './launch.mjs'
+import { installTestSdk } from './test-sdk-fixture.mjs'
+
+installTestSdk()
 
 function plan(fields, path = process.cwd(), args = 'run', sdkPath = '') {
   const [config] = launchConfigurations(JSON.stringify({ configurations: [{ name: 'test', type: 'dart', ...fields }] }))

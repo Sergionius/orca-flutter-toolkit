@@ -8,6 +8,9 @@ import { PassThrough } from 'node:stream'
 import test from 'node:test'
 import { createSession } from './session.mjs'
 import { FlutterMachine } from './machine.mjs'
+import { installTestSdk } from './test-sdk-fixture.mjs'
+
+installTestSdk()
 
 function child() {
   const proc = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), sent: [] })

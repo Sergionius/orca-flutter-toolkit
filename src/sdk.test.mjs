@@ -4,6 +4,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { dartCommand, findFvmRoot, flutterCommand, sdkInvocation, sdkRoot } from './sdk.mjs'
+import { installTestSdk } from './test-sdk-fixture.mjs'
+
+installTestSdk()
 
 function project(setup) {
   const root = mkdtempSync(join(tmpdir(), 'orca-flutter-'))
