@@ -11,7 +11,6 @@ import {
   packageRoots,
   parseExtensionName,
   PLATFORMS,
-  parseAnalyze,
   validDeviceId,
 } from './run.ts'
 import { killStale, killTree, pageUrl, startTooling } from './dtd.ts'
@@ -54,6 +53,13 @@ import { createBuildArtifactsAdapter } from './adapters/node/build-artifacts.ts'
 import { buildPlan } from './adapters/flutter/build-plan.ts'
 import { LocalBuild } from './adapters/flutter/local-build.ts'
 import { createActivityCoordinator, type ActivityCoordinator } from './application/session/activity.ts'
+import { createProjectsService } from './application/projects/service.ts'
+import { createProjectAnalysis } from './application/projects/analysis.ts'
+import { openTerminal as openOrcaTerminal } from './adapters/orca/terminal.ts'
+import { openEditorFile } from './adapters/orca/editor.ts'
+import { analyzeDart } from './adapters/flutter/analyze.ts'
+import { projectInfo, findProjectFolders, isFlutterProject } from './adapters/node/project-files.ts'
+import { openXcode, openAndroidStudio } from './adapters/node/external-ide.ts'
 import { createRunService, type RunServicePorts } from './application/run/service.ts'
 import type { RunService, ManagedRun } from './application/run/ports.ts'
 import { projectSessionSnapshot, type SnapshotRun } from './application/session/snapshot.ts'
@@ -202,11 +208,7 @@ async function workspaceContext(orca: OrcaAPI): Promise<WorkspaceContext> {
 
 // With enter: false the command is typed but not run, so the user can finish it (e.g. the project name).
 async function openTerminal(orca: OrcaAPI, workspaceId: string, title: string, text: string, { enter = true }: { enter?: boolean } = {}): Promise<string> {
-  const params = { workspaceId, title }
-  const { terminalId } = await orca.host.call('terminal.create', enter ? { ...params, command: text } : params)
-  if (!enter) await orca.host.call('terminal.sendText', { terminalId, text, enter: false })
-  await orca.host.call('terminal.focus', { terminalId })
-  return terminalId
+  return openOrcaTerminal(orca, { workspaceId, title, command: text, enter })
 }
 
 // The command is built only from constants (`flutter`, `fvm flutter`, `dart`, `fvm dart` and fixed arguments),
@@ -323,6 +325,25 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
     await openTerminal(orca, ws.id, title, text, { enter: enter !== false })
     return text
   }
+
+  const projectsPorts = {
+    workspace: async () => {
+      const ws = await focusedWorkspace()
+      return { id: ws.id, path: ws.path, workspaceRoot: ws.workspaceRoot, flutter: ws.flutter, dart: ws.dart }
+    },
+    run: (command: string, ws: { path: string | null }, options?: { timeout?: number }) => runHere(command, ws as { path: string | null; flutter: string; dart: string }, options),
+    terminal: (request: { workspaceId: string; title: string; command: string; enter?: boolean }) => openOrcaTerminal(orca, request),
+    openFile: (id: string, absolute: string, shown: string) => openEditorFile(orca, id, absolute, shown),
+    project: (root: string, requested: string[]) => projectInfo(root, requested),
+    exists: (path: string) => existsSync(path),
+    folders: findProjectFolders,
+    isFlutterProject,
+    openXcode,
+    openAndroidStudio,
+    platform: process.platform
+  }
+  const projectsService = createProjectsService(projectsPorts)
+  const projectAnalysis = createProjectAnalysis({ workspace: projectsPorts.workspace, run: projectsPorts.run, analyze: analyzeDart })
 
   const devicesAdapter = createFlutterDevicesAdapter(
     (command, ws) => runHere(command, ws),
@@ -537,76 +558,10 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
   const control = (action: string, id = workspaceId) => runService.control(action, id)
   const reloadForSave = (input: { workspaceId: string | null; path: string }) => runService.reloadForSave(input)
 
-  // `dart analyze` exits non-zero when it finds problems, but the report is still on stdout.
-  async function analyze() {
-    const ws = await focusedWorkspace()
-    let stdout = ''
-    try {
-      ;({ stdout } = await runHere(`${ws.dart} analyze --format=machine`, ws, { timeout: 120_000 }))
-    } catch (error) {
-      const err = error as { stdout?: string }
-      if (typeof err.stdout !== 'string' || err.stdout === '') throw error
-      stdout = err.stdout
-    }
-    const problems = parseAnalyze(stdout).map((p) => ({ ...p, display: relative(ws.path as string, p.file).replaceAll('\\', '/') }))
-    return { problems }
-  }
-
-  // The panel sends the path, so only files inside the focused workspace are opened.
-  async function openFile(file: string) {
-    const ws = await focusedWorkspace()
-    // Test and problem locations are package-relative; anything else must already be inside the workspace.
-    const absolute = typeof file === 'string' && !isAbsolute(file) ? resolve(ws.path ?? '.', file) : file
-    if (!ws.path || typeof absolute !== 'string' || !isInside(ws.path, absolute)) {
-      throw new Error('That file is not in the focused workspace')
-    }
-    const shown = relative(ws.path, absolute).replaceAll('\\', '/')
-    // shortcut: the docs do not say whether editor.open takes an absolute or a workspace-relative path; try both.
-    try {
-      await orca.host.call('editor.open', { workspaceId: ws.id, path: absolute })
-    } catch {
-      await orca.host.call('editor.open', { workspaceId: ws.id, path: shown })
-    }
-    return `Opened ${shown}`
-  }
-
-  // Platforms the project lacks ("Enable web for this project") and DevTools extensions shipped by its packages.
-  async function project(platformTypes: string[] = []) {
-    const ws = await focusedWorkspace()
-    if (!ws.path || !existsSync(join(ws.path, 'pubspec.yaml'))) return { platforms: [], extensions: [] }
-    const present = readdirSync(ws.path, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name)
-    const extensions: string[] = []
-    try {
-      const dir = join(ws.path, '.dart_tool')
-      for (const root of packageRoots(readFileSync(join(dir, 'package_config.json'), 'utf8'), dir)) {
-        try {
-          const name = parseExtensionName(readFileSync(join(root, 'extension', 'devtools', 'config.yaml'), 'utf8'))
-          if (name && !extensions.includes(name)) extensions.push(name)
-        } catch {
-          // package without an extension
-        }
-      }
-    } catch {
-      // no package_config.json yet: pub get has not run
-    }
-    return { platforms: enablablePlatforms(present, platformTypes), extensions: extensions.sort() }
-  }
-
-  // Same steps as Dart-Code enablePlatformType: `flutter config --enable-<p>` if it is set to false,
-  // then `flutter create --platforms <p> --empty .` in the project.
-  async function enablePlatform(platform: string) {
-    if (!PLATFORMS.includes(platform)) throw new Error(`Unknown platform: ${platform}`)
-    const ws = await focusedWorkspace()
-    try {
-      const { stdout } = await runHere(`${ws.flutter} config --machine`, ws)
-      if (JSON.parse(stdout.slice(stdout.indexOf('{')))[`enable-${platform}`] === false) {
-        await runHere(`${ws.flutter} config --enable-${platform}`, ws)
-      }
-    } catch {
-      // keep going: create will say if the platform is unavailable
-    }
-    return runCommand({ tool: 'flutter', title: `Flutter: Enable ${platform}`, args: `create --platforms ${platform} --empty .` })
-  }
+  const analyze = () => projectAnalysis.analyze()
+  const openFile = (file: string) => projectsService.openFile(file)
+  const project = (platformTypes: string[] = []) => projectsService.project(platformTypes)
+  const enablePlatform = (platform: string) => projectsService.enablePlatform(platform)
 
   // The Editor service DevTools pages (editor sidebar, property editor) call, as in Dart-Code tooling_daemon.ts.
   const debugSessions = (id = workspaceId) => {
@@ -866,71 +821,9 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
     return 'URI copied'
   }
 
-  // Folders with a pubspec.yaml under the workspace, up to 3 levels deep (Dart-Code projectSearchDepth is 5).
-  function projectFolders(root: string, depth = 3) {
-    const skip = new Set(['node_modules', 'build', 'ios', 'android', 'macos', 'linux', 'windows', 'web', 'submodules'])
-    const found: string[] = []
-    const walk = (dir: string, level: number) => {
-      if (existsSync(join(dir, 'pubspec.yaml'))) found.push(dir)
-      if (level >= depth) return
-      for (const entry of readdirSync(dir, { withFileTypes: true })) {
-        if (entry.isDirectory() && !entry.name.startsWith('.') && !skip.has(entry.name)) walk(join(dir, entry.name), level + 1)
-      }
-    }
-    walk(root, 0)
-    return found
-  }
-
-  const isFlutterProject = (dir: string) => /^\s+sdk:\s*flutter\s*$/m.test(readFileSync(join(dir, 'pubspec.yaml'), 'utf8'))
-
-  // Dart-Code flutter.packages.get.all and flutter.clean.all.
-  async function allProjects(task: string) {
-    const ws = await focusedWorkspace()
-    if (!ws.path) throw new Error('This needs a local workspace')
-    const projects = projectFolders(ws.workspaceRoot as string).filter(isFlutterProject)
-    if (projects.length === 0) throw new Error('No Flutter projects found in this workspace')
-    const args = task === 'clean' ? 'clean' : 'pub get'
-    const failed: string[] = []
-    for (const dir of projects) {
-      try {
-        await execAsync(`${ws.flutter} ${args}`, { cwd: dir, timeout: 300_000, maxBuffer: 16 * 1024 * 1024, windowsHide: true })
-      } catch {
-        failed.push(basename(dir))
-      }
-    }
-    const done = projects.length - failed.length
-    if (failed.length) throw new Error(`flutter ${args} failed in: ${failed.join(', ')} (${done} ok)`)
-    return `flutter ${args}: ${done} project${done === 1 ? '' : 's'}`
-  }
-
-  // Dart-Code flutter.openInXcode: the iOS workspace, else the macOS one.
-  async function openInXcode() {
-    if (process.platform !== 'darwin') throw new Error('Xcode is only available on macOS')
-    const ws = await focusedWorkspace()
-    const target = ['ios', 'macos'].map((p) => join(ws.path ?? '', p, 'Runner.xcworkspace')).find((p) => existsSync(p))
-    if (!target) throw new Error('No ios/Runner.xcworkspace or macos/Runner.xcworkspace in this workspace')
-    await execFileAsync('open', [target])
-    return `Opened ${relative(ws.path as string, target)}`
-  }
-
-  // Dart-Code flutter.openInAndroidStudio, with the Android Studio `flutter config` knows about.
-  async function openInAndroidStudio() {
-    const ws = await focusedWorkspace()
-    const android = join(ws.path ?? '', 'android')
-    if (!existsSync(android)) throw new Error('No android folder in this workspace')
-    const { stdout } = await runHere(`${ws.flutter} config --machine`, ws)
-    const dir = JSON.parse(stdout.slice(stdout.indexOf('{')))['android-studio-dir']
-    if (typeof dir !== 'string') throw new Error('Android Studio not found. Run: flutter config --android-studio-dir <path>')
-    if (process.platform === 'darwin') await execFileAsync('open', ['-a', dirname(dir), android])
-    else {
-      const studio = join(dir, 'bin', process.platform === 'win32' ? 'studio64.exe' : 'studio.sh')
-      if (!existsSync(studio)) throw new Error(`Android Studio not found at ${studio}`)
-      const child = spawn(studio, [android], { detached: true, stdio: 'ignore' })
-      child.on('error', () => {})
-      child.unref()
-    }
-    return 'Opened android in Android Studio'
-  }
+  const allProjects = (task: string) => projectsService.allProjects(task)
+  const openInXcode = () => projectsService.openInXcode()
+  const openInAndroidStudio = () => projectsService.openInAndroidStudio()
 
   function dispose() {
     buildService.dispose()
