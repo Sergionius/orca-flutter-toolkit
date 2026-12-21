@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Unit tests exercise command planning without requiring Flutter on the CI runner.
 // Each node:test file runs in its own process; its fake PATH must not leak to another file.
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'

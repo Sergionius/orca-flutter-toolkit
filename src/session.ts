@@ -1,5 +1,4 @@
-// @ts-nocheck
-import { exec, execFile, spawn, ChildProcess } from 'node:child_process'
+import { exec, execFile, spawn, ChildProcess, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
@@ -19,31 +18,35 @@ import {
   validDeviceId
 } from './run.ts'
 import { killStale, killTree, pageUrl, startTooling } from './dtd.ts'
-import { callExtension, cancelInspect, toggle as toggleVm, vmWsUrl } from './vm.ts'
+import { callExtension, cancelInspect, toggle as toggleVm, vmWsUrl, type VmClient } from './vm.ts'
+import { launchPlan, type LaunchConfig } from './launch-plan.ts'
 import { dartCommand, flutterCommand, sdkInvocation, SDK_MODES } from './sdk.ts'
-import { configuredDevice, launchConfigurations as parseLaunchConfigurations, shellQuote, updateLaunchDocument } from './launch.ts'
-import { FlutterMachine } from './machine.ts'
+import { configuredDevice, launchConfigurations as parseLaunchConfigurations, shellQuote, updateLaunchDocument, type LaunchConfiguration } from './launch.ts'
+import { FlutterMachine, type MachinePlan } from './machine.ts'
 import { releaseChecks as signingChecks } from './signing.ts'
-import { TestRun, findTestFiles, testPlan } from './tests.ts'
+import { TestRun, findTestFiles, testPlan, type TestPlanOptions } from './tests.ts'
 import { parseOutdated, pubPlan } from './pub.ts'
 import { refreshMode } from './agent.ts'
-import { buildTargets, rememberBuild } from './build.ts'
+import { buildTargets, rememberBuild, type BuildHistoryEntry, type BuildSnapshot } from './build.ts'
 import { auditArb } from './arb.ts'
 import { locationPlan } from './device-tools.ts'
 import { deviceLogPlan, nativeLogLines } from './device-logs.ts'
 import { logStreamPlan, NativeLogStream } from './log-stream.ts'
-import { fetchWidgetTree } from './widgets.ts'
+import { fetchWidgetTree, type WidgetTreeNode } from './widgets.ts'
 import { fvmPin, parseSdkVersion } from './sdk-info.ts'
 import { avdCreatePlan, installedImages } from './avd.ts'
-import { launchPlan } from './launch-plan.ts'
 import { buildPlan, LocalBuild } from './build.ts'
 import { flutterProjects, flutterProjectNames } from './projects.ts'
 
 const execAsync = promisify(exec)
-const execFileAsync = promisify(execFile)
+const execFileAsync = promisify(execFile) as (
+  file: string,
+  args: string[],
+  options?: { timeout?: number; windowsHide?: boolean; maxBuffer?: number; encoding?: 'utf8'; cwd?: string }
+) => Promise<{ stdout: string; stderr: string }>
 
 // The `orca` CLI opens a browser tab inside Orca (`orca tab create`). Where it lives depends on the install.
-const ORCA_CLIS = [process.env.ORCA_CLI, '/Applications/Orca.app/Contents/Resources/bin/orca', 'orca'].filter(Boolean)
+const ORCA_CLIS = [process.env.ORCA_CLI, '/Applications/Orca.app/Contents/Resources/bin/orca', 'orca'].filter((cli): cli is string => Boolean(cli))
 
 // Tab titles like the Dart-Code views: "Flutter DevTools: Inspector", extensions by name.
 const pageTitle = (page: string): string => {
@@ -56,6 +59,8 @@ const STATIC_PAGES = ['deep-links']
 
 type Device = { id: string; name: string; platform: string; platformType?: string | null; emulatorId?: string | null; isEmulator?: boolean }
 
+type HostWorkspace = { id: string; hostId: string | null; path: string }
+
 type WorkspaceContext = {
   id: string
   path: string | null
@@ -65,19 +70,7 @@ type WorkspaceContext = {
   dart: string
 }
 
-type LaunchConfiguration = {
-  name: string
-  program?: string | null
-  preCommand?: string | null
-  deviceId?: string | null
-  flutterMode?: string | null
-  request?: string | null
-  cwd?: string | null
-  preLaunchTask?: string | null
-  toolArgs?: string[]
-  args?: string[]
-  env?: Record<string, string>
-}
+type FocusedWorkspace = WorkspaceContext & { workspaceRoot: string | null; path: string | null }
 
 type PreferencesValue = {
   packageName: string | null
@@ -90,7 +83,7 @@ type DeviceCommands = {
   sdkRoot?: () => string | null
   execFile?: typeof execFileAsync
   spawn?: typeof spawn
-  killStream?: (pid: number) => void
+  killStream?: (pid: number | undefined) => void
 }
 
 // Runs the orca CLI (see ORCA_CLIS) and returns its stdout.
@@ -98,7 +91,7 @@ async function orcaCli(args: string[]): Promise<string> {
   let last: unknown
   for (const cli of ORCA_CLIS) {
     try {
-      return (await execFileAsync(cli, args, { timeout: 20_000, windowsHide: true })).stdout
+      return (await execFileAsync(cli, args, { timeout: 20_000, windowsHide: true }) as unknown as { stdout: string }).stdout
     } catch (error) {
       // Only retry discovery. A CLI that responded has already attempted the command.
       if (error instanceof Error && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
@@ -110,7 +103,7 @@ async function orcaCli(args: string[]): Promise<string> {
 
 // A browser tab shows the page title, and DevTools pages have none (the tab would show the url). Waits for the
 // page to load, then sets the title and keeps it when the page tries to change it.
-async function titleTab(pageId: string, worktree: string | null, title: string): Promise<void> {
+async function titleTab(pageId: string, worktree: string | null | undefined, title: string): Promise<void> {
   const where = worktree ? ['--worktree', `path:${worktree}`] : []
   for (let i = 0; i < 40; i++) {
     await new Promise((resolve) => setTimeout(resolve, 750))
@@ -128,7 +121,7 @@ async function titleTab(pageId: string, worktree: string | null, title: string):
 
 // `worktree` is the workspace folder: without it Orca uses the worktree of the calling process, which is not ours.
 // `title` names the tab; it is set after the page loads, without making the caller wait.
-export async function openOrcaTab(url: string, opts: { split?: string; worktree?: string; title?: string } = {}, cli = orcaCli): Promise<void> {
+export async function openOrcaTab(url: string, opts: { split?: string; worktree?: string | null; title?: string } = {}, cli = orcaCli): Promise<void> {
   const { split, worktree, title } = opts
   const args = ['tab', 'create', '--url', url, '--json', ...(split ? ['--split', split] : []), ...(worktree ? ['--worktree', `path:${worktree}`] : [])]
   let id: string | undefined
@@ -137,7 +130,7 @@ export async function openOrcaTab(url: string, opts: { split?: string; worktree?
     if (!reply.ok) throw new Error(reply.error?.code as string)
     id = reply.result?.browserPageId
   } catch (error) {
-    const err = error as Error
+    const err = error as Error & { stdout?: unknown; stderr?: unknown }
     const disabled = [err.stdout, err.stderr, err.message].some((text) => typeof text === 'string' && text.includes('browser_use_disabled'))
     throw new TabUnavailable(url, disabled)
   }
@@ -175,7 +168,7 @@ async function workspaceContext(orca: OrcaAPI): Promise<WorkspaceContext> {
   const ctx = await orca.host.call('workspace.readContext', {})
   if (!ctx?.workspaceId) throw new Error('Focus a workspace first')
   const { workspaces = [] } = await orca.host.call('workspace.list', {})
-  const ws = workspaces.find((w: { id: string; hostId?: string; path?: string }) => w.id === ctx.workspaceId)
+  const ws = workspaces.find((w: HostWorkspace) => w.id === ctx.workspaceId)
   // shortcut: FVM is detected only on this machine; SSH and runtime workspaces use plain `flutter`. Revisit with remote support.
   const path = !ws?.hostId || ws.hostId === 'local' ? (ws?.path ?? null) : null
   const mode = await sdkMode(orca)
@@ -194,7 +187,7 @@ async function openTerminal(orca: OrcaAPI, workspaceId: string, title: string, t
 
 // The command is built only from constants (`flutter`, `fvm flutter`, `dart`, `fvm dart` and fixed arguments),
 // so running it through the shell is safe. Used for quick commands whose output the worker reads.
-function runHere(command: string, ws: { path: string; flutter: string; dart: string }, { timeout = 60_000 }: { timeout?: number } = {}) {
+function runHere(command: string, ws: { path: string | null; flutter: string; dart: string }, { timeout = 60_000 }: { timeout?: number } = {}) {
   if (!ws.path) throw new Error('This needs a local workspace')
   return execAsync(command, { cwd: ws.path, timeout, maxBuffer: 16 * 1024 * 1024, windowsHide: true })
 }
@@ -206,7 +199,7 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
   const builds = new Map<string, LocalBuild>()
   const testRuns = new Map<string, TestRun>()
   const logStreams = new Map<string, NativeLogStream>()
-  const building = (id: string) => ['building', 'cancelling'].includes(builds.get(id)?.state)
+  const building = (id: string) => ['building', 'cancelling'].includes(builds.get(id)?.state as string)
   const lastKind = new Map<string, string>()
   const launching = new Set<string>()
 
@@ -217,7 +210,7 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
   let projectNames: Record<string, string> = {}
   const packageName = () => projects.includes(preferences.get(workspaceId ?? '')?.packageName ?? '') ? preferences.get(workspaceId ?? '')!.packageName : projects[0]
 
-  async function focusedWorkspace() {
+  async function focusedWorkspace(): Promise<FocusedWorkspace> {
     const ws = await workspaceContext(orca)
     if (ws.id !== workspaceId) throw new Error('Workspace changed. Try again.')
     await discovery
@@ -266,7 +259,7 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
   let registeredVm: string | null = null
 
   // Orca can stop the worker without a chance to clean up, so the pids of what we started are kept and killed next time.
-  const rememberPids = (pids: number[]) => orca.storage.set('pids', pids.filter(Boolean))
+  const rememberPids = (pids: Array<number | undefined>) => orca.storage.set('pids', pids.filter((pid): pid is number => pid != null))
 
   async function init() {
     killStale(await orca.storage.get('pids'))
@@ -293,7 +286,7 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
     const scan = async () => {
       if (!id) return { found: [], names: {} }
       const { workspaces = [] } = await orca.host.call('workspace.list', {})
-      const ws = workspaces.find((w: { id: string; hostId?: string; path?: string }) => w.id === id)
+      const ws = workspaces.find((w: HostWorkspace) => w.id === id)
       const root = ws?.hostId && ws.hostId !== 'local' ? null : ws?.path
       const found = await flutterProjects(root as string | undefined)
       return { found, names: root ? await flutterProjectNames(root as string, found) : {} }
@@ -314,7 +307,7 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
 
   async function remember(id: string, patch: Partial<PreferencesValue>) {
     const value = { ...preferences.get(id), ...patch }
-    preferences.set(id, value)
+    preferences.set(id, value as PreferencesValue)
     if (workspaceId === id) {
       device = value.device ?? null
       configuration = value.configuration ?? null
@@ -324,7 +317,7 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
     await orca.storage.set('workspacePreferences', Object.fromEntries(preferences))
   }
 
-  async function runCommand({ tool, title, args, enter }: { tool: string; title: string; args: string; enter: boolean }) {
+  async function runCommand({ tool, title, args, enter }: { tool: string; title: string; args: string; enter?: boolean }) {
     const ws = await focusedWorkspace()
     const cd = ws.path && ws.path !== ws.workspaceRoot ? `cd ${shellQuote(ws.path)} && ` : ''
     const text = `${cd}${ws[tool as keyof typeof ws]} ${args}`
@@ -332,7 +325,7 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
     return text
   }
 
-  async function devices(workspace?: { id: string; path: string; flutter: string; dart: string }): Promise<Device[]> {
+  async function devices(workspace?: { id: string; path: string | null; flutter: string; dart: string }): Promise<Device[]> {
     const ws = workspace ?? await focusedWorkspace()
     if (deviceCommands.listDevices) return deviceCommands.listDevices(ws) as Device[]
     const { stdout } = await runHere(`${ws.flutter} devices --machine`, ws)
@@ -340,11 +333,11 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
   }
 
   // The Dart and Flutter entries of the workspace's .vscode/launch.json, with their preLaunchTask command.
-  function launchList(ws: { path: string }): LaunchConfiguration[] {
+  function launchList(ws: { path: string | null }): LaunchConfiguration[] {
     if (!ws.path) return []
     const read = (file: string) => {
       try {
-        return readFileSync(join(ws.path, '.vscode', file), 'utf8')
+        return readFileSync(join(ws.path as string, '.vscode', file), 'utf8')
       } catch {
         return null
       }
@@ -356,8 +349,8 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
     }
   }
 
-  const launchFile = (ws: { path: string }) => join(ws.path, '.vscode', 'launch.json')
-  const readLaunch = (ws: { path: string }) => {
+  const launchFile = (ws: { path: string | null }) => join(ws.path as string, '.vscode', 'launch.json')
+  const readLaunch = (ws: { path: string | null }) => {
     try {
       return readFileSync(launchFile(ws), 'utf8')
     } catch (error) {
@@ -422,7 +415,7 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
       if (preferences.get(ws.id)?.configuration === input.originalName) await remember(ws.id, { configuration: null })
       return { message: `Removed ${input.originalName} from launch.json`, ...await configurations() }
     }
-    const name = input.configuration.name.trim()
+    const name = input.configuration!.name.trim()
     await remember(ws.id, { configuration: name })
     return { message: `Saved ${name} to launch.json`, ...await configurations() }
   }
@@ -497,13 +490,13 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
     return runCommand({ tool: 'flutter', title: 'Flutter: Launch Emulator', args: `emulators --launch ${id}` })
   }
 
-  async function verifiedEmulator(ws: { id: string; path: string | null }, id: string) {
+  async function verifiedEmulator(ws: { id: string; path: string | null; flutter: string; dart: string }, id: string | undefined) {
     if (!ws.path || preferences.get(ws.id)?.device?.id !== id) throw new Error('Select an emulator in the current workspace first.')
     const live = (await devices(ws)).find((candidate: Device) => candidate.id === id)
     if (!live) throw new Error('The selected emulator is no longer connected.')
     let isEmulator = false
-    if (live.platformType === 'android' && /^emulator-[0-9]+$/.test(id)) {
-      const { stdout } = await (deviceCommands.execFile ?? execFileAsync)('adb', ['-s', id, 'shell', 'getprop', 'ro.kernel.qemu'], { timeout: 5000, windowsHide: true })
+    if (live.platformType === 'android' && /^emulator-[0-9]+$/.test(id as string)) {
+      const { stdout } = await (deviceCommands.execFile ?? execFileAsync)('adb', ['-s', id as string, 'shell', 'getprop', 'ro.kernel.qemu'], { timeout: 5000, windowsHide: true })
       isEmulator = stdout.trim() === '1'
     } else if (live.platformType === 'ios' && process.platform === 'darwin') {
       const { stdout } = await (deviceCommands.execFile ?? execFileAsync)('xcrun', ['simctl', 'list', 'devices', 'booted', '--json'], { timeout: 5000, windowsHide: true })
@@ -574,7 +567,7 @@ const STARTING: { state: 'starting'; snapshot: () => { state: 'starting'; source
     }
   }
 
-  async function stopLogStream(id: string) {
+  async function stopLogStream(id: string | undefined) {
     const stream = logStreams.get(id ?? workspaceId ?? '')
     if (!stream || typeof stream.stop !== 'function' || stream.state === 'stopped') throw new Error('No log stream is running in this workspace.')
     stream.stop()
@@ -607,7 +600,7 @@ const STARTING: { state: 'starting'; snapshot: () => { state: 'starting'; source
     if (!ws.path || !packageName() || ws.id !== input?.workspaceId || packageName() !== input.packageName) throw new Error('Project changed. Refresh and try again.')
     const current = testRuns.get(ws.id)
     if (current?.state === 'running' || current?.state === 'cancelling') throw new Error('Tests are already running in this workspace.')
-    const plan = testPlan({ ...input.scope, coverage: input.coverage === true, device: input.device ?? null, sdk: sdkInvocation('flutter', ws.path, ws.mode, ws.sdkPath) })
+    const plan = testPlan({ ...(input.scope as TestPlanOptions), coverage: input.coverage === true, device: input.device ?? null, sdk: sdkInvocation('flutter', ws.path, ws.mode, ws.sdkPath) })
     const run = new TestRun(plan, { root: ws.path, start: spawnFlutter, notify: () => {
       if (workspaceId === ws.id && testRuns.get(ws.id) === run) onChange()
     } })
@@ -616,7 +609,7 @@ const STARTING: { state: 'starting'; snapshot: () => { state: 'starting'; source
     return run.snapshot()
   }
 
-  function cancelTests(id: string) {
+  function cancelTests(id: string | undefined) {
     if (!id || id !== workspaceId || testRuns.get(id)?.state !== 'running') throw new Error('No tests are running in this workspace.')
     testRuns.get(id)!.cancel()
     return testRuns.get(id)!.snapshot()
@@ -631,8 +624,8 @@ const STARTING: { state: 'starting'; snapshot: () => { state: 'starting'; source
   }
 
   async function pub(action: string, input: unknown) {
-    await focusedWorkspace(orca)
-    return runCommand(pubPlan(action, input as Record<string, unknown>))
+    await focusedWorkspace()
+    return runCommand(pubPlan(action, input as { names?: unknown; name?: unknown; dev?: unknown }))
   }
 
   async function localizations() {
@@ -645,8 +638,8 @@ const STARTING: { state: 'starting'; snapshot: () => { state: 'starting'; source
   const buildHistoryKey = (id: string) => `buildHistory.${createHash('sha256').update(id).digest('hex')}`
   async function historyFor(id: string) {
     const saved = await orca.storage.get(buildHistoryKey(id))
-    if (Array.isArray(saved)) return saved
-    return (await orca.storage.get('buildHistory'))?.[id] ?? [] // legacy WIP storage, read only
+    if (Array.isArray(saved)) return saved as BuildHistoryEntry[]
+    return ((await orca.storage.get('buildHistory')) as Record<string, BuildHistoryEntry[]> | undefined)?.[id] ?? [] // legacy WIP storage, read only
   }
 
   // The targets this host can build, and the builds remembered for the focused workspace.
@@ -665,13 +658,13 @@ const STARTING: { state: 'starting'; snapshot: () => { state: 'starting'; source
     if (building(ws.id) || launching.has(ws.id) || activeRun(ws.id)) throw new Error('Stop the current run or build first.')
     const config = name ? launchList(ws).find((c) => c.name === name) : { args: [] }
     if (!config) throw new Error('Select an existing launch configuration.')
-    const plan = buildPlan(ws, config, input.target, input.mode, process.platform, existsSync)
+    const plan = buildPlan({ ...ws, path: ws.path }, config as LaunchConfig, input.target, input.mode, process.platform, existsSync)
     const job = new LocalBuild(plan, () => {
       if (workspaceId === ws.id && builds.get(ws.id) === job) onChange()
     }, spawnFlutter)
     builds.set(ws.id, job)
-    const builtPackage = packageName()
-    void job.finished.then((result: { target: string; mode: string; state: string; directory: string | null }) => rememberBuildResult(ws.id, builtPackage, name, result))
+    const builtPackage = packageName() as string
+    void job.finished.then((result: BuildSnapshot) => rememberBuildResult(ws.id, builtPackage, name, result))
     job.start()
     return job.snapshot()
   }
@@ -684,11 +677,11 @@ const STARTING: { state: 'starting'; snapshot: () => { state: 'starting'; source
     if (workspaceId === id) onChange()
   }
 
-  async function openBuildDirectory(opts: { workspaceId?: string; packageName?: string; target: string; mode: string } = {}) {
+  async function openBuildDirectory(opts: { workspaceId?: string; packageName?: string; target?: string; mode?: string } = {}) {
     const { workspaceId: expectedId, packageName: expectedPackage, target, mode } = opts
     const ws = await focusedWorkspace()
     if (!ws.path || ws.id !== expectedId || packageName() !== expectedPackage) throw new Error('Project changed. Refresh build history.')
-    const entry = (await historyFor(ws.id)).find((item: { packageName: string; target: string; mode: string; state: string; directory: string | null }) => item.packageName === expectedPackage && item.target === target && item.mode === mode && item.state === 'success')
+    const entry = (await historyFor(ws.id)).find((item) => item.packageName === expectedPackage && item.target === target && item.mode === mode && item.state === 'success')
     if (!entry?.directory || !isAbsolute(entry.directory)) throw new Error('No verified build directory for this artifact.')
     const root = realpathSync(ws.path)
     let output: string
@@ -700,7 +693,7 @@ const STARTING: { state: 'starting'; snapshot: () => { state: 'starting'; source
     return 'Opened build directory.'
   }
 
-  function cancelBuild(id: string) {
+  function cancelBuild(id: string | undefined) {
     if (!id || id !== workspaceId || !building(id)) throw new Error('No active build in this workspace.')
     builds.get(id)!.cancel()
     return builds.get(id)!.snapshot()
@@ -715,13 +708,13 @@ const STARTING: { state: 'starting'; snapshot: () => { state: 'starting'; source
     try {
       const ws = await focusedWorkspace()
       if (ws.id !== id || !ws.path || !packageName()) throw new Error('Select a local Flutter project first.')
-      return await launch(ws, kindId)
+      return await launch({ ...ws, path: ws.path }, kindId)
     } finally {
       launching.delete(id)
     }
   }
 
-  async function launch(ws: { id: string; path: string; workspaceRoot: string; mode: string; sdkPath: string; flutter: string; dart: string }, kindId: string) {
+  async function launch(ws: { id: string; path: string; workspaceRoot: string | null; mode: string; sdkPath: string; flutter: string; dart: string }, kindId: string) {
     const kind = RUN_KINDS[kindId]
     const { configuration, device: prefDevice } = preferences.get(ws.id) ?? {}
     const chosen = configuration ? launchList(ws).find((c) => c.name === configuration) : null
@@ -729,7 +722,7 @@ const STARTING: { state: 'starting'; snapshot: () => { state: 'starting'; source
       await remember(ws.id, { configuration: null })
       throw new Error('The saved launch configuration was removed. Select another one or run again for defaults.')
     }
-    const plan = launchPlan(chosen ?? { args: [] }, ws, kind, prefDevice, ws.mode, ws.sdkPath)
+    const plan = launchPlan((chosen ?? { args: [] }) as Parameters<typeof launchPlan>[0], ws, kind, prefDevice, ws.mode, ws.sdkPath)
     const hostPlatformMap = { macos: 'macos', chrome: 'web', linux: 'linux', windows: 'windows' } as Record<string, string>
     const hostPlatform = hostPlatformMap[plan.deviceId as string]
     if (hostPlatform && !existsSync(join(ws.path, hostPlatform))) {
@@ -765,7 +758,7 @@ const STARTING: { state: 'starting'; snapshot: () => { state: 'starting'; source
     return run.restart(action === 'restart')
   }
 
-  function reloadForSave({ workspaceId: id, path }: { workspaceId: string; path: string }) {
+  function reloadForSave({ workspaceId: id, path }: { workspaceId: string | null; path: string }) {
     const run = activeRun(id)
     if (!run || run.mode !== 'debug' || !isInside(run.root, path)) return null
     const refresh = async () => {
@@ -787,7 +780,7 @@ const STARTING: { state: 'starting'; snapshot: () => { state: 'starting'; source
       if (typeof err.stdout !== 'string' || err.stdout === '') throw error
       stdout = err.stdout
     }
-    const problems = parseAnalyze(stdout).map((p: { file: string }) => ({ ...p, display: relative(ws.path, p.file).replaceAll('\\', '/') }))
+    const problems = parseAnalyze(stdout).map((p) => ({ ...p, display: relative(ws.path as string, p.file).replaceAll('\\', '/') }))
     return { problems }
   }
 
@@ -876,7 +869,7 @@ const STARTING: { state: 'starting'; snapshot: () => { state: 'starting'; source
       category: { android: 'mobile', ios: 'mobile', web: 'web' }[d.platformType ?? ''] ?? 'desktop',
       emulator: /^emulator-|simulator/i.test(d.id) || /gphone|sdk |simulator/i.test(d.name),
       ephemeral: false,
-      supported: !hasProject || !d.platformType || present.has(d.platformType)
+      supported: !hasProject || !d.platformType || present.has(d.platformType as string)
     }))
   }
 
@@ -930,10 +923,11 @@ const STARTING: { state: 'starting'; snapshot: () => { state: 'starting'; source
       registeredVm = null
     }
     tooling = (async () => {
-      const t = await startTooling({ dart: ws.dart, cwd: ws.path })
+      const root = ws.path as string
+      const t = await startTooling({ dart: ws.dart, cwd: root })
       await rememberPids((t as { pids: number[] }).pids)
       try {
-        await registerEditor(t as { client: { registerService: (service: string, method: string, handler: unknown, options?: unknown) => void; setWorkspaceRoots: (roots: string[]) => void } }, ws)
+        await registerEditor(t as { client: { registerService: (service: string, method: string, handler: unknown, options?: unknown) => void; setWorkspaceRoots: (roots: string[]) => void } }, { ...ws, path: root })
       } catch (error) {
         (t as { stop: () => void }).stop()
         throw error
@@ -977,7 +971,7 @@ const STARTING: { state: 'starting'; snapshot: () => { state: 'starting'; source
 
   async function openSidebar() {
     const t = await ensureTooling() as { baseUrl: string; workspaceRoot: string }
-    await openOrcaTab(pageUrl(t.baseUrl, 'editorSidebar', { ide: true }), { split: 'right', worktree: t.workspaceRoot, title: 'Flutter Sidebar' })
+    await openOrcaTab(pageUrl(t.baseUrl, 'editorSidebar', { ide: true }) as string, { split: 'right', worktree: t.workspaceRoot, title: 'Flutter Sidebar' })
     return 'Opened the Flutter sidebar'
   }
 
@@ -990,7 +984,7 @@ const STARTING: { state: 'starting'; snapshot: () => { state: 'starting'; source
     if (t.workspaceId !== workspaceId || (debugSessionId && debugSessionId !== run?.appId)) throw new Error('Flutter session changed.')
     const vm = STATIC_PAGES.includes(page) || !run?.links.vmService ? undefined : (vmWsUrl(run.links.vmService) ?? undefined)
     if (requiresDebugSession && !vm) throw new Error('Run the app first')
-    await openOrcaTab(pageUrl(t.baseUrl, page, { vmServiceUri: vm }), { worktree: t.workspaceRoot, title: pageTitle(page) })
+    await openOrcaTab(pageUrl(t.baseUrl, page, { vmServiceUri: vm }) as string, { worktree: t.workspaceRoot, title: pageTitle(page) })
     return `Opened DevTools ${page}`
   }
 
@@ -1008,8 +1002,8 @@ const STARTING: { state: 'starting'; snapshot: () => { state: 'starting'; source
     }
     const t = await ensureTooling() as { dtd: { uri: string }; baseUrl: string }
     const args = `widget-preview start --machine --web-server --dtd-url ${t.dtd.uri} --devtools-server-address ${t.baseUrl}`
-    const child = spawn(`${ws.flutter} ${args}`, { cwd: ws.path, shell: true, windowsHide: true, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'] })
-    await rememberPids([...((await orca.storage.get('pids')) as unknown as number[] ?? []), child.pid])
+    const child = spawn(`${ws.flutter} ${args}`, { cwd: ws.path as string, shell: true, windowsHide: true, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'] }) as unknown as ChildProcessWithoutNullStreams
+    await rememberPids([...((await orca.storage.get('pids')) as unknown as Array<number | undefined> ?? []), child.pid])
     const url = await new Promise<string>((resolve, reject) => {
       let buffer = ''
       const timer = setTimeout(() => reject(new Error('The widget preview did not start in 3 minutes')), 180_000)
@@ -1039,7 +1033,7 @@ const STARTING: { state: 'starting'; snapshot: () => { state: 'starting'; source
       killTree(child.pid)
       throw error
     })
-    preview = { child, url, root: ws.path }
+    preview = { child, url, root: ws.path as string }
     await openOrcaTab(url, { worktree: ws.workspaceRoot, title: 'Flutter Widget Preview' })
     return 'Opened the widget preview'
   }
@@ -1047,7 +1041,8 @@ const STARTING: { state: 'starting'; snapshot: () => { state: 'starting'; source
   async function screenshot() {
     const run = activeRun()
     if (!run?.deviceId || !validDeviceId(run.deviceId)) throw new Error('Run Flutter on a device first.')
-    const { stdout } = await execFileAsync(run.plan.file, [...(run.plan.file === 'fvm' ? ['flutter'] : []), 'screenshot', '-d', run.deviceId], { cwd: run.root, timeout: 30000 })
+    const plan = run.plan as MachinePlan
+    const { stdout } = await execFileAsync(plan.file, [...(plan.file === 'fvm' ? ['flutter'] : []), 'screenshot', '-d', run.deviceId], { cwd: run.root, timeout: 30000 })
     return stdout.trim() || 'Screenshot saved'
   }
 
@@ -1056,7 +1051,8 @@ const STARTING: { state: 'starting'; snapshot: () => { state: 'starting'; source
     if (!uri) throw new Error('Nothing is running. Run the app first.')
     if (name === 'dumpWidgets' || name === 'dumpRenderTree') {
       const run = activeRun()
-      const result = await callExtension(uri, name === 'dumpWidgets' ? 'ext.flutter.debugDumpApp' : 'ext.flutter.debugDumpRenderTree', {})
+      if (!run) throw new Error('Nothing is running. Run the app first.')
+      const result = (await callExtension(uri, name === 'dumpWidgets' ? 'ext.flutter.debugDumpApp' : 'ext.flutter.debugDumpRenderTree', {})) as { data?: unknown } | undefined
       for (const line of String(result?.data ?? '').split('\n')) run.log(line)
       return 'See Run output'
     }
@@ -1074,10 +1070,10 @@ const STARTING: { state: 'starting'; snapshot: () => { state: 'starting'; source
     const uri = run?.links.vmService
     if (!uri) throw new Error('Nothing is running. Run the app first.')
     if (run.mode === 'release') throw new Error('The widget tree needs a debug or profile run.')
-    const ws = await focusedWorkspace(orca)
-    const tree = await fetchWidgetTree(uri, widgetConnect ? { connect: widgetConnect } : {})
-    const mark = (node: { file?: string | null; inside?: boolean; children: { file?: string | null; inside?: boolean }[] }) => {
-      if (node.file) node.inside = Boolean(ws.path) && isInside(ws.path, node.file)
+    const ws = await focusedWorkspace()
+    const tree = await fetchWidgetTree(uri, widgetConnect ? { connect: widgetConnect as (uri: string) => Promise<VmClient> } : {})
+    const mark = (node: WidgetTreeNode) => {
+      if (node.file) node.inside = typeof ws.path === 'string' && isInside(ws.path, node.file)
       for (const child of node.children) mark(child)
     }
     if (tree.root) mark(tree.root)
@@ -1087,7 +1083,7 @@ const STARTING: { state: 'starting'; snapshot: () => { state: 'starting'; source
   // Dart-Code dart.rerunLastDebugSession: stop the run (if any) and start the same kind again.
   async function rerun() {
     const id = workspaceId
-    const kindId = lastKind.get(id)
+    const kindId = lastKind.get(id as string)
     if (!kindId) throw new Error('Nothing to rerun. Run the app first.')
     if (activeRun()) await control('stop', id)
     if (workspaceId !== id) throw new Error('Workspace changed during rerun.')
@@ -1099,9 +1095,9 @@ const STARTING: { state: 'starting'; snapshot: () => { state: 'starting'; source
     const value = what === 'dtd' ? t.dtd.uri : activeRun()?.links.vmService
     if (!value) throw new Error(what === 'dtd' ? 'No DTD' : 'No VM service. Run the app first.')
     const platform = process.platform as 'darwin' | 'win32' | 'linux' | 'aix' | 'android' | 'freebsd' | 'haiku' | 'netbsd' | 'openbsd' | 'sunos' | 'cygwin'
-    const tool = { darwin: ['pbcopy', []], win32: ['clip', []] }[platform] ?? ['xclip', ['-selection', 'clipboard']]
+    const tool = ({ darwin: ['pbcopy', []], win32: ['clip', []] } as Record<string, [string, string[]]>)[platform] ?? ['xclip', ['-selection', 'clipboard']]
     await new Promise<void>((resolve, reject) => {
-      const child = spawn(tool[0], tool[1], { stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true })
+      const child = spawn(tool[0], tool[1], { stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true }) as unknown as ChildProcessWithoutNullStreams
       child.on('error', reject)
       child.on('exit', (code: number) => (code === 0 ? resolve() : reject(new Error(`${tool[0]} exited with ${code}`))))
       child.stdin.end(value)
@@ -1128,9 +1124,9 @@ const STARTING: { state: 'starting'; snapshot: () => { state: 'starting'; source
 
   // Dart-Code flutter.packages.get.all and flutter.clean.all.
   async function allProjects(task: string) {
-    const ws = await focusedWorkspace(orca)
+    const ws = await focusedWorkspace()
     if (!ws.path) throw new Error('This needs a local workspace')
-    const projects = projectFolders(ws.workspaceRoot).filter(isFlutterProject)
+    const projects = projectFolders(ws.workspaceRoot as string).filter(isFlutterProject)
     if (projects.length === 0) throw new Error('No Flutter projects found in this workspace')
     const args = task === 'clean' ? 'clean' : 'pub get'
     const failed: string[] = []
@@ -1149,16 +1145,16 @@ const STARTING: { state: 'starting'; snapshot: () => { state: 'starting'; source
   // Dart-Code flutter.openInXcode: the iOS workspace, else the macOS one.
   async function openInXcode() {
     if (process.platform !== 'darwin') throw new Error('Xcode is only available on macOS')
-    const ws = await focusedWorkspace(orca)
+    const ws = await focusedWorkspace()
     const target = ['ios', 'macos'].map((p) => join(ws.path ?? '', p, 'Runner.xcworkspace')).find((p) => existsSync(p))
     if (!target) throw new Error('No ios/Runner.xcworkspace or macos/Runner.xcworkspace in this workspace')
     await execFileAsync('open', [target])
-    return `Opened ${relative(ws.path, target)}`
+    return `Opened ${relative(ws.path as string, target)}`
   }
 
   // Dart-Code flutter.openInAndroidStudio, with the Android Studio `flutter config` knows about.
   async function openInAndroidStudio() {
-    const ws = await focusedWorkspace(orca)
+    const ws = await focusedWorkspace()
     const android = join(ws.path ?? '', 'android')
     if (!existsSync(android)) throw new Error('No android folder in this workspace')
     const { stdout } = await runHere(`${ws.flutter} config --machine`, ws)
@@ -1181,7 +1177,7 @@ const STARTING: { state: 'starting'; snapshot: () => { state: 'starting'; source
     for (const stream of logStreams.values()) if (typeof stream.stop === 'function') stream.stop()
     for (const run of runs.values()) if (!run.done) run.signal('SIGTERM')
     if (preview) killTree(preview.child.pid)
-    tooling?.then((t: { stop: () => void }) => t.stop()).catch(() => {})
+    tooling?.then((t: unknown) => (t as { stop: () => void }).stop()).catch(() => {})
   }
 
   return {

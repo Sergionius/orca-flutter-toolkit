@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.4.1
+
+- **TypeScript**: every `@ts-nocheck` suppression is gone — the whole worker, CLI and ambient declarations are fully typed under strict TypeScript, and tsconfig now enforces `verbatimModuleSyntax` plus `erasableSyntaxOnly`, so syntax the plugin host cannot run (enums, namespaces) and imports that break the erasable runtime fail the build instead of Orca. No behavior changes; tests stay at 130/130.
+
 ## 1.4.0
 
 - **TypeScript**: the whole worker and CLI are migrated from plain `.mjs` to typechecked TypeScript (strict, erasable syntax only, loaded by Orca's plugin host natively — no build step, no runtime dependencies). The panel stays host-transpiled TSX. No behavior changes; the same 130 worker tests and the Orca test suite cover the migration, now run via `npm ci` + `npm test` on Node 24.

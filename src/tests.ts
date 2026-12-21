@@ -1,6 +1,5 @@
-// @ts-nocheck
-import { spawn } from 'node:child_process'
-import { readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs'
+import { spawn, type ChildProcessWithoutNullStreams, type SpawnOptions } from 'node:child_process'
+import { readdirSync, readFileSync, realpathSync, rmSync, type Dirent } from 'node:fs'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
@@ -9,13 +8,17 @@ import { join } from 'node:path'
 // coverage run writes. Discovery happens while the tests load (the reporter streams suites and groups), so
 // the tree of the previous run stays visible until the next one replaces it.
 
+type AnyRecord = Record<string, unknown>
+type SpawnFn = typeof spawn
+type NotifyFn = () => void
+
 const skipDirs = new Set(['.dart_tool', 'build', '.symlinks', 'node_modules'])
 
 /** Test files under test/ and integration_test/, relative, sorted; integration tests last. */
-export function findTestFiles(root) {
-  const found = []
-  const visit = (dir, depth) => {
-    let entries
+export function findTestFiles(root: string): string[] {
+  const found: string[] = []
+  const visit = (dir: string, depth: number): void => {
+    let entries: Dirent[]
     try {
       entries = readdirSync(root ? join(root, dir) : dir, { withFileTypes: true })
     } catch {
@@ -30,17 +33,40 @@ export function findTestFiles(root) {
     }
   }
   for (const dir of ['test', 'integration_test']) visit(dir, 0)
-  return found.sort((a, b) => (a.startsWith('integration_test/') - b.startsWith('integration_test/')) || a.localeCompare(b))
+  return found.sort((a, b) => (Number(a.startsWith('integration_test/')) - Number(b.startsWith('integration_test/'))) || a.localeCompare(b))
 }
 
+const escapeRegex = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
-const escapeRegex = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+export type TestPlanOptions = {
+  files?: string[] | null
+  name?: string | null
+  failed?: string[] | null
+  coverage?: boolean
+  device?: string | null
+  sdk?: string | { file: string; prefix: string[] }
+}
+
+export type TestScope = {
+  name: string | null
+  files: string[] | null
+  failed: string[] | null
+  coverage: boolean
+  device: string | null
+}
+
+export type TestPlan = {
+  file: string
+  argv: string[]
+  coverage: string | null
+  scope: TestScope
+}
 
 /**
  * The arguments of one test run. `files` limit the run to files, `name` to tests whose full name contains
  * it (a group or a single test), `failed` to the named tests. Coverage goes to a file inside the package.
  */
-export function testPlan({ files = null, name = null, failed = null, coverage = false, device = null, sdk = 'flutter' } = {}) {
+export function testPlan({ files = null, name = null, failed = null, coverage = false, device = null, sdk = 'flutter' }: TestPlanOptions = {}): TestPlan {
   if (files && (!Array.isArray(files) || files.some((f) => typeof f !== 'string' || f.startsWith('/') || f.split('/').includes('..')))) {
     throw new Error('Invalid test file list')
   }
@@ -57,124 +83,210 @@ export function testPlan({ files = null, name = null, failed = null, coverage = 
   return { file, argv, coverage: coverage ? coveragePath : null, scope: { name, files: files ? [...files] : null, failed: failed ? [...failed] : null, coverage, device: device ?? null } }
 }
 
+export type TestEntry = {
+  id: number
+  name: string
+  suite: number
+  group: number | null
+  hidden: boolean
+  line: number | null
+  file: string | null
+  skip: boolean | string
+  state: string
+  duration: number | null
+  error: string | null
+  stack: string | null
+  prints: Array<{ kind: string; text: string }>
+}
+
+type SuiteEntry = { id: number; path: unknown; platform: unknown }
+type GroupEntry = { id: number; suite: number; parent: number | null; name: string; line: unknown; file: string | null; count: number }
+
+export type TreeTestNode = {
+  key: string
+  kind: 'test'
+  name: string
+  file: string | null
+  line: number | null
+  state: string
+  duration: number | null
+  error: string | null
+  stack: string | null
+  prints: Array<{ kind: string; text: string }>
+  skip: boolean | string
+}
+
+export type TreeGroupNode = {
+  key: string
+  kind: 'group'
+  name: string
+  fullName: string
+  file: string | null
+  line: unknown
+  children: Array<TreeGroupNode | TreeTestNode>
+}
+
+export type TreeFileNode = {
+  key: string
+  kind: 'file'
+  name: string | null
+  file: string | null
+  platform: unknown
+  children: Array<TreeGroupNode | TreeTestNode>
+}
+
+type KeyedNode = TreeGroupNode | TreeTestNode
+
+export type TestSummary = { total: number; passed: number; failed: number; skipped: number; running: number; time: number | null }
+
+export type TestModel = {
+  handle: (event: unknown) => void
+  tree: (root: string | null) => TreeFileNode[]
+  logs: string[]
+  appendLog: (line: string) => void
+  done: () => { success: boolean; time: number } | null
+  started: () => number
+  failed: () => string[]
+  summary: () => TestSummary
+}
+
 /** The tree of a run, filled from reporter events. Pure so the tests feed it recorded output. */
-export function createTestModel() {
-  const suites = new Map()
-  const groups = new Map()
-  const tests = new Map()
-  const logs = []
-  let done = null
+export function createTestModel(): TestModel {
+  const suites = new Map<number, SuiteEntry>()
+  const groups = new Map<number, GroupEntry>()
+  const tests = new Map<number, TestEntry>()
+  const logs: string[] = []
+  let done: { success: boolean; time: number } | null = null
   let started = 0
-  const fileOf = (url) => {
+  const fileOf = (url: unknown): string | null => {
     if (!url) return null
     try {
-      return fileURLToPath(url)
+      return fileURLToPath(url as string)
     } catch {
       return null
     }
   }
-  const handle = (event) => {
-    if (!event || typeof event.type !== 'string') return
-    switch (event.type) {
-      case 'suite':
-        suites.set(event.suite.id, { id: event.suite.id, path: event.suite.path, platform: event.suite.platform })
+  const handle = (event: unknown): void => {
+    if (!event || typeof event !== 'object' || typeof (event as AnyRecord).type !== 'string') return
+    const e = event as AnyRecord
+    switch (e.type) {
+      case 'suite': {
+        const suite = e.suite as AnyRecord
+        suites.set(suite.id as number, { id: suite.id as number, path: suite.path, platform: suite.platform })
         break
-      case 'group':
-        groups.set(event.group.id, {
-          id: event.group.id, suite: event.group.suiteID, parent: event.group.parentID, name: event.group.name ?? '',
-          line: event.group.line, file: fileOf(event.group.url), count: event.group.testCount ?? 0
+      }
+      case 'group': {
+        const group = e.group as AnyRecord
+        groups.set(group.id as number, {
+          id: group.id as number, suite: group.suiteID as number, parent: (group.parentID as number | null) ?? null, name: (group.name as string | undefined) ?? '',
+          line: group.line, file: fileOf(group.url), count: (group.testCount as number | undefined) ?? 0
         })
         break
+      }
       case 'testStart': {
-        const t = event.test
-        tests.set(t.id, {
-          id: t.id, name: t.name, suite: t.suiteID, group: t.groupIDs?.at(-1) ?? null, hidden: t.hidden === true || /^loading /.test(t.name),
-          line: t.line, file: fileOf(t.url), skip: t.metadata?.skip === true ? (t.metadata.skipReason || true) : false,
+        const t = e.test as AnyRecord
+        const metadata = t.metadata as AnyRecord | undefined
+        tests.set(t.id as number, {
+          id: t.id as number, name: t.name as string, suite: t.suiteID as number, group: Array.isArray(t.groupIDs) ? (t.groupIDs as number[]).at(-1) ?? null : null,
+          hidden: t.hidden === true || /^loading /.test(t.name as string),
+          line: (t.line as number | null) ?? null, file: fileOf(t.url), skip: metadata?.skip === true ? ((metadata.skipReason as string) || true) : false,
           state: 'running', duration: null, error: null, stack: null, prints: []
         })
-        if (!tests.get(t.id).hidden) started++
+        const created = tests.get(t.id as number)
+        if (created && !created.hidden) started++
         break
       }
       case 'testDone': {
-        const t = tests.get(event.testID)
+        const t = tests.get(e.testID as number)
         if (!t) break
-        t.duration = event.time ?? t.duration
-        t.state = event.skipped ? 'skipped' : event.result === 'success' ? 'passed' : event.result === 'error' ? 'error' : 'failed'
+        const time = e.time
+        t.duration = typeof time === 'number' ? time : t.duration
+        t.state = e.skipped ? 'skipped' : e.result === 'success' ? 'passed' : e.result === 'error' ? 'error' : 'failed'
         break
       }
       case 'error': {
-        const t = tests.get(event.testID)
+        const t = tests.get(e.testID as number)
         if (!t) break
-        if (event.isFailure) { t.error = (t.error ? `${t.error}\n` : '') + String(event.error ?? ''); t.stack = t.stack ?? String(event.stackTrace ?? '') }
-        else { t.error = (t.error ? `${t.error}\n` : '') + String(event.error ?? ''); t.stack = String(event.stackTrace ?? t.stack ?? '') }
+        if (e.isFailure) { t.error = (t.error ? `${t.error}\n` : '') + String(e.error ?? ''); t.stack = t.stack ?? String(e.stackTrace ?? '') }
+        else { t.error = (t.error ? `${t.error}\n` : '') + String(e.error ?? ''); t.stack = String(e.stackTrace ?? t.stack ?? '') }
         break
       }
       case 'print': {
-        const t = tests.get(event.testID)
-        if (t && t.prints.length < 200) t.prints.push({ kind: event.messageType ?? 'print', text: String(event.message ?? '').slice(0, 2000) })
+        const t = tests.get(e.testID as number)
+        if (t && t.prints.length < 200) t.prints.push({ kind: (e.messageType as string | undefined) ?? 'print', text: String(e.message ?? '').slice(0, 2000) })
         break
       }
       case 'done':
-        done = { success: event.success === true, time: event.time ?? 0 }
+        done = { success: e.success === true, time: typeof e.time === 'number' ? e.time : 0 }
         break
       default:
         break
     }
   }
-  const fullName = (group) => {
-    const names = []
-    for (let g = group; g; g = groups.get(g.parent)) if (g.name) names.unshift(g.name)
+  const fullName = (group: GroupEntry): string => {
+    const names: string[] = []
+    for (let g: GroupEntry | undefined = group; g; g = groups.get(g.parent as number)) if (g.name) names.unshift(g.name)
     return names.join(' ')
   }
   // Files with nested groups and tests in reporter order (ids grow as the reporter announces them).
-  const tree = (root) => {
-    const relative = (path) => (root && path?.startsWith(`${root}/`) ? path.slice(root.length + 1) : path)
-    const order = (a, b) => Number(a.key.slice(1)) - Number(b.key.slice(1))
+  const tree = (root: string | null): TreeFileNode[] => {
+    const relative = (path: unknown): string | null => (root && typeof path === 'string' && path.startsWith(`${root}/`) ? path.slice(root.length + 1) : (path as string | null))
+    const order = (a: KeyedNode, b: KeyedNode): number => Number(a.key.slice(1)) - Number(b.key.slice(1))
     // The reporter wraps every file in one nameless root group: its tests belong to the file itself.
-    const rootOf = (g) => (g && (g.name || g.parent != null) ? g.id : null)
-    const files = []
+    const rootOf = (g: GroupEntry | undefined): number | null => (g && (g.name || g.parent != null) ? g.id : null)
+    const files: TreeFileNode[] = []
     for (const suite of suites.values()) {
       const path = relative(suite.path)
-      const testsOf = (parent) => [...tests.values()].filter((t) => t.suite === suite.id && !t.hidden && rootOf(groups.get(t.group)) === parent)
-      const testNode = (t) => ({
+      const testsOf = (parent: number | null): TestEntry[] => [...tests.values()].filter((t) => t.suite === suite.id && !t.hidden && rootOf(groups.get(t.group as number)) === parent)
+      const testNode = (t: TestEntry): TreeTestNode => ({
         key: `t${t.id}`, kind: 'test', name: t.name, file: relative(t.file) ?? path, line: t.line,
         state: t.state, duration: t.duration, error: t.error, stack: t.stack, prints: t.prints, skip: t.skip
       })
-      const groupNode = (g) => ({
+      const groupNode = (g: GroupEntry): TreeGroupNode => ({
         key: `g${g.id}`, kind: 'group', name: g.name, fullName: fullName(g), file: relative(g.file) ?? path, line: g.line,
-        children: [...groups.values()].filter((x) => rootOf(groups.get(x.parent)) === g.id).map(groupNode).concat(testsOf(g.id).map(testNode)).sort(order)
+        children: ([...groups.values()].filter((x) => rootOf(groups.get(x.parent as number)) === g.id).map((x): KeyedNode => groupNode(x))
+          .concat(testsOf(g.id).map((t): KeyedNode => testNode(t)))).sort(order)
       })
-      const children = testsOf(null).map(testNode)
-        .concat([...groups.values()].filter((g) => g.suite === suite.id && rootOf(groups.get(g.parent)) === null && g.name).map(groupNode))
+      const children: Array<TreeGroupNode | TreeTestNode> = testsOf(null).map((t): KeyedNode => testNode(t))
+        .concat([...groups.values()].filter((g) => g.suite === suite.id && rootOf(groups.get(g.parent as number)) === null && g.name).map((g): KeyedNode => groupNode(g)))
         .sort(order)
       files.push({ key: `s${suite.id}`, kind: 'file', name: path, file: path, platform: suite.platform, children })
     }
     return files
   }
-  const all = () => [...tests.values()].filter((t) => !t.hidden)
+  const all = (): TestEntry[] => [...tests.values()].filter((t) => !t.hidden)
   return {
     handle,
     tree,
     logs,
-    appendLog: (line) => { logs.push(line.slice(0, 400)); if (logs.length > 30) logs.shift() },
+    appendLog: (line: string) => { logs.push(line.slice(0, 400)); if (logs.length > 30) logs.shift() },
     done: () => done,
     started: () => started,
     failed: () => all().filter((t) => t.state === 'failed' || t.state === 'error').map((t) => t.name),
-    summary: () => {
+    summary: (): TestSummary => {
       const list = all()
-      const count = (state) => list.filter((t) => t.state === state).length
+      const count = (state: string) => list.filter((t) => t.state === state).length
       return { total: list.length, passed: count('passed'), failed: count('failed') + count('error'), skipped: count('skipped'), running: count('running'), time: done?.time ?? null }
     }
   }
 }
 
+export type LcovFile = { path: string; lines: number; hit: number; percent: number | null }
+
+export type LcovResult = {
+  files: LcovFile[]
+  lines: number
+  hit: number
+  percent: number | null
+}
+
 /** Lines, hit lines and percentage per file of an LCOV report, relative paths as the file has them. */
-export function parseLcov(text) {
-  const files = []
-  let current = null
+export function parseLcov(text: unknown): LcovResult {
+  const files: LcovFile[] = []
+  let current: LcovFile | null = null
   for (const line of String(text).split(/\r?\n/)) {
     if (line.startsWith('SF:')) {
-      current = { path: line.slice(3), lines: 0, hit: 0 }
+      current = { path: line.slice(3), lines: 0, hit: 0, percent: null }
       files.push(current)
     } else if (current && line.startsWith('LF:')) current.lines = Number(line.slice(3)) || 0
     else if (current && line.startsWith('LH:')) current.hit = Number(line.slice(3)) || 0
@@ -184,11 +296,49 @@ export function parseLcov(text) {
   return { files: files.map((f) => ({ ...f, percent: f.lines ? Math.round((f.hit / f.lines) * 1000) / 10 : null })), lines, hit, percent: lines ? Math.round((hit / lines) * 1000) / 10 : null }
 }
 
-const strip = (text) => text.replace(/\x1b\[[0-9;]*m/g, '').replace(/(?:https?|wss?):\/\/\S+/g, '[link]').trim()
+const strip = (text: unknown): string => String(text).replace(/\x1b\[[0-9;]*m/g, '').replace(/(?:https?|wss?):\/\/\S+/g, '[link]').trim()
+
+export type TestRunState = 'running' | 'passed' | 'failed' | 'cancelled' | 'cancelling'
+
+export type TestRunOptions = {
+  root: string
+  notify: NotifyFn
+  start?: SpawnFn
+  preCommand?: string | null
+  preCwd?: string | null
+  env?: Record<string, string>
+}
+
+export type TestSnapshot = {
+  state: TestRunState
+  files: TreeFileNode[]
+  summary: TestSummary
+  coverage: LcovResult | null
+  logs: string[]
+  scope: { name: string | null; files: string[] | null; coverage: boolean; device: string | null; failed: number }
+  failed: string[]
+}
 
 /** One `flutter test` process: feeds the model, keeps the recent non-JSON output and reads the coverage file. */
 export class TestRun {
-  constructor(plan, { root, notify, start = spawn, preCommand = null, preCwd = null, env = {} }) {
+  plan: TestPlan
+  root: string
+  notify: NotifyFn
+  spawn: SpawnFn
+  preCommand: string | null
+  preCwd: string | null
+  env: Record<string, string>
+  model: TestModel
+  state: TestRunState
+  coverage: LcovResult | null = null
+  finished: Promise<TestSnapshot>
+  resolve!: (snapshot: TestSnapshot) => void
+  child: ChildProcessWithoutNullStreams | null = null
+  timer: NodeJS.Timeout | null = null
+  killTimer: NodeJS.Timeout | null = null
+  prepared = false
+
+  constructor(plan: TestPlan, { root, notify, start = spawn, preCommand = null, preCwd = null, env = {} }: TestRunOptions) {
     this.plan = plan
     this.root = root
     this.notify = notify
@@ -198,25 +348,24 @@ export class TestRun {
     this.env = env
     this.model = createTestModel()
     this.state = 'running'
-    this.coverage = null
     this.finished = new Promise((resolve) => { this.resolve = resolve })
   }
 
-  start() {
+  start(): void {
     const { file, argv } = this.plan
     const cwd = this.root
     // A run that dies before writing coverage must not show the previous run's report.
     if (this.plan.coverage) { try { rmSync(join(this.root, this.plan.coverage), { force: true }) } catch { /* nothing to remove */ } }
-    const options = { windowsHide: true, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'] }
-    let proc
+    const options: SpawnOptions = { windowsHide: true, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'] }
+    let proc: ChildProcessWithoutNullStreams
     try {
-      proc = this.preCommand && !this.prepared
+      proc = (this.preCommand && !this.prepared
         ? this.spawn(this.preCommand, [], { ...options, cwd: this.preCwd ?? this.root, shell: true })
-        : this.spawn(file, argv, { ...options, cwd, env: { ...process.env, ...this.env } })
-    } catch (error) { this.finish('failed', error.message); return }
+        : this.spawn(file, argv, { ...options, cwd, env: { ...process.env, ...this.env } })) as unknown as ChildProcessWithoutNullStreams
+    } catch (error) { this.finish('failed', (error as Error).message); return }
     this.child = proc
     for (const stream of [proc.stdout, proc.stderr]) {
-      createInterface({ input: stream, crlfDelay: Infinity }).on('line', (text) => {
+      createInterface({ input: stream, crlfDelay: Infinity }).on('line', (text: string) => {
         if (this.child !== proc) return
         const line = strip(text)
         if (!line) return
@@ -243,9 +392,9 @@ export class TestRun {
     this.notify()
   }
 
-  finish(state, message) {
-    clearTimeout(this.timer)
-    clearTimeout(this.killTimer)
+  finish(state: Extract<TestRunState, 'passed' | 'failed' | 'cancelled'>, message?: string): void {
+    clearTimeout(this.timer as NodeJS.Timeout)
+    clearTimeout(this.killTimer as NodeJS.Timeout)
     if (message) this.model.appendLog(message)
     if (this.plan.coverage && state !== 'cancelled') {
       try { this.coverage = parseLcov(readFileSync(join(this.root, this.plan.coverage), 'utf8')) } catch { this.coverage = null }
@@ -256,8 +405,10 @@ export class TestRun {
     this.resolve(this.snapshot())
   }
 
-  snapshot() {
+  snapshot(): TestSnapshot {
     const { file, argv, ...plan } = this.plan
+    void file
+    void argv
     return {
       // The reporter prints real paths (macOS resolves /var through /private/var); strip them from the real root.
       state: this.state, files: this.model.tree(this.root ? realpathSync(this.root) : this.root), summary: this.model.summary(), coverage: this.coverage,
@@ -266,15 +417,15 @@ export class TestRun {
     }
   }
 
-  cancel() {
+  cancel(): void {
     const proc = this.child
     if (!proc || this.state !== 'running') return
     this.state = 'cancelling'
-    const signal = (name) => {
+    const signal = (name: NodeJS.Signals | string): void => {
       if (this.child !== proc || !proc.pid || proc.exitCode != null || proc.signalCode != null) return
       try {
-        if (process.platform === 'win32') proc.kill(name)
-        else process.kill(-proc.pid, name)
+        if (process.platform === 'win32') proc.kill(name as NodeJS.Signals)
+        else process.kill(-proc.pid, name as NodeJS.Signals)
       } catch { /* the process may already be gone */ }
     }
     signal('SIGTERM')

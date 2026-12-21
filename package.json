@@ -1,6 +1,6 @@
 {
   "name": "flutter-toolkit",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "type": "module",
   "private": true,
   "description": "Run Flutter apps per workspace, hot reload or restart, inspect with DevTools, build locally and connect coding agents.",
