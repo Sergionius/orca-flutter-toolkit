@@ -23,6 +23,7 @@ export type DevToolsFixtureOptions = {
   toolingStart?: 'immediate' | 'controlled'
   previewStart?: 'immediate' | 'controlled'
   openTabError?: Error
+  pageUrlResult?: string | null
 }
 
 export type DevToolsFixture = {
@@ -169,7 +170,7 @@ export function createDevToolsFixture(options: DevToolsFixtureOptions = {}): Dev
       tabs.push({ url, workspace: tabOptions.worktree ?? null, options: tabOptions })
       if (openTabError) throw openTabError
     },
-    pageUrl: (base, page) => `${base}${page}`,
+    pageUrl: (base, page) => options.pageUrlResult === undefined ? `${base}${page}` : options.pageUrlResult,
     vm: {
       callExtension: async () => ({ data: '' }),
       toggle: async () => '',

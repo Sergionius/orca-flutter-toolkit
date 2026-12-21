@@ -246,3 +246,60 @@ test('dispose is idempotent for every preview instance', async () => {
   await new Promise((resolve) => setImmediate(resolve))
   assert.equal(fixture.previewStops.get('preview-1'), 1)
 })
+
+test('preview is bound to the tooling instance that created it', async () => {
+  const fixture = createDevToolsFixture({ previewStart: 'controlled' })
+  const service = createDevToolsService(fixture.ports)
+
+  const firstPreview = service.widgetPreview()
+  while (fixture.previewStarts.length < 1) await new Promise((resolve) => setImmediate(resolve))
+
+  fixture.setClientOpen('tooling-1', false)
+  const replacement = service.ensureTooling()
+  while (fixture.toolingStarts.length < 2) await new Promise((resolve) => setImmediate(resolve))
+  fixture.resolveTooling(fixture.toolingStarts[1])
+  await replacement
+
+  fixture.resolvePreview(fixture.previewStarts[0])
+  await assert.rejects(firstPreview, /Workspace changed/)
+  assert.equal(fixture.previewToolingIds.get('preview-1'), 'tooling-1')
+  assert.equal(fixture.previewStops.get('preview-1'), 1)
+  service.dispose()
+})
+
+test('replacement tooling receives a new preview base URL', async () => {
+  const fixture = createDevToolsFixture()
+  const service = createDevToolsService(fixture.ports)
+
+  await service.widgetPreview()
+  fixture.setClientOpen('tooling-1', false)
+  await service.ensureTooling()
+  await service.widgetPreview()
+
+  assert.equal(fixture.previewStarts.length, 2)
+  assert.equal(fixture.previewToolingIds.get('preview-2'), 'tooling-2')
+  assert.equal(fixture.tabs.at(-1)?.url, fixture.previewStarts[1].url)
+  service.dispose()
+})
+
+test('opening pages replaces a closed tooling session before opening a tab', async () => {
+  const fixture = createDevToolsFixture()
+  const service = createDevToolsService(fixture.ports)
+  await service.ensureTooling()
+  fixture.setClientOpen('tooling-1', false)
+
+  await service.openSidebar()
+  assert.equal(fixture.toolingStarts.length, 2)
+  assert.equal(fixture.toolingStops.get('tooling-1'), 1)
+  assert.equal(fixture.tabs.at(-1)?.url, 'http://127.0.0.1:2/editorSidebar')
+  service.dispose()
+})
+
+test('opening pages rejects a missing URL without opening a tab', async () => {
+  const fixture = createDevToolsFixture({ pageUrlResult: null })
+  const service = createDevToolsService(fixture.ports)
+
+  await assert.rejects(service.openDevToolsPage({ page: 'inspector' }), /DevTools page is unavailable/)
+  assert.equal(fixture.tabs.length, 0)
+  service.dispose()
+})
