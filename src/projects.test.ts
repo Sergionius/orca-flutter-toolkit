@@ -4,6 +4,33 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync, symlinkSync } from 'node
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { flutterProjects, flutterProjectNames } from './projects.ts'
+import { createProjectsService } from './application/projects/service.ts'
+
+test('project service preserves Problems file opening and IDE actions', async () => {
+  const opened: string[] = []
+  const xcode: string[] = []
+  const androidStudio: string[] = []
+  const service = createProjectsService({
+    workspace: async () => ({ id: 'ws', path: '/workspace/app', workspaceRoot: '/workspace', flutter: 'flutter', dart: 'dart' }),
+    run: async () => ({ stdout: '{"android-studio-dir":"/opt/android-studio"}' }),
+    terminal: async () => '',
+    openFile: async (_id, absolute, relative) => opened.push(`${absolute}|${relative}`),
+    project: () => ({ present: [], extensions: [] }),
+    exists: (path) => path === '/workspace/app/ios/Runner.xcworkspace' || path === '/workspace/app/android',
+    folders: () => [],
+    isFlutterProject: () => false,
+    openXcode: async (path) => xcode.push(path),
+    openAndroidStudio: async (dir, android, platform) => androidStudio.push(`${dir}|${android}|${platform}`),
+    platform: 'darwin'
+  })
+
+  assert.equal(await service.openFile('lib/main.dart'), 'Opened lib/main.dart')
+  assert.deepEqual(opened, ['/workspace/app/lib/main.dart|lib/main.dart'])
+  assert.equal(await service.openInXcode(), 'Opened ios/Runner.xcworkspace')
+  assert.deepEqual(xcode, ['/workspace/app/ios/Runner.xcworkspace'])
+  assert.equal(await service.openInAndroidStudio(), 'Opened android in Android Studio')
+  assert.deepEqual(androidStudio, ['/opt/android-studio|/workspace/app/android|darwin'])
+})
 
 test('discovery ignores pure Dart, generated packages and links; nested apps precede libraries', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'projects-'))
