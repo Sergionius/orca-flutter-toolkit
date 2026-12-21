@@ -23,6 +23,7 @@
   },
   "include": [
     "src/orca-ambient.d.ts",
+    "src/i18n.ts",
     "src/panel.tsx",
     "src/i18n.ts",
     "src/contracts/**/*.ts",

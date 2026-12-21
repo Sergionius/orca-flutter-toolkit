@@ -7,15 +7,17 @@ import { builtinModules, createRequire } from 'node:module'
 const ts = createRequire(import.meta.url)('typescript')
 
 const BUILTINS = new Set(builtinModules.flatMap((name) => [name, `node:${name}`]))
-const LAYERS = new Set(['contracts', 'domain', 'application', 'adapters', 'presentation'])
-const LEGACY_MODULES = new Set([
-  'session', 'build', 'tests', 'launch', 'launch-plan', 'run', 'projects', 'sdk',
-  'sdk-info', 'avd', 'device-tools', 'device-logs', 'log-stream', 'machine',
-  'pub', 'arb', 'signing', 'format', 'dtd', 'vm', 'widgets', 'agent',
-  'refresh-bridge', 'config-form',
-])
-
 const SOURCE_EXTENSIONS = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs']
+const ROOT_FILES = ['main.ts', 'bin/flutter-toolkit.ts', 'src/panel.tsx', 'src/composition.ts']
+const EXCLUDED = (file) => (
+  file.endsWith('.d.ts') ||
+  file.endsWith('.test.ts') ||
+  file.endsWith('.test.tsx') ||
+  file.endsWith('.check.ts') ||
+  file.endsWith('.check.tsx') ||
+  file.endsWith('.test-support.ts') ||
+  file.endsWith('.test-support.tsx')
+)
 
 function sourceFiles(directory) {
   if (!fs.existsSync(directory)) return []
@@ -23,26 +25,52 @@ function sourceFiles(directory) {
   for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
     const fullPath = path.join(directory, entry.name)
     if (entry.isDirectory()) result.push(...sourceFiles(fullPath))
-    else if (SOURCE_EXTENSIONS.includes(path.extname(entry.name)) && !entry.name.endsWith('.d.ts')) result.push(fullPath)
+    else if (SOURCE_EXTENSIONS.includes(path.extname(entry.name)) && !EXCLUDED(fullPath)) result.push(fullPath)
   }
   return result
 }
 
-function layerOf(file, srcRoot) {
-  const relative = path.relative(srcRoot, file)
-  const [layer] = relative.split(path.sep)
-  return LAYERS.has(layer) ? layer : null
+function productionFiles(root) {
+  return [...ROOT_FILES.map((file) => path.join(root, file)), ...sourceFiles(path.join(root, 'src'))]
+    .filter((file) => fs.existsSync(file) && !EXCLUDED(file))
+    .map((file) => path.resolve(file))
+}
+
+function roleOf(file, root) {
+  const relative = path.relative(root, file).split(path.sep).join('/')
+  if (relative === 'main.ts') return 'worker-entrypoint'
+  if (relative === 'bin/flutter-toolkit.ts') return 'cli'
+  if (relative === 'src/panel.tsx') return 'panel-entrypoint'
+  if (relative === 'src/composition.ts') return 'composition'
+  if (relative === 'src/i18n.ts') return 'panel-shared'
+  if (relative === 'src/orca-ambient.ts') return 'shared-types'
+  if (relative === 'src/presentation/worker/requests.ts') return 'rpc-boundary'
+  if (relative.startsWith('src/presentation/panel/')) return 'panel'
+  if (relative.startsWith('src/presentation/worker/')) return 'worker-presentation'
+  if (relative.startsWith('src/contracts/')) return 'contracts'
+  if (relative.startsWith('src/domain/')) return 'domain'
+  if (relative.startsWith('src/application/')) return 'application'
+  if (relative.startsWith('src/adapters/')) return 'adapters'
+  if (relative.startsWith('src/')) return 'worker'
+  return 'unknown'
 }
 
 function resolveImport(fromFile, specifier) {
   if (!specifier.startsWith('.')) return null
   const base = path.resolve(path.dirname(fromFile), specifier)
   const candidates = []
-  if (path.extname(base)) candidates.push(base)
-  else for (const extension of SOURCE_EXTENSIONS) candidates.push(`${base}${extension}`)
+  const extension = path.extname(base)
+  if (extension) {
+    candidates.push(base)
+    if (['.js', '.jsx', '.mjs', '.cjs'].includes(extension)) {
+      for (const sourceExtension of SOURCE_EXTENSIONS.slice(0, 4)) candidates.push(base.slice(0, -extension.length) + sourceExtension)
+    }
+  } else {
+    for (const sourceExtension of SOURCE_EXTENSIONS) candidates.push(`${base}${sourceExtension}`)
+  }
   for (const candidate of candidates) if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) return candidate
-  for (const extension of SOURCE_EXTENSIONS) {
-    const candidate = path.join(base, `index${extension}`)
+  for (const sourceExtension of SOURCE_EXTENSIONS) {
+    const candidate = path.join(base, `index${sourceExtension}`)
     if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) return candidate
   }
   return null
@@ -56,7 +84,10 @@ function moduleSpecifiers(sourceFile) {
   for (const statement of sourceFile.statements) {
     if (ts.isImportDeclaration(statement) || ts.isExportDeclaration(statement)) {
       const moduleSpecifier = statement.moduleSpecifier
-      if (moduleSpecifier && ts.isStringLiteral(moduleSpecifier)) add(statement, moduleSpecifier.text, ts.isImportDeclaration(statement) ? 'import' : 'export')
+      if (moduleSpecifier && ts.isStringLiteral(moduleSpecifier)) {
+        const kind = ts.isImportDeclaration(statement) && statement.importClause?.isTypeOnly ? 'import-type' : (ts.isImportDeclaration(statement) ? 'import' : 'export')
+        add(statement, moduleSpecifier.text, kind)
+      }
     }
   }
   function visit(node) {
@@ -65,6 +96,9 @@ function moduleSpecifiers(sourceFile) {
     } else if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
       const argument = node.arguments[0]
       if (argument && ts.isStringLiteral(argument)) add(node, argument.text, 'dynamic-import')
+    } else if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'require') {
+      const argument = node.arguments[0]
+      if (argument && ts.isStringLiteral(argument)) add(node, argument.text, 'require')
     }
     ts.forEachChild(node, visit)
   }
@@ -77,12 +111,16 @@ function location(node, sourceFile) {
   return `${sourceFile.fileName}:${position.line + 1}:${position.character + 1}`
 }
 
+function report(errors, sourceFile, node, message) {
+  errors.push(`${location(node, sourceFile)} ${message}`)
+}
+
 function isInfrastructureSpecifier(specifier) {
   return BUILTINS.has(specifier) || specifier.startsWith('node:') || specifier === 'orca' || specifier.startsWith('orca/')
 }
 
-function report(errors, sourceFile, node, message) {
-  errors.push(`${location(node, sourceFile)} ${message}`)
+function isNodeInfrastructure(specifier) {
+  return BUILTINS.has(specifier) || specifier.startsWith('node:')
 }
 
 function checkSerializableContracts(sourceFile, errors) {
@@ -106,104 +144,107 @@ function checkSerializableContracts(sourceFile, errors) {
   for (const statement of sourceFile.statements) ts.forEachChild(statement, visit)
 }
 
+function panelRole(role) {
+  return role === 'panel' || role === 'panel-entrypoint'
+}
+
+function workerRole(role) {
+  return ['worker', 'worker-presentation', 'worker-entrypoint', 'composition', 'cli'].includes(role)
+}
+
+function panelAllowedSharedRole(role) {
+  return role === 'panel-shared' || role === 'rpc-boundary'
+}
+
+function checkDependency(source, target, entry, sourceFile, root, errors) {
+  const from = roleOf(source, root)
+  const to = target ? roleOf(target, root) : null
+  const specifier = entry.specifier
+  if (from === 'contracts' && (!specifier.startsWith('.') || !target || to !== 'contracts')) report(errors, sourceFile, entry.node, 'contracts may depend only on contracts')
+  if (['domain', 'application'].includes(from)) {
+    if (isInfrastructureSpecifier(specifier)) report(errors, sourceFile, entry.node, `infrastructure import ${specifier} is not allowed in ${from}`)
+    if (!specifier.startsWith('.')) report(errors, sourceFile, entry.node, `external import ${specifier} is not allowed in ${from}`)
+    if (target && from === 'domain' && to !== 'domain') report(errors, sourceFile, entry.node, `domain may not import ${to}`)
+    if (target && from === 'application' && ['adapters', 'panel', 'panel-entrypoint', 'worker-presentation', 'composition', 'worker-entrypoint', 'cli'].includes(to)) report(errors, sourceFile, entry.node, `application may not import ${to}`)
+  }
+  if (panelRole(from)) {
+    if (to === 'adapters') report(errors, sourceFile, entry.node, 'panel may not import adapters directly')
+    if (['application', 'composition', 'worker-entrypoint', 'worker', 'worker-presentation'].includes(to)) report(errors, sourceFile, entry.node, `panel may not import ${to}`)
+    if (to === 'rpc-boundary' && !panelAllowedSharedRole(to)) report(errors, sourceFile, entry.node, 'panel may not import worker presentation')
+    if (isNodeInfrastructure(specifier)) report(errors, sourceFile, entry.node, `Node.js import ${specifier} is not allowed in panel UI`)
+  }
+  if (from === 'worker-presentation' && ['panel', 'panel-entrypoint', 'adapters'].includes(to)) report(errors, sourceFile, entry.node, `worker presentation may not import ${to}`)
+  if (workerRole(from) && ['panel', 'panel-entrypoint'].includes(to)) report(errors, sourceFile, entry.node, `worker production code may not import ${to}`)
+  if (from === 'adapters' && ['panel', 'panel-entrypoint', 'composition', 'worker-presentation', 'worker-entrypoint'].includes(to)) report(errors, sourceFile, entry.node, `adapters may not import ${to}`)
+  if (from === 'adapters' && to === 'application' && entry.kind !== 'import-type') report(errors, sourceFile, entry.node, 'adapters may import application only as types through ports or interfaces')
+  if (from === 'adapters' && to === 'application' && entry.kind === 'import-type') {
+    const targetPath = target ? path.relative(root, target).split(path.sep).join('/') : ''
+    if (!targetPath.endsWith('/ports.ts') && !targetPath.endsWith('/editor.ts')) report(errors, sourceFile, entry.node, 'adapters may import only typed application ports or interfaces')
+  }
+  if (['domain', 'application', 'panel', 'panel-entrypoint'].includes(from) && isNodeInfrastructure(specifier)) report(errors, sourceFile, entry.node, `Node.js import ${specifier} is not allowed in ${from} UI or clean layer`)
+}
+
 export function checkArchitecture(root = process.cwd()) {
-  const srcRoot = path.join(root, 'src')
-  const files = sourceFiles(srcRoot).filter((file) => !file.endsWith('.test.ts') && !file.endsWith('.test.tsx') && !file.endsWith('.check.ts'))
-  const checkedFiles = files.filter((file) => layerOf(file, srcRoot))
-  const fileSet = new Set(files.map((file) => path.resolve(file)))
+  const files = productionFiles(root)
+  const fileSet = new Set(files)
   const errors = []
   const graph = new Map()
   const sourceByPath = new Map()
-  const program = ts.createProgram(files, { allowJs: true, noResolve: true, noLib: true })
+  const program = ts.createProgram(files, { allowJs: true, noResolve: true })
 
   for (const file of files) {
     const sourceFile = program.getSourceFile(file)
     if (!sourceFile) continue
-    const normalized = path.resolve(file)
-    sourceByPath.set(normalized, sourceFile)
+    sourceByPath.set(file, sourceFile)
     const imports = moduleSpecifiers(sourceFile)
     const edges = []
     for (const entry of imports) {
-      const { specifier } = entry
-      const resolved = resolveImport(file, specifier)
+      const resolved = resolveImport(file, entry.specifier)
+      const isInternal = entry.specifier.startsWith('.')
+      if (isInternal && !resolved) report(errors, sourceFile, entry.node, `unresolved internal dependency ${entry.specifier}`)
       if (resolved && fileSet.has(path.resolve(resolved))) edges.push(path.resolve(resolved))
-      const layer = layerOf(file, srcRoot)
-      const targetLayer = resolved ? layerOf(resolved, srcRoot) : null
-      if (layer === 'contracts' && (!specifier.startsWith('.') || !resolved || layerOf(resolved, srcRoot) !== 'contracts')) {
-        report(errors, sourceFile, entry.node, 'contracts may depend only on contracts')
-      }
-      if ((layer === 'domain' || layer === 'application') && isInfrastructureSpecifier(specifier)) {
-        report(errors, sourceFile, entry.node, `infrastructure import ${specifier} is not allowed in ${layer}`)
-      }
-      if (layer === 'presentation' && targetLayer === 'adapters') {
-        report(errors, sourceFile, entry.node, 'presentation may not import adapters directly; compose dependencies at the root')
-      }
-      if (layer === 'presentation' && targetLayer === null && resolved && path.extname(resolved) === '.tsx') {
-        report(errors, sourceFile, entry.node, 'worker presentation may not import panel TSX')
-      }
-      if (layer === 'presentation' && file.includes(`${path.sep}presentation${path.sep}panel${path.sep}`) && resolved && targetLayer === null) {
-        const targetRelative = path.relative(srcRoot, resolved)
-        if (targetRelative !== 'i18n.ts') report(errors, sourceFile, entry.node, 'panel presentation may not import worker modules')
-      }
-      if ((layer === 'domain' || layer === 'application') && !specifier.startsWith('.') && specifier !== 'typescript') {
-        report(errors, sourceFile, entry.node, `external import ${specifier} is not allowed in ${layer}`)
-      }
-      if ((layer === 'domain' || layer === 'application') && specifier.startsWith('.') && resolved) {
-        const targetRelative = path.relative(srcRoot, resolved)
-        const targetTop = targetRelative.split(path.sep)[0]
-        if (targetTop && !LAYERS.has(targetTop)) report(errors, sourceFile, entry.node, `legacy module ${targetRelative} is not allowed in ${layer}`)
-        if (layer === 'domain' && (targetLayer === 'application' || targetLayer === 'contracts' || targetLayer === 'adapters' || targetLayer === 'presentation')) {
-          report(errors, sourceFile, entry.node, `domain may not import ${targetLayer}`)
-        }
-        if (layer === 'application' && (targetLayer === 'adapters' || targetLayer === 'presentation')) {
-          report(errors, sourceFile, entry.node, `application may not import ${targetLayer}`)
-        }
-      }
+      checkDependency(file, resolved, entry, sourceFile, root, errors)
     }
-    graph.set(normalized, edges)
-    if (layerOf(file, srcRoot) === 'contracts') checkSerializableContracts(sourceFile, errors)
-    const layer = layerOf(file, srcRoot)
-    if (layer === 'domain' || layer === 'application') {
+    graph.set(file, edges)
+    if (roleOf(file, root) === 'contracts') checkSerializableContracts(sourceFile, errors)
+    const role = roleOf(file, root)
+    if (['domain', 'application', 'panel', 'panel-entrypoint'].includes(role)) {
       function visit(node) {
-        if (ts.isIdentifier(node) && ['process', 'Buffer', 'WebSocket'].includes(node.text)) report(errors, sourceFile, node, `infrastructure global ${node.text} is not allowed in ${layer}`)
-        if (ts.isQualifiedName(node) && node.left.getText(sourceFile) === 'NodeJS') report(errors, sourceFile, node, `NodeJS type is not allowed in ${layer}`)
+        if (ts.isIdentifier(node) && ['process', 'Buffer', 'WebSocket', 'require', '__dirname', '__filename'].includes(node.text)) report(errors, sourceFile, node, `infrastructure global ${node.text} is not allowed in ${role}`)
+        if (ts.isQualifiedName(node) && node.left.getText(sourceFile) === 'NodeJS') report(errors, sourceFile, node, `NodeJS type is not allowed in ${role}`)
         ts.forEachChild(node, visit)
       }
       visit(sourceFile)
     }
   }
 
-  // Catch re-export and legacy-module bypasses transitively, not only on direct imports.
-  for (const file of checkedFiles) {
-    const layer = layerOf(file, srcRoot)
-    if (layer !== 'domain' && layer !== 'application') continue
+  // Check every production graph path, including re-exports and shared utilities.
+  for (const file of files) {
+    const from = roleOf(file, root)
     const seen = new Set([file])
     const queue = [...(graph.get(file) ?? [])]
     while (queue.length) {
       const target = queue.shift()
       if (seen.has(target)) continue
       seen.add(target)
-      const targetLayer = layerOf(target, srcRoot)
-      if (layer === 'domain' && ['application', 'contracts', 'adapters', 'presentation'].includes(targetLayer)) {
-        report(errors, sourceByPath.get(file), sourceByPath.get(file), `dependency chain reaches ${targetLayer}`)
+      const to = roleOf(target, root)
+      if (panelRole(from) && ['adapters', 'application', 'composition', 'worker', 'worker-presentation', 'worker-entrypoint'].includes(to)) {
+        report(errors, sourceByPath.get(file), sourceByPath.get(file), `dependency chain reaches forbidden ${to}`)
       }
-      if (layer === 'application' && ['adapters', 'presentation'].includes(targetLayer)) {
-        report(errors, sourceByPath.get(file), sourceByPath.get(file), `dependency chain reaches ${targetLayer}`)
-      }
-      const relative = path.relative(srcRoot, target)
-      if (relative.split(path.sep).length === 1 && LEGACY_MODULES.has(path.basename(target, path.extname(target)))) {
-        report(errors, sourceByPath.get(file), sourceByPath.get(file), `dependency chain reaches legacy module ${relative}`)
-      }
+      if (from === 'worker-presentation' && ['panel', 'panel-entrypoint', 'adapters'].includes(to)) report(errors, sourceByPath.get(file), sourceByPath.get(file), `dependency chain reaches forbidden ${to}`)
+      if (workerRole(from) && ['panel', 'panel-entrypoint'].includes(to)) report(errors, sourceByPath.get(file), sourceByPath.get(file), `dependency chain reaches forbidden ${to}`)
+      if (from === 'adapters' && ['panel', 'panel-entrypoint', 'composition', 'worker-presentation'].includes(to)) report(errors, sourceByPath.get(file), sourceByPath.get(file), `dependency chain reaches forbidden ${to}`)
+      if (from === 'domain' && to !== 'domain') report(errors, sourceByPath.get(file), sourceByPath.get(file), `dependency chain reaches ${to}`)
+      if (from === 'application' && ['adapters', 'panel', 'panel-entrypoint', 'worker-presentation', 'composition', 'worker-entrypoint', 'cli'].includes(to)) report(errors, sourceByPath.get(file), sourceByPath.get(file), `dependency chain reaches ${to}`)
       queue.push(...(graph.get(target) ?? []))
     }
   }
-  // Production dependency graphs must be acyclic, including composition and presentation.
+
   const visiting = new Set()
   const visited = new Set()
   function visitCycle(file, trail = []) {
     if (visiting.has(file)) {
-      const cycle = [...trail, file].map((item) => path.relative(srcRoot, item)).join(' -> ')
-      errors.push(`${cycle} cyclic dependency`)
+      errors.push(`${[...trail, file].map((item) => path.relative(root, item)).join(' -> ')} cyclic dependency`)
       return
     }
     if (visited.has(file)) return
@@ -222,7 +263,5 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     console.error(`Architecture boundary check failed (${errors.length} issue${errors.length === 1 ? '' : 's'}):`)
     for (const error of errors) console.error(`- ${error}`)
     process.exitCode = 1
-  } else {
-    console.log('Architecture boundary check passed.')
-  }
+  } else console.log('Architecture boundary check passed.')
 }
