@@ -10,6 +10,7 @@ export const emulators = atom<AvailableEmulator[]>([])
 export const selected = atom<string | null>(null)
 export const project = atom<ProjectSnapshot>({ platforms: [], extensions: [] })
 export const configuration = atom<string | null>(null)
+export const configs = atom<import('../../../contracts/configuration.ts').LaunchConfiguration[]>([])
 
 let workspaceId: string | null = null
 let generation = 0

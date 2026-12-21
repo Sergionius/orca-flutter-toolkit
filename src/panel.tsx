@@ -36,7 +36,7 @@ import {
 } from 'orca'
 import { resolveLanguage, translate, type Language } from './i18n'
 import { status, progress, runError, logLines, mode, build, canRerun, session, logStream, applySessionSnapshot } from './presentation/panel/state/session.ts'
-import { packages, projectNames, activePackage, devices, emulators, selected, project, configuration, resetWorkspaceState } from './presentation/panel/state/workspace.ts'
+import { packages, projectNames, activePackage, devices, emulators, selected, project, configuration, configs, resetWorkspaceState } from './presentation/panel/state/workspace.ts'
 import { settings, sdkPathDraft, language as lang, BOOLEAN_SETTINGS, OFF_BY_DEFAULT, SDK_MODES, LANGUAGES } from './presentation/panel/state/settings.ts'
 import { tab } from './presentation/panel/state/navigation.ts'
 import { pending, result, fallback } from './presentation/panel/state/operations.ts'
@@ -45,6 +45,14 @@ import { loadPanelSettings } from './presentation/panel/actions/settings.ts'
 import { createCommandActions } from './presentation/panel/actions/commands.ts'
 import { text as panelText } from './presentation/panel/shared/language.ts'
 import { configurationFromForm, emptyForm, formFromEntry, type ConfigForm } from './config-form'
+import { Header as PanelHeader } from './presentation/panel/components/Header.tsx'
+import { Devices as PanelDevices, type DevicesProps } from './presentation/panel/components/Devices.tsx'
+import { RunTab as PanelRunTab } from './presentation/panel/tabs/RunTab.tsx'
+import { ConfigEditor as PanelConfigEditor } from './presentation/panel/configuration/ConfigEditor.tsx'
+import { editing as panelEditing, openConfigurationEditor } from './presentation/panel/configuration/state.ts'
+import { createConfigurationActions } from './presentation/panel/actions/configuration.ts'
+import { loadSdkInfo } from './presentation/panel/actions/sdk.ts'
+import { gpsPreset, avdImages, avdImage, avdName } from './presentation/panel/state/device.ts'
 import type { AvailableDevice, AvailableEmulator } from './contracts/devices.ts'
 import { createPanelClient } from './presentation/panel/shared/requests.ts'
 import type { LaunchConfiguration } from './contracts/configuration.ts'
@@ -129,10 +137,6 @@ const pubAddDev = atom(false)
 
 let workspaceId: string | null = null
 let generation = 0
-const gpsPreset = atom<string | null>(null)
-const avdImages = atom<{ id: string; label: string }[] | null>(null)
-const avdImage = atom('')
-const avdName = atom('')
 const nativeLogs = atom<{ workspaceId: string; id: string; source: string; lines: string[] } | null>(null)
 const logSearch = atom('')
 // Widget summary tree from the running app; a click on a node opens its source file.
@@ -145,7 +149,6 @@ type LogStream = NonNullable<SessionSnapshot['logStream']>
 type SdkInfo = SdkInfoSnapshot
 const sdkInfoData = atom<SdkInfo | null>(null)
 const problems = atom<Problem[] | null>(null)
-const configs = atom<LaunchConfiguration[]>([])
 
 // Every component reads the language it renders in, so a change redraws the whole panel.
 // Outside a render it only reads the current value.
@@ -387,6 +390,7 @@ async function loadWorkspace(rescan = false, name?: string) {
   set(build, null)
   set(pending, false)
   set(editing, null)
+  set(panelEditing, null)
   set(launchText, null)
   set(signing, {})
   set(buildOptions, null)
@@ -477,7 +481,7 @@ function runTarget() {
 }
 
 // Stays above the tabs: the state, the run controls and the last message or error of the current workspace.
-function Header() {
+function LegacyHeader() {
   const t = useText()
   const current = read(session)
   const state = read(status)
@@ -516,7 +520,7 @@ function Header() {
   )
 }
 
-function RunTab() {
+function LegacyRunTab() {
   const t = useText()
   const current = read(session)
   const busy = !!current || read(pending) || building()
@@ -524,7 +528,7 @@ function RunTab() {
   const logs = read(logLines)
   return (
     <Stack gap="sm">
-      <ConfigEditor />
+      <LegacyConfigEditor />
       <Row justify="between" align="center">
         <Text muted size="xs">{t('Configuration')}</Text>
         <Row gap="none">
@@ -547,7 +551,7 @@ function RunTab() {
         <Button size="sm" variant="outline" icon="refresh" disabled={busy || !read(canRerun)} onPress={() => void act('rerun')}>{t('Rerun')}</Button>
       </Row>
       {logs.length ? <Collapsible title={t('Run output')} defaultOpen><Text size="xs">{logs.join('\n').slice(-10000)}</Text></Collapsible> : null}
-      <Collapsible title={t('Emulators and platforms')}><Devices /></Collapsible>
+      <Collapsible title={t('Emulators and platforms')}><LegacyDevices /></Collapsible>
     </Stack>
   )
 }
@@ -557,7 +561,7 @@ function openEditor(originalName: string | null, entry: LaunchConfiguration | nu
 }
 
 // Edits .vscode/launch.json through the worker: the person sees the resulting file before it is written.
-function ConfigEditor() {
+function LegacyConfigEditor() {
   const t = useText()
   const state = read(editing)
   if (!state) return null
@@ -833,7 +837,7 @@ function BuildTab() {
   )
 }
 
-function Devices() {
+function LegacyDevices() {
   const t = useText()
   const list = read(devices)
   const { platforms } = read(project)
@@ -1110,11 +1114,7 @@ function ToolsTab() {
   return (
     <Stack gap="xs">
       <Collapsible title={t('SDK info')}>
-        <Button size="sm" variant="outline" onPress={() => void guarded(async () => {
-          const request = generation
-          const found = await rpc.request('flutter.sdkInfo', {}, { timeoutMs: 90000 })
-          if (request === generation && found.workspaceId === workspaceId) set(sdkInfoData, found)
-        })}>{t('Show SDK info')}</Button>
+        <Button size="sm" variant="outline" onPress={() => loadSdkInfo(rpc, () => generation, () => workspaceId, (value) => set(sdkInfoData, value), fail)()}>{t('Show SDK info')}</Button>
         {(() => { const info = read(sdkInfoData); if (!info || info.workspaceId !== workspaceId) return null
           const sdk = info.sdk
           const lines = sdk ? [
@@ -1311,6 +1311,7 @@ export default function Panel() {
   const area = read(tab)
   const side = area === 'problems' || area === 'settings' || area === 'packages' ? area : null
   const changeTab = (v: string) => { set(tab, v); if (v === 'build') { void loadSigning(read(buildKind)); void loadBuildOptions() } }
+  const configurationActions = createConfigurationActions(rpc, () => workspaceId, guarded, (listing) => applyLaunch(listing as LaunchListing))
   if (!roots) return <Text muted>{t('Checking for Flutter projects…')}</Text>
   if (!roots.length) return (
     <Stack gap="sm">
@@ -1321,7 +1322,7 @@ export default function Panel() {
   return (
     <Stack gap="md">
       {roots.length > 1 && roots.every((v) => read(projectNames)[v]) ? <Select label={t('Package')} value={read(activePackage) ?? ''} options={roots.map((v) => ({ value: v, label: read(projectNames)[v] }))} disabled={!!read(session) || building()} onChange={(v) => void loadWorkspace(false, v)} /> : null}
-      <Header />
+      <PanelHeader t={t} busy={!!read(session) || read(pending) || building()} needsDevice={runTarget().needsDevice} start={runTarget().start} act={act} loadPackages={() => { if (!read(pub)) void loadPackages() }} refresh={() => void loadWorkspace(true)} building={building()} result={last} />
       {side ? (
         <Row justify="between" align="center">
           <Heading level={3}>{side === 'problems' ? t('Problems') : side === 'packages' ? t('Packages') : t('Settings')}</Heading>
@@ -1335,7 +1336,7 @@ export default function Panel() {
         /* Two short rows instead of one long strip: five tabs in Russian did not fit the narrow sidebar. */
         <Stack gap="none">
         <Tabs label={t('Flutter areas')} value={['run', 'build', 'tests'].includes(area) ? area : ''} onChange={changeTab}>
-          <Tab value="run" label={t('Run')}><RunTab /></Tab>
+          <Tab value="run" label={t('Run')}><PanelRunTab configActions={configurationActions} t={t} act={act} selectConfiguration={(name) => { set(mode, ''); void selecting(() => pickConfiguration(name)) }} selectDevice={(id) => void selecting(() => pick(id))} openEditor={(name, entry) => openConfigurationEditor(name, entry, formFromEntry, read(launchText))} devices={{ t, guarded, enablePlatform: (platform) => void enablePlatform(platform), launchEmulator: (id) => void launchEmulator(id), loadImages: () => void guarded(async () => { const found = await rpc.request('flutter.androidImages', {}, { timeoutMs: 30000 }); set(avdImages, found.images); if (!found.images.some((image: { id: string }) => image.id === read(avdImage))) set(avdImage, found.images[0]?.id ?? ''); return null }), prepareAvd: () => void guarded(async () => { const reply = await rpc.request('flutter.prepareAvd', { workspaceId, name: read(avdName), image: read(avdImage) }); return typeof reply === 'string' ? reply : reply.message }), setGps: () => void guarded(async () => { const id = read(selected); const preset = read(gpsPreset); if (id && preset) { await rpc.request('flutter.setGps', { workspaceId, id, preset }); set(gpsPreset, null) } return null }) }} /></Tab>
           <Tab value="build" label={t('Build')}><BuildTab /></Tab>
           <Tab value="tests" label={t('Tests')}><TestsTab /></Tab>
         </Tabs>
