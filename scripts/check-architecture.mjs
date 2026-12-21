@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 import fs from 'node:fs'
 import path from 'node:path'
-import { builtinModules } from 'node:module'
-import ts from 'typescript'
+import { builtinModules, createRequire } from 'node:module'
+
+// Orca's test loader rejects package imports; this Node-only checker uses the local dev dependency.
+const ts = createRequire(import.meta.url)('typescript')
 
 const BUILTINS = new Set(builtinModules.flatMap((name) => [name, `node:${name}`]))
 const LAYERS = new Set(['contracts', 'domain', 'application', 'adapters', 'presentation'])
