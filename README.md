@@ -88,7 +88,7 @@ Start a debug app in Orca. From a development checkout, put the CLI on PATH once
 
 ```sh
 mkdir -p ~/.local/bin
-ln -s "$PWD/bin/flutter-toolkit.mjs" ~/.local/bin/flutter-toolkit
+ln -s "$PWD/bin/flutter-toolkit.ts" ~/.local/bin/flutter-toolkit
 ```
 
 Run inside the Flutter package or pass `--project /path/to/package`. No VS Code, TCP server, agent account or cloud API is needed. The CLI resolves the nearest `pubspec.yaml` and only contacts that package, even when a different Orca tab is active.
@@ -160,7 +160,7 @@ orca plugin validate .
 
 The tests check the parsers against real CLI output, `dart format` through the real `dart`, and that the manifest, the worker and the panel agree on command and request names.
 
-Run `node --test src/*.test.mjs` for the worker tests without Orca. Use `orca plugin release-entry .` to check the committed install tree without publishing a release. The repository includes the required Dart grammar directly.
+Run `npm test` for the worker tests without Orca (or `node --test src/*.test.ts`). Use `orca plugin release-entry .` to check the committed install tree without publishing a release. The repository includes the required Dart grammar directly.
 
 ## Credits and license
 

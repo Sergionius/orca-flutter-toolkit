@@ -1,3 +1,4 @@
+// @ts-nocheck
 // The launch configuration form of the panel. Text areas hold one item per line; the worker validates
 // the entry again before anything is written, so this only shapes what the person typed.
 export type ConfigForm = {

@@ -1,0 +1,15 @@
+{
+  "name": "flutter-toolkit",
+  "version": "1.4.0",
+  "type": "module",
+  "private": true,
+  "description": "Run Flutter apps per workspace, hot reload or restart, inspect with DevTools, build locally and connect coding agents.",
+  "scripts": {
+    "test": "node --test src/agent.test.ts src/arb.test.ts src/avd.test.ts src/build.test.ts src/config-form.test.ts src/device-logs.test.ts src/device-tools.test.ts src/i18n.test.ts src/launch-edit.test.ts src/launch-plan.test.ts src/launch.test.ts src/log-stream.test.ts src/manifest.test.ts src/projects.test.ts src/pub.test.ts src/refresh-bridge.test.ts src/run.test.ts src/sdk-info.test.ts src/sdk.test.ts src/session.test.ts src/signing.test.ts src/tabs.test.ts src/tests.test.ts src/widgets.test.ts src/workspace.test.ts",
+    "test:worker": "node --test src/agent.test.ts src/arb.test.ts src/avd.test.ts src/build.test.ts src/config-form.test.ts src/device-logs.test.ts src/device-tools.test.ts src/i18n.test.ts src/launch-edit.test.ts src/launch-plan.test.ts src/launch.test.ts src/log-stream.test.ts src/manifest.test.ts src/projects.test.ts src/pub.test.ts src/refresh-bridge.test.ts src/run.test.ts src/sdk-info.test.ts src/sdk.test.ts src/session.test.ts src/signing.test.ts src/tabs.test.ts src/tests.test.ts src/widgets.test.ts src/workspace.test.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.8.0"
+  }
+}

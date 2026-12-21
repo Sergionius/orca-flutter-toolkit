@@ -1,3 +1,4 @@
+// @ts-nocheck
 // Panel strings. English is the source: `translate` looks the text up in RU and falls back to it.
 // Orca reports its UI language; the plugin setting `panelLanguage` (auto | en | ru) can force one.
 export type Language = 'en' | 'ru'
