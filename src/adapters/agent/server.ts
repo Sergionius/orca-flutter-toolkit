@@ -1,0 +1,77 @@
+import { createHash } from 'node:crypto'
+import { chmodSync, existsSync, lstatSync, mkdirSync, realpathSync, unlinkSync } from 'node:fs'
+import { createConnection, createServer } from 'node:net'
+import { homedir } from 'node:os'
+import { dirname, join } from 'node:path'
+import type { ManagedRun } from '../../application/run/ports.ts'
+
+export type AgentRun = ManagedRun
+
+export function projectRoot(cwd: string): string {
+  let dir = realpathSync(cwd)
+  while (!existsSync(join(dir, 'pubspec.yaml'))) {
+    if (dirname(dir) === dir) throw new Error('Run inside a Flutter package or supply --project <directory>.')
+    dir = dirname(dir)
+  }
+  return dir
+}
+
+function endpoint(root: string, home: string, create: boolean): string {
+  const dir = join(home, '.flutter-toolkit')
+  if (create) mkdirSync(dir, { recursive: true, mode: 0o700 })
+  const stat = lstatSync(dir)
+  if (!stat.isDirectory() || stat.uid !== (process.getuid?.() ?? -1) || (stat.mode & 0o077)) throw new Error('The ~/.flutter-toolkit directory must be private (mode 0700) and owned by you.')
+  const path = join(dir, `${createHash('sha256').update(realpathSync(root)).digest('hex').slice(0, 32)}.sock`)
+  if (Buffer.byteLength(path) > 102) throw new Error('Home directory path too long for Flutter Toolkit socket.')
+  return path
+}
+
+export async function agentCommand(run: AgentRun, action: string): Promise<Record<string, unknown>> {
+  if (run.done) throw new Error('Flutter session ended.')
+  if (action === 'status') return { state: run.state, device: run.device, mode: run.mode, progress: run.progress, error: run.error }
+  if (action === 'logs') return { logs: run.logs.slice(-60) }
+  if (action !== 'reload' && action !== 'restart') throw new Error('Unsupported Flutter action.')
+  const message = await run.restart(action === 'restart', 'manual')
+  return { message, performedMode: action }
+}
+
+export async function serveAgent(run: AgentRun, home: string = homedir()): Promise<(() => void) | undefined> {
+  if (process.platform === 'win32') throw new Error('Local agent sockets require macOS or Linux.')
+  const path = endpoint(run.root, home, true)
+  if (existsSync(path)) {
+    const stat = lstatSync(path)
+    if (!stat.isSocket()) throw new Error('Invalid Flutter Toolkit socket path.')
+    await new Promise<void>((ok, fail) => {
+      const probe = createConnection(path, () => { probe.destroy(); fail(new Error('Another worker owns the Flutter agent socket.')) })
+      probe.on('error', (error: NodeJS.ErrnoException) => {
+        try {
+          if (error.code === 'ECONNREFUSED' && lstatSync(path).ino === stat.ino) unlinkSync(path)
+          else if (error.code !== 'ENOENT') return fail(error)
+          ok()
+        } catch (nested) { fail(nested as Error) }
+      })
+    })
+  }
+  if (run.done) return
+  const server = createServer((socket) => {
+    socket.on('error', () => socket.destroy())
+    socket.setTimeout(3000, () => socket.destroy())
+    let input = ''
+    const read = (chunk: string | Buffer) => {
+      input += chunk
+      if (input.length > 32) return socket.destroy()
+      if (!input.includes('\n')) return
+      socket.off('data', read)
+      socket.setTimeout(95000)
+      const send = (payload: Record<string, unknown>) => socket.end(JSON.stringify(payload) + '\n')
+      agentCommand(run, input.trim()).then((value) => send({ ok: true, ...value }), (error: Error) => send({ ok: false, error: error.message }))
+    }
+    socket.on('data', read)
+  })
+  await new Promise<void>((ok, fail) => { server.once('error', fail); server.listen(path, ok) })
+  const close = () => server.close()
+  run.closed.then(close)
+  server.unref()
+  chmodSync(path, 0o600)
+  return close
+}

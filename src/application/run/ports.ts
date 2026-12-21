@@ -19,7 +19,44 @@ export type ManagedRun = {
   readonly done: boolean
   readonly links: { readonly vmService?: string }
   readonly closed: Promise<void>
+  readonly plan?: unknown
+  log?(text: string): void
   stop(): Promise<void>
   restart(fullRestart: boolean, reason?: string): Promise<string>
   signal(signal: string): void
+}
+
+export type RunKind = {
+  title: string
+  args: string
+  mode: string
+}
+
+export type RunWorkspace = {
+  id: string
+  path: string
+  workspaceRoot: string | null
+  mode: string
+  sdkPath: string
+  flutter: string
+  dart: string
+}
+
+export type RunLaunchPlan = {
+  cwd: string
+  deviceId?: string | null
+  device?: string | null
+  mode: string
+}
+
+export type RunService = {
+  startRun(kindId?: string): Promise<void>
+  launch(workspace: RunWorkspace, kindId: string, reservation: { release(): void; setPhase(phase: 'starting' | 'running'): void }): Promise<void>
+  control(action: string, workspaceId?: string | null): Promise<string>
+  rerun(): Promise<void>
+  reloadForSave(input: { workspaceId: string | null; path: string }): (() => Promise<void>) & { fullRestart?: boolean; owner?: unknown } | null
+  active(workspaceId?: string | null): ManagedRun | null
+  output(workspaceId?: string | null): ManagedRun | null
+  lastKind(workspaceId: string): string | null
+  dispose(): void
 }

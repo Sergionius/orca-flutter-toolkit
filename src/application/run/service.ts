@@ -1,0 +1,131 @@
+import type { ActivityCoordinator, ActivityReservation } from '../session/activity.ts'
+import { createReloadForSave } from './reload.ts'
+import type { ManagedRun, RunKind, RunLaunchPlan, RunService, RunWorkspace } from './ports.ts'
+
+export type RunServicePorts = {
+  workspace: {
+    id(): string | null
+    current(): Promise<RunWorkspace>
+    packageName(): string | null
+    preference(id: string): { configuration: string | null; device: { id: string; name: string } | null } | null | undefined
+    remember(id: string, patch: { configuration?: string | null }): Promise<void>
+    isCurrent(id: string): Promise<boolean>
+  }
+  configurations(workspace: RunWorkspace): { name: string; args?: string[] }[]
+  prepare(workspace: RunWorkspace, configuration: unknown, kind: RunKind, device: { id: string; name: string } | null, mode: string, sdkPath: string): RunLaunchPlan & { cwd: string; deviceId?: string | null; device?: string | null }
+  platformExists(path: string, platform: string): boolean
+  isInside(root: string, path: string): boolean
+  refreshMode(root: string, files: string[]): 'reload' | 'restart' | null
+  createRun(plan: RunLaunchPlan, notify: () => void): ManagedRun
+  activities: ActivityCoordinator
+  onLaunch?: (run: ManagedRun) => void | Promise<void>
+  onChange(): void
+  spawn?: () => void
+}
+
+const kinds: Record<string, RunKind> = {
+  runDebug: { title: 'Flutter: Run', args: 'run --debug', mode: 'debug' },
+  run: { title: 'Flutter: Run', args: 'run', mode: 'debug' },
+  runProfile: { title: 'Flutter: Run (Profile)', args: 'run --profile', mode: 'profile' },
+  runRelease: { title: 'Flutter: Run (Release)', args: 'run --release', mode: 'release' },
+  attach: { title: 'Flutter: Attach', args: 'attach', mode: 'debug' }
+}
+
+export function createRunService(ports: RunServicePorts): RunService {
+  const runs = new Map<string, ManagedRun>()
+  const last = new Map<string, string>()
+
+  const output = (id?: string | null) => runs.get(id ?? '') ?? null
+  const active = (id?: string | null) => {
+    const run = output(id)
+    return run && !run.done ? run : null
+  }
+
+  async function startRun(kindId = 'run') {
+    const id = ports.workspace.id()
+    if (!id) throw new Error('Focus a Flutter workspace first.')
+    const reservation = ports.activities.reserve(id, 'run')
+    try {
+      const ws = await ports.workspace.current()
+      if (ws.id !== id || !ws.path || !ports.workspace.packageName()) throw new Error('Select a local Flutter project first.')
+      await launch(ws, kindId, reservation)
+    } catch (error) {
+      reservation.release()
+      throw error
+    }
+  }
+
+  async function launch(ws: RunWorkspace, kindId: string, reservation: ActivityReservation) {
+    const kind = kinds[kindId]
+    if (!kind) throw new Error(`Unknown run mode: ${kindId}`)
+    const saved = ports.workspace.preference(ws.id)
+    const selected = saved?.configuration ? ports.configurations(ws).find((item) => item.name === saved.configuration) : null
+    if (saved?.configuration && !selected) {
+      await ports.workspace.remember(ws.id, { configuration: null })
+      throw new Error('The saved launch configuration was removed. Select another one or run again for defaults.')
+    }
+    const plan = ports.prepare(ws, selected ?? { args: [] }, kind, saved?.device ?? null, ws.mode, ws.sdkPath)
+    const hostPlatformMap = { macos: 'macos', chrome: 'web', linux: 'linux', windows: 'windows' } as Record<string, string>
+    const hostPlatform = hostPlatformMap[plan.deviceId as string]
+    if (hostPlatform && !ports.platformExists(`${ws.path}/${hostPlatform}`, hostPlatform)) {
+      throw new Error(`${hostPlatform} is not enabled for this project. Select a supported device.`)
+    }
+    if (plan.deviceId === saved?.device?.id && saved?.device) plan.device = saved.device.name
+    if ([...runs.values()].some((run) => !run.done && run.deviceId === plan.deviceId && run.root === plan.cwd)) {
+      throw new Error('This project is already running on that device.')
+    }
+    let run!: ManagedRun
+    run = ports.createRun(plan, () => {
+      if (runs.get(ws.id) !== run) {
+        reservation.release()
+        return
+      }
+      if (run.done) reservation.release()
+      else reservation.setPhase(run.state === 'running' ? 'running' : 'starting')
+      ports.onChange()
+    })
+    runs.set(ws.id, run)
+    last.set(ws.id, kindId)
+    ;(run as ManagedRun & { start?: () => void }).start?.()
+    ports.onChange()
+    if (run.done) throw new Error(run.error)
+    await ports.onLaunch?.(run)
+  }
+
+  async function control(action: string, id?: string | null) {
+    const targetId = id ?? (await ports.workspace.current()).id
+    const run = active(targetId)
+    if (!run) throw new Error('Nothing is running in this workspace.')
+    if (!(await ports.workspace.isCurrent(targetId)) || active(targetId) !== run) throw new Error('Flutter session changed. Try again.')
+    if (action === 'stop') {
+      await run.stop()
+      if (run.error) throw new Error(run.error)
+      return 'Stopped'
+    }
+    return run.restart(action === 'restart')
+  }
+
+  async function rerun() {
+    const ws = await ports.workspace.current()
+    const kind = last.get(ws.id)
+    if (!kind) throw new Error('Nothing to rerun. Run the app first.')
+    if (active(ws.id)) await control('stop', ws.id)
+    if (!(await ports.workspace.isCurrent(ws.id))) throw new Error('Workspace changed during rerun.')
+    return startRun(kind)
+  }
+
+  return {
+    startRun,
+    launch,
+    control,
+    rerun,
+    reloadForSave: (input) => createReloadForSave(active, (root, path) => ports.isInside(root, path), ports.refreshMode, input),
+    active,
+    output,
+    lastKind: (id) => last.get(id) ?? null,
+    dispose() {
+      for (const run of runs.values()) if (!run.done) run.signal('SIGTERM')
+      runs.clear()
+    }
+  }
+}

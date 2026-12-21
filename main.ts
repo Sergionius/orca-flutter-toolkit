@@ -1,8 +1,8 @@
 import { dirname } from 'node:path'
 import type { OrcaAPI } from './src/orca-ambient.ts'
-import { serveAgent } from './src/agent.ts'
-import { watchRefreshRequests } from './src/refresh-bridge.ts'
-import { formatDart } from './src/format.ts'
+import { serveAgent } from './src/adapters/agent/server.ts'
+import { watchRefreshRequests } from './src/adapters/agent/refresh.ts'
+import { formatDart } from './src/adapters/node/format.ts'
 import { dartCommand } from './src/sdk.ts'
 import { sdkMode, TabUnavailable } from './src/session.ts'
 import { createApplication } from './src/composition.ts'
@@ -214,7 +214,7 @@ export default async function activate(orca: OrcaAPI) {
       const key = event.workspaceId as string
       const previous = reloadTimers.get(key)
       clearTimeout(previous?.timer)
-      if (previous?.reload.owner === reload.owner && previous.reload.fullRestart) reload.fullRestart = true
+      if (previous && previous.reload.owner === reload.owner && previous.reload.fullRestart) reload.fullRestart = true
       const timer = setTimeout(() => {
         reloadTimers.delete(key)
         reload().catch((e: unknown) => orca.log(String((e as Error)?.message ?? e)))

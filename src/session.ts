@@ -53,7 +53,9 @@ import { createBuildHistoryStore } from './adapters/storage/build-history.ts'
 import { createBuildArtifactsAdapter } from './adapters/node/build-artifacts.ts'
 import { buildPlan } from './adapters/flutter/build-plan.ts'
 import { LocalBuild } from './adapters/flutter/local-build.ts'
-import { createActivityCoordinator, type ActivityCoordinator, type ActivityReservation } from './application/session/activity.ts'
+import { createActivityCoordinator, type ActivityCoordinator } from './application/session/activity.ts'
+import { createRunService, type RunServicePorts } from './application/run/service.ts'
+import type { RunService, ManagedRun } from './application/run/ports.ts'
 import { projectSessionSnapshot, type SnapshotRun } from './application/session/snapshot.ts'
 import type { WorkspaceManager } from './application/session/ports.ts'
 import type { AvailableDevice, SelectedDevice } from './contracts/devices.ts'
@@ -215,12 +217,10 @@ function runHere(command: string, ws: { path: string | null; flutter: string; da
 }
 
 // Inactive workspaces keep their own Flutter process. Only the focused one updates the panel.
-export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter = spawn, onLaunch: ((run: FlutterMachine) => void) | null = null, deviceCommands: DeviceCommands = {}, widgetConnect: unknown = null, activities: ActivityCoordinator = createActivityCoordinator()) {
+export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter = spawn, onLaunch: ((run: ManagedRun) => void | Promise<void>) | null = null, deviceCommands: DeviceCommands = {}, widgetConnect: unknown = null, activities: ActivityCoordinator = createActivityCoordinator()) {
   let device: SelectedDevice | null = null
-  const runs = new Map<string, FlutterMachine>()
   let logsService: LogsService
   let deviceToolsService: ReturnType<typeof createDeviceToolsService>
-  const lastKind = new Map<string, string>()
   let workspaceId: string | null = null
   const preferences = { get: (id: string) => workspaceManager.preference(id) }
   const workspaceManager: WorkspaceManager = createWorkspaceManager({
@@ -258,15 +258,13 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
     device = saved?.device ?? null
     configuration = saved?.configuration ?? null
   }
-  const activeRun = (id?: string | null) => {
-    const run = runs.get(id ?? workspaceId ?? '')
-    return run && !run.done ? run : null
-  }
+  let runService: RunService
+  const activeRun = (id?: string | null) => runService?.active(id ?? workspaceId ?? '') ?? null
   let buildService: BuildService
   let testingService: TestingService
 
   function snapshot(): SessionSnapshot {
-    const output = runs.get(workspaceId ?? '')
+    const output = runService?.output(workspaceId ?? '')
     const run: SnapshotRun | null = output ? {
       state: output.state,
       progress: output.progress,
@@ -276,7 +274,7 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
       mode: output.mode,
       supportsRestart: output.supportsRestart !== false,
       done: output.done,
-      logs: output.logs
+      logs: [...output.logs]
     } : null
     const workspace = workspaceManager.snapshotState()
     return projectSessionSnapshot({
@@ -284,7 +282,7 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
       packageName: workspace.packageName ?? null,
       build: buildService?.snapshot(workspaceId) ?? null,
       run,
-      canRerun: lastKind.has(workspaceId ?? ''),
+      canRerun: Boolean(runService?.lastKind(workspaceId ?? '')),
       tests: testingService?.snapshot(workspaceId) ?? null,
       logStream: logsService?.snapshot(workspaceId) ?? null
     })
@@ -514,80 +512,30 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
   const cancelBuild = (id: string | undefined) => buildService.cancel(id)
   const openBuildDirectory = (opts: { workspaceId?: string; packageName?: string; target?: string; mode?: string } = {}) => buildService.openDirectory(opts)
 
-  async function startRun(kindId = 'run') {
-    const id = workspaceId
-    if (!id) throw new Error('Focus a Flutter workspace first.')
-    const reservation = activities.reserve(id, 'run')
-    try {
-      const ws = await focusedWorkspace()
-      if (ws.id !== id || !ws.path || !packageName()) throw new Error('Select a local Flutter project first.')
-      return await launch({ ...ws, path: ws.path }, kindId, reservation)
-    } catch (error) {
-      reservation.release()
-      throw error
-    }
+  const runPorts: RunServicePorts = {
+    workspace: {
+      id: () => workspaceId,
+      current: async () => { const ws = await focusedWorkspace(); if (!ws.path) throw new Error('Focus a Flutter workspace first.'); return { ...ws, path: ws.path } },
+      packageName,
+      preference: (id) => preferences.get(id),
+      remember: async (id, patch) => remember(id, patch),
+      isCurrent: async (id) => (await orca.host.call('workspace.readContext', {}))?.workspaceId === id && workspaceId === id
+    },
+    configurations: (ws) => launchList(ws),
+    prepare: (ws, config, kind, deviceValue, mode, sdkPath) => launchPlan(config as Parameters<typeof launchPlan>[0], ws, kind, deviceValue, mode, sdkPath),
+    platformExists: (path) => existsSync(path),
+    isInside,
+    refreshMode,
+    createRun: (plan, notify) => new FlutterMachine(plan as MachinePlan, notify, spawnFlutter),
+    activities,
+    onLaunch: onLaunch ?? undefined,
+    onChange
   }
+  runService = createRunService(runPorts)
 
-  async function launch(ws: { id: string; path: string; workspaceRoot: string | null; mode: string; sdkPath: string; flutter: string; dart: string }, kindId: string, reservation: ActivityReservation) {
-    const kind = RUN_KINDS[kindId]
-    const { configuration, device: prefDevice } = preferences.get(ws.id) ?? {}
-    const chosen = configuration ? launchList(ws).find((c) => c.name === configuration) : null
-    if (configuration && !chosen) {
-      await remember(ws.id, { configuration: null })
-      throw new Error('The saved launch configuration was removed. Select another one or run again for defaults.')
-    }
-    const plan = launchPlan((chosen ?? { args: [] }) as Parameters<typeof launchPlan>[0], ws, kind, prefDevice, ws.mode, ws.sdkPath)
-    const hostPlatformMap = { macos: 'macos', chrome: 'web', linux: 'linux', windows: 'windows' } as Record<string, string>
-    const hostPlatform = hostPlatformMap[plan.deviceId as string]
-    if (hostPlatform && !existsSync(join(ws.path, hostPlatform))) {
-      throw new Error(`${hostPlatform} is not enabled for this project. Select a supported device.`)
-    }
-    if (plan.deviceId === prefDevice?.id) plan.device = prefDevice?.name
-    if (plan.deviceId && [...runs.values()].some((r) => !r.done && r.deviceId === plan.deviceId && r.root === plan.cwd)) {
-      throw new Error('This project is already running on that device.')
-    }
-    const run = new FlutterMachine(plan, () => {
-      if (runs.get(ws.id) !== run) {
-        reservation.release()
-        return
-      }
-      if (run.done) reservation.release()
-      else reservation.setPhase(run.state === 'running' ? 'running' : 'starting')
-      if (workspaceId !== ws.id) return
-      onChange()
-      void syncTooling()
-    }, spawnFlutter)
-    runs.set(ws.id, run)
-    lastKind.set(ws.id, kindId)
-    run.start()
-    onChange()
-    if (run.done) throw new Error(run.error)
-    if (onLaunch) await onLaunch(run)
-  }
-
-  async function control(action: string, id = workspaceId) {
-    const run = activeRun(id)
-    if (!run) throw new Error('Nothing is running in this workspace.')
-    const ctx = await orca.host.call('workspace.readContext', {})
-    if (ctx?.workspaceId !== id || workspaceId !== id || activeRun(id) !== run) throw new Error('Flutter session changed. Try again.')
-    if (action === 'stop') {
-      await run.stop()
-      if (run.error) throw new Error(run.error)
-      return 'Stopped'
-    }
-    return run.restart(action === 'restart')
-  }
-
-  function reloadForSave({ workspaceId: id, path }: { workspaceId: string | null; path: string }) {
-    const run = activeRun(id)
-    if (!run || run.mode !== 'debug' || !isInside(run.root, path)) return null
-    const refresh = async () => {
-      if (activeRun(id) === run && run.state === 'running') await run.restart(refresh.fullRestart as boolean, 'save')
-    }
-    refresh.fullRestart = refreshMode(run.root, [path]) === 'restart'
-    refresh.owner = run
-    return refresh
-  }
+  const startRun = (kindId = 'run') => runService.startRun(kindId)
+  const control = (action: string, id = workspaceId) => runService.control(action, id)
+  const reloadForSave = (input: { workspaceId: string | null; path: string }) => runService.reloadForSave(input)
 
   // `dart analyze` exits non-zero when it finds problems, but the report is still on stdout.
   async function analyze() {
@@ -873,7 +821,7 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
       const run = activeRun()
       if (!run) throw new Error('Nothing is running. Run the app first.')
       const result = (await callExtension(uri, name === 'dumpWidgets' ? 'ext.flutter.debugDumpApp' : 'ext.flutter.debugDumpRenderTree', {})) as { data?: unknown } | undefined
-      for (const line of String(result?.data ?? '').split('\n')) run.log(line)
+      for (const line of String(result?.data ?? '').split('\n')) run.log?.(line)
       return 'See Run output'
     }
     if (name === 'cancelInspectWidget') {
@@ -901,14 +849,7 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
   }
 
   // Dart-Code dart.rerunLastDebugSession: stop the run (if any) and start the same kind again.
-  async function rerun() {
-    const id = workspaceId
-    const kindId = lastKind.get(id as string)
-    if (!kindId) throw new Error('Nothing to rerun. Run the app first.')
-    if (activeRun()) await control('stop', id)
-    if (workspaceId !== id) throw new Error('Workspace changed during rerun.')
-    return startRun(kindId)
-  }
+  const rerun = () => runService.rerun()
 
   async function copyUri(what: string) {
     const t = await ensureTooling() as { dtd: { uri: string } }
@@ -995,7 +936,7 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
     buildService.dispose()
     testingService.dispose()
     logsService?.dispose()
-    for (const run of runs.values()) if (!run.done) run.signal('SIGTERM')
+    runService.dispose()
     if (preview) killTree(preview.child.pid)
     tooling?.then((t: unknown) => (t as { stop: () => void }).stop()).catch(() => {})
   }

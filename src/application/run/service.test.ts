@@ -1,0 +1,41 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { createActivityCoordinator } from '../session/activity.ts'
+import { createRunService } from './service.ts'
+
+function fakeRun() {
+  let done = false
+  return {
+    root: '/project', mode: 'debug', state: 'starting', progress: '', error: '', logs: [], title: 'Run', deviceId: 'phone', device: 'Phone', appId: null,
+    started: false, supportsRestart: true, done, links: {}, closed: new Promise<void>(() => {}),
+    start() {}, stop: async () => {}, restart: async () => 'Hot reload complete', signal() {}
+  }
+}
+
+function service() {
+  let id = 'A'; const runs = []
+  const run = fakeRun()
+  const result = createRunService({
+    workspace: { id: () => id, current: async () => ({ id, path: '/project', workspaceRoot: '/project', mode: 'debug', sdkPath: '', flutter: 'flutter', dart: 'dart' }), packageName: () => '.', preference: () => ({ configuration: null, device: null }), remember: async () => {}, isCurrent: async (value) => value === id },
+    configurations: () => [], prepare: () => ({ cwd: '/project', deviceId: 'phone', mode: 'debug' }), platformExists: () => true, isInside: (_root, path) => path.startsWith('/project/'), refreshMode: () => 'reload', createRun: () => { runs.push(run); return run }, activities: createActivityCoordinator(), onChange: () => {}
+  })
+  return { result, runs }
+}
+
+test('Run service reserves before preparation and remembers the run kind', async () => {
+  const { result, runs } = service()
+  await result.startRun('runProfile')
+  assert.equal(runs.length, 1)
+  assert.equal(result.lastKind('A'), 'runProfile')
+  assert.equal(result.output('A'), runs[0])
+})
+
+test('Run service keeps reload bound to the original process and root', async () => {
+  const { result, runs } = service()
+  await result.startRun()
+  const reload = result.reloadForSave({ workspaceId: 'A', path: '/project/lib/main.dart' })
+  assert.ok(reload)
+  assert.equal(result.reloadForSave({ workspaceId: 'B', path: '/project/lib/main.dart' }), null)
+  assert.equal(result.reloadForSave({ workspaceId: 'A', path: '/outside.dart' }), null)
+  assert.equal(runs.length, 1)
+})

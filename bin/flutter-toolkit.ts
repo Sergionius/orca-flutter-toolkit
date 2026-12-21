@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 import { resolve } from 'node:path'
-import { projectRoot, refreshMode, requestAgent } from '../src/agent.ts'
+import { projectRoot } from '../src/adapters/agent/server.ts'
+import { refreshMode } from '../src/adapters/agent/refresh.ts'
+import { requestAgent } from '../src/adapters/agent/client.ts'
 
 const args = process.argv.slice(2)
 const json = args.includes('--json')
