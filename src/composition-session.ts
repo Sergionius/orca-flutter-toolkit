@@ -37,9 +37,11 @@ import { createManagedPidStore } from './adapters/storage/managed-pids.ts'
 import { fetchWidgetTree } from './adapters/devtools/widgets.ts'
 import { takeScreenshot } from './adapters/devtools/screenshot.ts'
 import { copyToClipboard } from './adapters/node/clipboard.ts'
-import { avdCreatePlan, installedImages } from './adapters/flutter/avd.ts'
-import { createFlutterDevicesAdapter } from './adapters/flutter/devices.ts'
+import { avdCreatePlan, createAndroidSdkAdapter } from './adapters/flutter/avd.ts'
+import { createEmulatorVerifier, createFlutterDevicesAdapter } from './adapters/flutter/devices.ts'
 import { createDevicesService } from './application/devices/service.ts'
+import { createAvdService } from './application/devices/avd.ts'
+import { createDeviceVerification } from './application/devices/verification.ts'
 import { createSdkService } from './application/sdk/service.ts'
 import { discoverProjects } from './adapters/node/project-discovery.ts'
 import { createOrcaWorkspaceHost } from './adapters/orca/workspace.ts'
@@ -335,65 +337,44 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
     fvmPin
   })
 
-  function sdkRoot(): string | null {
-    if (deviceCommands.sdkRoot) return deviceCommands.sdkRoot()
-    const candidates = [process.env.ANDROID_SDK_ROOT, process.env.ANDROID_HOME,
-      process.platform === 'darwin' ? join(process.env.HOME ?? '', 'Library/Android/sdk') : join(process.env.HOME ?? '', 'Android/Sdk')]
-    return candidates.find((candidate) => candidate && existsSync(join(candidate, 'system-images'))) ?? null
-  }
-
-  async function androidImages() {
-    const ws = await focusedWorkspace()
-    const sdk = sdkRoot()
-    return { workspaceId: ws.id, images: sdk ? installedImages(sdk) : [] }
-  }
-
-  async function prepareAvd(opts: { workspaceId?: string; image?: string; name?: string } = {}) {
-    const { workspaceId: expectedId, image, name } = opts
-    const ws = await focusedWorkspace()
-    if (!ws.path || ws.id !== expectedId) throw new Error('Workspace changed. Try again.')
-    const sdk = sdkRoot()
-    if (!sdk) throw new Error('Android SDK system images are not installed locally.')
-    const plan = avdCreatePlan(name ?? '', image ?? '', installedImages(sdk), sdk, process.env.HOME ?? '')
-    if ((await orca.host.call('workspace.readContext', {}))?.workspaceId !== ws.id || workspaceManager.id !== ws.id) throw new Error('Workspace changed. Try again.')
-    await openTerminal(orca, ws.id, 'Flutter: Create Android Emulator', `${shellQuote(plan.file)} ${plan.args.map((value) => shellQuote(value)).join(' ')}`, { enter: false })
-    return 'Review the AVD command in the terminal and press Enter to create it. No SDK packages will be installed.'
-  }
-
   const launchEmulator = (id: string) => devicesService.launchEmulator(id)
-
-  async function verifiedEmulator(ws: { id: string; path: string | null; flutter: string; dart: string }, id: string | undefined) {
-    if (!ws.path || preferences.get(ws.id)?.device?.id !== id) throw new Error('Select an emulator in the current workspace first.')
-    const live = (await devices(ws)).find((candidate: Device) => candidate.id === id)
-    if (!live) throw new Error('The selected emulator is no longer connected.')
-    let isEmulator = false
-    if (live.platformType === 'android' && /^emulator-[0-9]+$/.test(id as string)) {
-      const { stdout } = await (deviceCommands.execFile ?? execFileAsync)('adb', ['-s', id as string, 'shell', 'getprop', 'ro.kernel.qemu'], { timeout: 5000, windowsHide: true })
-      isEmulator = stdout.trim() === '1'
-    } else if (live.platformType === 'ios' && process.platform === 'darwin') {
-      const { stdout } = await (deviceCommands.execFile ?? execFileAsync)('xcrun', ['simctl', 'list', 'devices', 'booted', '--json'], { timeout: 5000, windowsHide: true })
-      const list = JSON.parse(stdout).devices as Record<string, { udid: string; state: string }[]> | undefined
-      isEmulator = Object.values(list ?? {}).some((devices) => Array.isArray(devices) && devices.some((device) => device.udid === id && device.state === 'Booted'))
-    }
-    if ((await orca.host.call('workspace.readContext', {}))?.workspaceId !== ws.id || workspaceManager.id !== ws.id || preferences.get(ws.id)?.device?.id !== id) {
-      throw new Error('Workspace or selected emulator changed. Try again.')
-    }
-    return { ...live, isEmulator }
-  }
+  const sdkAdapter = createAndroidSdkAdapter({ override: deviceCommands.sdkRoot })
+  const avdService = createAvdService({
+    workspace: async () => {
+      const ws = await focusedWorkspace()
+      return { id: ws.id, path: ws.path, flutter: ws.flutter, dart: ws.dart }
+    },
+    sdkRoot: sdkAdapter.root,
+    images: sdkAdapter.images,
+    createPlan: avdCreatePlan,
+    terminal: (request) => openOrcaTerminal(orca, request),
+    quote: shellQuote,
+    home: () => process.env.HOME ?? '',
+    isCurrent: async (id) => (await orca.host.call('workspace.readContext', {}))?.workspaceId === id && workspaceManager.id === id
+  })
 
   const deviceExecutor = createDeviceToolsAdapter(deviceCommands.execFile ?? execFileAsync)
+  const emulatorVerifier = createEmulatorVerifier({ execFile: deviceCommands.execFile ?? execFileAsync, platform: process.platform })
+  const deviceVerification = createDeviceVerification({
+    currentWorkspace: async () => {
+      const ws = await focusedWorkspace()
+      return { id: ws.id, path: ws.path, flutter: ws.flutter, dart: ws.dart }
+    },
+    selected: (id) => preferences.get(id)?.device,
+    list: (ws) => devicesAdapter.list(ws),
+    isEmulator: emulatorVerifier
+  })
   const streamAdapter = createLogStreamAdapter({
     spawn: deviceCommands.spawn ?? spawn,
     kill: deviceCommands.killStream ?? killTree,
     addPid: (pid) => managedPids.add(pid),
     removePid: (pid) => managedPids.remove(pid)
   })
-  const verifyDevice = async (id: string, selected: string | undefined) => verifiedEmulator(await focusedWorkspace(), selected)
   const currentWorkspace = async () => ({ id: (await focusedWorkspace()).id })
-  deviceToolsService = createDeviceToolsService({ currentWorkspace, verifyDevice: async (id, selected) => verifyDevice(id, selected), execute: deviceExecutor.execute })
+  deviceToolsService = createDeviceToolsService({ currentWorkspace, verifyDevice: deviceVerification.verify, execute: deviceExecutor.execute })
   logsService = createLogsService({
     currentWorkspace,
-    verifyDevice: async (id, selected) => verifyDevice(id, selected),
+    verifyDevice: deviceVerification.verify,
     execute: deviceExecutor.execute,
     createStream: (plan, _workspaceId, notify) => streamAdapter.create(plan, notify),
     onChange
@@ -581,8 +562,8 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
     nextDevice,
     emulators,
     launchEmulator,
-    androidImages,
-    prepareAvd,
+    androidImages: avdService.androidImages,
+    prepareAvd: avdService.prepareAvd,
     setGps,
     deviceLogs,
     widgetTree: devtoolsService.widgetTree,

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createDevicesService } from './service.ts'
+import { createDeviceVerification } from './verification.ts'
 
 test('devices service revalidates selection and keeps workspace preferences', async () => {
   const calls: string[] = []
@@ -16,6 +17,20 @@ test('devices service revalidates selection and keeps workspace preferences', as
   assert.deepEqual(calls, ['one:phone'])
   await assert.rejects(() => service.selectDevice('missing', 'one'), /Device not found/)
   await assert.rejects(() => service.selectDevice('phone', 'other'), /Workspace changed/)
+})
+
+test('device verification uses the requested workspace and rejects stale selection', async () => {
+  let workspaceId = 'one'
+  let selected = 'phone'
+  const service = createDeviceVerification({
+    currentWorkspace: async () => ({ id: workspaceId, path: '/one', flutter: 'flutter', dart: 'dart' }),
+    selected: () => ({ id: selected, name: 'Phone' }),
+    list: async () => [{ id: 'phone', name: 'Phone', platform: 'android', platformType: 'android', emulatorId: null }],
+    isEmulator: async () => { selected = 'other'; return true }
+  })
+  await assert.rejects(() => service.verify('one', 'phone'), /changed/)
+  workspaceId = 'two'
+  await assert.rejects(() => service.verify('one', 'phone'), /first/)
 })
 
 test('next device cycles through the live list and emulator launch validates ids', async () => {

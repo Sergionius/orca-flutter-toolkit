@@ -3,6 +3,27 @@ import { join, sep } from 'node:path'
 
 type DirEntry = import('node:fs').Dirent
 export type SystemImage = { id: string; label: string }
+
+export type AndroidSdkRootOptions = {
+  override?: () => string | null
+  env?: NodeJS.ProcessEnv
+  platform?: NodeJS.Platform
+  home?: string
+}
+
+export function androidSdkRoot(options: AndroidSdkRootOptions = {}): string | null {
+  if (options.override) return options.override()
+  const env = options.env ?? process.env
+  const platform = options.platform ?? process.platform
+  const home = options.home ?? env.HOME ?? ''
+  const candidates = [env.ANDROID_SDK_ROOT, env.ANDROID_HOME,
+    platform === 'darwin' ? join(home, 'Library/Android/sdk') : join(home, 'Android/Sdk')]
+  return candidates.find((candidate) => candidate && existsSync(join(candidate, 'system-images'))) ?? null
+}
+
+export function createAndroidSdkAdapter(options: AndroidSdkRootOptions = {}) {
+  return { root: () => androidSdkRoot(options), images: installedImages }
+}
 export function installedImages(sdk: string): SystemImage[] {
   const root = join(sdk, 'system-images')
   if (!existsSync(root)) return []
