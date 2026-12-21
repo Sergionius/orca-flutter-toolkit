@@ -1,11 +1,9 @@
-import { exec, execFile, spawn } from 'node:child_process'
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { execFile, spawn } from 'node:child_process'
+import { relative } from 'node:path'
 import { promisify } from 'node:util'
 import type { OrcaAPI } from './orca-ambient.ts'
-import { enablablePlatforms, PLATFORMS } from './domain/devices/platforms.ts'
 import { isInside } from './domain/projects/analysis.ts'
-import { packageRoots, parseExtensionName, projectInfo, findProjectFolders, isFlutterProject, projectDirectories, hasPubspec, filePathFromUri } from './adapters/node/project-files.ts'
+import { projectInfo, findProjectFolders, isFlutterProject, projectDirectories, hasPubspec, filePathFromUri, pathExists } from './adapters/node/project-files.ts'
 import { killStale, killTree, pageUrl } from './adapters/devtools/dtd.ts'
 import { vmWsUrl, callExtension, cancelInspect, toggle as toggleVm } from './adapters/devtools/vm.ts'
 import { openOrcaTab, TabUnavailable } from './adapters/orca/tabs.ts'
@@ -13,8 +11,7 @@ export { openOrcaTab, TabUnavailable } from './adapters/orca/tabs.ts'
 import { launchPlan } from './adapters/flutter/launch-plan.ts'
 import { createConfigurationService } from './application/configuration/service.ts'
 import { createLaunchFiles } from './adapters/node/launch-files.ts'
-import { dartCommand, flutterCommand, sdkInvocation, SDK_MODES, fvmPin } from './adapters/flutter/sdk.ts'
-import { configuredDevice, type LaunchConfig } from './domain/configuration/launch.ts'
+import { sdkInvocation, fvmPin } from './adapters/flutter/sdk.ts'
 import { shellQuote } from './domain/configuration/document.ts'
 import type { LaunchConfiguration } from './contracts/configuration.ts'
 import { FlutterMachine, type MachinePlan } from './adapters/flutter/machine.ts'
@@ -25,7 +22,7 @@ import { TestRun } from './adapters/flutter/test-run.ts'
 import { createPackagesService } from './application/quality/packages.ts'
 import { createLocalizationsService } from './application/quality/localizations.ts'
 import { createReleaseChecksService } from './application/quality/release-checks.ts'
-import { flutterPubCommand } from './adapters/flutter/pub.ts'
+import { createFlutterCommands, currentPlatform } from './adapters/flutter/commands.ts'
 import type { PubPlan } from './domain/quality/pub.ts'
 import { refreshMode } from './adapters/agent/refresh.ts'
 import { auditArb } from './adapters/node/localizations.ts'
@@ -55,7 +52,7 @@ import { LocalBuild } from './adapters/flutter/local-build.ts'
 import { createActivityCoordinator, type ActivityCoordinator } from './application/session/activity.ts'
 import { createProjectsService } from './application/projects/service.ts'
 import { createProjectAnalysis } from './application/projects/analysis.ts'
-import { openTerminal as openOrcaTerminal } from './adapters/orca/terminal.ts'
+import { openTerminal as openOrcaTerminal, openWorkspaceCommand } from './adapters/orca/terminal.ts'
 import { openEditorFile } from './adapters/orca/editor.ts'
 import { analyzeDart } from './adapters/flutter/analyze.ts'
 import { openXcode, openAndroidStudio } from './adapters/node/external-ide.ts'
@@ -71,7 +68,6 @@ import type { AvailableDevice, SelectedDevice } from './contracts/devices.ts'
 import type { SessionSnapshot } from './contracts/session.ts'
 export type { SessionSnapshot } from './contracts/session.ts'
 
-const execAsync = promisify(exec)
 const execFileAsync = promisify(execFile) as (
   file: string,
   args: string[],
@@ -81,18 +77,15 @@ const execFileAsync = promisify(execFile) as (
 
 type Device = AvailableDevice
 
-type HostWorkspace = { id: string; hostId: string | null; path: string }
-
-type WorkspaceContext = {
+type FocusedWorkspace = {
   id: string
   path: string | null
+  workspaceRoot: string | null
   mode: string
   sdkPath: string
   flutter: string
   dart: string
 }
-
-type FocusedWorkspace = WorkspaceContext & { workspaceRoot: string | null; path: string | null }
 
 type PreferencesValue = {
   packageName: string | null
@@ -108,51 +101,15 @@ export type DeviceCommands = {
   killStream?: (pid: number | undefined) => void
 }
 
-// The panel can override the mode configured in launch.json.
-const RUN_KINDS: Record<string, { title: string; args: string; mode: string }> = {
-  runDebug: { title: 'Flutter: Run', args: 'run --debug', mode: 'debug' },
-  run: { title: 'Flutter: Run', args: 'run', mode: 'debug' },
-  runProfile: { title: 'Flutter: Run (Profile)', args: 'run --profile', mode: 'profile' },
-  runRelease: { title: 'Flutter: Run (Release)', args: 'run --release', mode: 'release' },
-  attach: { title: 'Flutter: Attach', args: 'attach', mode: 'debug' }
-}
-
-// The sdkMode setting: `auto` follows the project's FVM pin, `fvm` and `flutter` force one.
-export async function sdkMode(orca: OrcaAPI): Promise<string> {
-  const mode = await orca.settings.get('sdkMode')
-  return SDK_MODES.includes(String(mode)) ? String(mode) : 'auto'
-}
-
-async function workspaceContext(orca: OrcaAPI): Promise<WorkspaceContext> {
-  const ctx = await orca.host.call('workspace.readContext', {})
-  if (!ctx?.workspaceId) throw new Error('Focus a workspace first')
-  const { workspaces = [] } = await orca.host.call('workspace.list', {})
-  const ws = workspaces.find((w: HostWorkspace) => w.id === ctx.workspaceId)
-  // shortcut: FVM is detected only on this machine; SSH and runtime workspaces use plain `flutter`. Revisit with remote support.
-  const path = !ws?.hostId || ws.hostId === 'local' ? (ws?.path ?? null) : null
-  const mode = await sdkMode(orca)
-  const sdkPath = String(await orca.settings.get('flutterSdkPath') ?? '')
-  return { id: ctx.workspaceId, path, mode, sdkPath, flutter: flutterCommand(path, mode, sdkPath), dart: dartCommand(path, mode, sdkPath) }
-}
-
-// With enter: false the command is typed but not run, so the user can finish it (e.g. the project name).
-async function openTerminal(orca: OrcaAPI, workspaceId: string, title: string, text: string, { enter = true }: { enter?: boolean } = {}): Promise<string> {
-  return openOrcaTerminal(orca, { workspaceId, title, command: text, enter })
-}
-
-// The command is built only from constants (`flutter`, `fvm flutter`, `dart`, `fvm dart` and fixed arguments),
-// so running it through the shell is safe. Used for quick commands whose output the worker reads.
-function runHere(command: string, ws: { path: string | null; flutter: string; dart: string }, { timeout = 60_000 }: { timeout?: number } = {}) {
-  if (!ws.path) throw new Error('This needs a local workspace')
-  return execAsync(command, { cwd: ws.path, timeout, maxBuffer: 16 * 1024 * 1024, windowsHide: true })
-}
+const commands = createFlutterCommands()
 
 // Inactive workspaces keep their own Flutter process. Only the focused one updates the panel.
 export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter = spawn, onLaunch: ((run: ManagedRun) => void | Promise<void>) | null = null, deviceCommands: DeviceCommands = {}, widgetConnect: unknown = null, activities: ActivityCoordinator = createActivityCoordinator()) {
   let logsService: LogsService
   let deviceToolsService: ReturnType<typeof createDeviceToolsService>
+  const workspaceHost = createOrcaWorkspaceHost(orca)
   const workspaceManager: WorkspaceManager = createWorkspaceManager({
-    host: createOrcaWorkspaceHost(orca),
+    host: workspaceHost,
     preferences: createPreferencesStore(orca),
     discover: discoverProjects,
     onChange
@@ -225,47 +182,44 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
     if (workspaceManager.id === id) void devtoolsService?.syncTooling().catch(() => {})
   }
 
-  async function runCommand({ tool, title, args, enter }: { tool: string; title: string; args: string; enter?: boolean }) {
-    const ws = await focusedWorkspace()
-    const cd = ws.path && ws.path !== ws.workspaceRoot ? `cd ${shellQuote(ws.path)} && ` : ''
-    const text = `${cd}${ws[tool as keyof typeof ws]} ${args}`
-    await openTerminal(orca, ws.id, title, text, { enter: enter !== false })
-    return text
-  }
 
   const projectsPorts = {
     workspace: async () => {
       const ws = await focusedWorkspace()
       return { id: ws.id, path: ws.path, workspaceRoot: ws.workspaceRoot, flutter: ws.flutter, dart: ws.dart }
     },
-    run: (command: string, ws: { path: string | null }, options?: { timeout?: number }) => runHere(command, ws as { path: string | null; flutter: string; dart: string }, options),
+    run: (command: string, ws: { path: string | null; flutter: string; dart: string }, options?: { timeout?: number }) => commands.project(command, ws, options?.timeout),
     terminal: (request: { workspaceId: string; title: string; command: string; enter?: boolean }) => openOrcaTerminal(orca, request),
     openFile: (id: string, absolute: string, shown: string) => openEditorFile(orca, id, absolute, shown),
     project: (root: string, requested: string[]) => projectInfo(root, requested),
-    exists: (path: string) => existsSync(path),
+    exists: pathExists,
     folders: findProjectFolders,
     isFlutterProject,
     openXcode,
     openAndroidStudio,
-    platform: process.platform
+    platform: currentPlatform
   }
   const projectsService = createProjectsService(projectsPorts)
+  const runCommand = async ({ tool, title, args, enter }: { tool: string; title: string; args: string; enter?: boolean }) => {
+    const ws = await focusedWorkspace()
+    return openWorkspaceCommand(orca, { workspaceId: ws.id, workspaceRoot: ws.workspaceRoot, path: ws.path, title, tool: ws[tool as 'flutter' | 'dart'], args, enter })
+  }
   const projectAnalysis = createProjectAnalysis({ workspace: projectsPorts.workspace, run: projectsPorts.run, analyze: analyzeDart })
 
   const devicesAdapter = createFlutterDevicesAdapter(
-    (command, ws) => runHere(command, ws),
+    (command, ws) => commands.project(command, ws),
     deviceCommands.listDevices
   )
   const devicesService = createDevicesService({
     workspace: async () => {
       const ws = await focusedWorkspace()
-      return { id: ws.id, path: ws.path, flutter: ws.flutter, dart: ws.dart }
+      return { id: ws.id, path: ws.path, workspaceRoot: ws.workspaceRoot, flutter: ws.flutter, dart: ws.dart }
     },
     list: (ws) => devicesAdapter.list(ws),
     emulators: (ws) => devicesAdapter.emulators(ws),
     remember: async (id, value) => remember(id, { device: value }),
     selected: (id) => preferences.get(id)?.device,
-    launch: (ws, id) => runCommand({ tool: 'flutter', title: 'Flutter: Launch Emulator', args: `emulators --launch ${id}` })
+    launch: async (ws, id) => openWorkspaceCommand(orca, { workspaceId: ws.id, workspaceRoot: ws.workspaceRoot ?? ws.path, path: ws.path, title: 'Flutter: Launch Emulator', tool: ws.flutter, args: `emulators --launch ${id}` })
   })
   const devices = async (workspace?: { id: string; path: string | null; flutter: string; dart: string }): Promise<Device[]> =>
     devicesService.devices() as Promise<Device[]>
@@ -300,7 +254,7 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
         const config = name ? launchList(ws).find((item) => item.name === name) : null
         return config ?? (name === null ? { args: [] } : null)
       },
-      isCurrent: async (id) => (await orca.host.call('workspace.readContext', {}))?.workspaceId === id && workspaceManager.id === id
+      isCurrent: async (id) => (await workspaceHost.context())?.workspaceId === id && workspaceManager.id === id
     },
     prepare: {
       prepare: ({ workspace, configuration, target, mode }) => buildPlan(workspace, {
@@ -312,15 +266,15 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
         cwd: configuration.cwd ?? undefined,
         preCommand: configuration.preCommand ?? undefined,
         env: configuration.env ?? undefined
-      }, target, mode, process.platform, existsSync)
+      }, target, mode, currentPlatform, pathExists)
     },
     execute: {
       start: (plan, notify) => new LocalBuild(plan, notify, spawnFlutter)
     },
     history: createBuildHistoryStore(orca.storage),
-    directory: createBuildArtifactsAdapter({ platform: process.platform, exec: (file, args, options) => (deviceCommands.execFile ?? execFileAsync)(file, args, options) }),
+    directory: createBuildArtifactsAdapter({ platform: currentPlatform, exec: (file, args, options) => (deviceCommands.execFile ?? execFileAsync)(file, args, options) }),
     activities,
-    platform: process.platform,
+    platform: currentPlatform,
     onChange
   })
 
@@ -333,7 +287,7 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
   const emulators = () => devicesService.emulators()
   const sdkService = createSdkService({
     workspace: async () => { const ws = await focusedWorkspace(); return { id: ws.id, path: ws.path, flutter: ws.flutter } },
-    runVersion: async (ws) => (await runHere(`${ws.flutter} --version --machine`, { ...ws, dart: ws.flutter }, { timeout: 90_000 })).stdout,
+    runVersion: async (ws) => (await commands.flutter({ ...ws, dart: ws.flutter }, ['--version', '--machine'], 90_000)).stdout,
     fvmPin
   })
 
@@ -350,11 +304,11 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
     terminal: (request) => openOrcaTerminal(orca, request),
     quote: shellQuote,
     home: () => process.env.HOME ?? '',
-    isCurrent: async (id) => (await orca.host.call('workspace.readContext', {}))?.workspaceId === id && workspaceManager.id === id
+    isCurrent: async (id) => (await workspaceHost.context())?.workspaceId === id && workspaceManager.id === id
   })
 
   const deviceExecutor = createDeviceToolsAdapter(deviceCommands.execFile ?? execFileAsync)
-  const emulatorVerifier = createEmulatorVerifier({ execFile: deviceCommands.execFile ?? execFileAsync, platform: process.platform })
+  const emulatorVerifier = createEmulatorVerifier({ execFile: deviceCommands.execFile ?? execFileAsync, platform: currentPlatform })
   const deviceVerification = createDeviceVerification({
     currentWorkspace: async () => {
       const ws = await focusedWorkspace()
@@ -391,11 +345,11 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
   const qualityPorts = {
     workspace: async () => {
       const ws = await focusedWorkspace()
-      return { id: ws.id, path: ws.path, flutter: ws.flutter }
+      return { id: ws.id, path: ws.path, workspaceRoot: ws.workspaceRoot, flutter: ws.flutter }
     },
     packageName,
-    runFlutter: async (ws: { path: string | null; flutter: string }, args: string[]) => (await runHere(`${ws.flutter} ${args.join(' ')}`, { ...ws, dart: ws.flutter }, { timeout: 110_000 })).stdout,
-    terminal: (plan: PubPlan) => runCommand(flutterPubCommand(plan)),
+    runFlutter: async (ws: { path: string | null; flutter: string }, args: string[]) => (await commands.flutter({ ...ws, dart: ws.flutter }, args, 110_000)).stdout,
+    terminal: async (plan: PubPlan, ws: { id: string; path: string | null; workspaceRoot?: string | null; flutter: string }) => openWorkspaceCommand(orca, { workspaceId: ws.id, workspaceRoot: ws.workspaceRoot ?? ws.path, path: ws.path, title: plan.title, tool: ws.flutter, args: plan.args, enter: plan.enter }),
     localizations: auditArb,
     releaseChecks: signingChecks
   }
@@ -430,11 +384,11 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
       packageName,
       preference: (id) => preferences.get(id),
       remember: async (id, patch) => remember(id, patch),
-      isCurrent: async (id) => (await orca.host.call('workspace.readContext', {}))?.workspaceId === id && workspaceManager.id === id
+      isCurrent: async (id) => (await workspaceHost.context())?.workspaceId === id && workspaceManager.id === id
     },
     configurations: (ws) => launchList(ws),
     prepare: (ws, config, kind, deviceValue, mode, sdkPath) => launchPlan(config as Parameters<typeof launchPlan>[0], ws, kind, deviceValue, mode, sdkPath),
-    platformExists: (path) => existsSync(path),
+    platformExists: pathExists,
     isInside,
     refreshMode,
     createRun: (plan, notify) => new FlutterMachine(plan as MachinePlan, notify, spawnFlutter),

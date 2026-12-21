@@ -10,8 +10,8 @@ export function createPackagesService(ports: QualityPorts) {
       return { workspaceId: workspace.id, packages: parseOutdated(stdout) }
     },
     async command(action: string, input: PubInput) {
-      await ports.workspace()
-      return ports.terminal(pubPlan(action, input))
+      const workspace = await ports.workspace()
+      return ports.terminal(pubPlan(action, input), workspace)
     }
   }
 }

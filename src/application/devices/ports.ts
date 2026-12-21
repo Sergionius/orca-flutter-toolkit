@@ -1,7 +1,7 @@
 import type { Device } from '../../domain/devices/devices.ts'
 import type { Emulator } from '../../domain/devices/emulators.ts'
 
-export type DeviceWorkspace = { id: string; path: string | null; flutter: string; dart: string }
+export type DeviceWorkspace = { id: string; path: string | null; workspaceRoot?: string | null; flutter: string; dart: string }
 export type DevicesPorts = {
   workspace: () => Promise<DeviceWorkspace>
   list: (workspace: DeviceWorkspace) => Promise<Device[]>

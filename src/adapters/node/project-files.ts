@@ -62,6 +62,10 @@ export function hasPubspec(root: string): boolean {
   return existsSync(join(root, 'pubspec.yaml'))
 }
 
+export function pathExists(path: string): boolean {
+  return existsSync(path)
+}
+
 export function filePathFromUri(uri: string): string {
   return fileURLToPath(uri)
 }
