@@ -14,6 +14,16 @@ test('managed pid store merges concurrent additions and removes only requested p
   assert.deepEqual(value, [101, 303])
 })
 
+test('managed pid store keeps independent tooling, preview and log pids isolated', async () => {
+  let value: unknown = []
+  const store = createManagedPidStore({ get: async () => value, set: async (_key, next) => { value = next } })
+  await Promise.all([store.add(401), store.add(402), store.add(403)])
+  await store.remove(402)
+  assert.deepEqual(value, [401, 403])
+  await store.remove(401)
+  assert.deepEqual(value, [403])
+})
+
 test('managed pid store accepts legacy arrays and clears them for stale recovery', async () => {
   let value: unknown = [11, 'bad', 11, undefined]
   const killed: unknown[] = []

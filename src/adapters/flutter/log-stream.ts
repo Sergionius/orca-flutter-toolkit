@@ -74,7 +74,7 @@ export class NativeLogStream {
     this.notifyTimer = null
     const pid = this.child?.pid
     this.child = null
-    void this.removePid?.(pid)
+    void Promise.resolve(this.removePid?.(pid)).catch(() => {})
     if (this.lines.length === 0 && this.state !== 'stopping' && !this.error) this.error = 'The log stream ended immediately. Is the emulator still connected?'
     this.state = 'stopped'
     this.notify()

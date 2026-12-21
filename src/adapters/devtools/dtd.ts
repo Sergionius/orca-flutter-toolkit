@@ -277,22 +277,38 @@ export type ToolingSession = {
   pids: Array<number | undefined>
 }
 
+type PidCallback = (pid: number | undefined) => void | Promise<void>
+
+// Exit handlers cannot await, but their async storage work must still be observed so a
+// storage failure never becomes an unhandled rejection.
+const notifyPid = (callback: PidCallback | undefined, pid: number | undefined): void => {
+  if (!callback) return
+  void Promise.resolve(callback(pid)).catch(() => {})
+}
+
 // Starts DTD, connects to it and starts the DevTools server that uses it (`--allow-embedding` lets pages be framed).
 // `dart` is `dart` or `fvm dart`. Returns what is needed to build page urls, and `stop`.
 export async function startTooling({ dart, cwd, registerPid, unregisterPid, cancellation }: {
   dart: string
   cwd: string
-  registerPid?: (pid: number | undefined) => void | Promise<void>
-  unregisterPid?: (pid: number | undefined) => void | Promise<void>
+  registerPid?: PidCallback
+  unregisterPid?: PidCallback
   cancellation?: StartCancellation
 }): Promise<ToolingSession> {
   const dtdProcess = spawnUntil<DtdDetails>(`${dart} tooling-daemon --machine`, cwd, parseDtdLine, 30_000, cancellation)
-  await registerPid?.(dtdProcess.child.pid)
+  const dtdPid = dtdProcess.child.pid
+  // Register before awaiting storage so an immediate exit cannot precede the cleanup handler.
+  dtdProcess.child.once('exit', () => notifyPid(unregisterPid, dtdPid))
+  try {
+    await registerPid?.(dtdPid)
+  } catch (error) {
+    killTree(dtdPid)
+    throw error
+  }
   if (cancellation?.cancelled) {
-    killTree(dtdProcess.child.pid)
+    killTree(dtdPid)
     throw new Error('DevTools startup cancelled')
   }
-  dtdProcess.child.once('exit', () => { void unregisterPid?.(dtdProcess.child.pid) })
   let devTools: SpawnedUntil<DevToolsServer> | undefined
   let client: DtdClient | undefined
   try {
@@ -303,9 +319,11 @@ export async function startTooling({ dart, cwd, registerPid, unregisterPid, canc
     client = await new DtdClient(dtd.uri, dtd.secret).connect(cancellation)
     if (cancellation?.cancelled) { client.close(); throw new Error('DevTools startup cancelled') }
     devTools = spawnUntil<DevToolsServer>(`${dart} devtools --machine --allow-embedding --dtd-uri ${dtd.uri}`, cwd, parseDevToolsLine, 30_000, cancellation)
-    await registerPid?.(devTools.child.pid)
+    const devToolsPid = devTools.child.pid
+    // Keep the pid captured per process; do not read the mutable `devTools` slot later.
+    devTools.child.once('exit', () => notifyPid(unregisterPid, devToolsPid))
+    await registerPid?.(devToolsPid)
     if (cancellation?.cancelled) throw new Error('DevTools startup cancelled')
-    devTools.child.once('exit', () => { void unregisterPid?.(devTools?.child.pid) })
     const server = await devTools.found
     if (cancellation?.cancelled) { client.close(); throw new Error('DevTools startup cancelled') }
     const connectedClient = client

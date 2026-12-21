@@ -46,10 +46,5 @@ export function createManagedPidStore(storage: ManagedPidStorage) {
         await storage.set('pids', current.filter((value) => !remove.has(value)))
       })
     },
-    // Kept for callers written against the original adapter; unlike the old implementation,
-    // replacement is serialized and validates/deduplicates values.
-    replace(pids: Array<number | undefined>) {
-      return serialized(async () => { await storage.set('pids', normalize(pids)) })
-    }
   }
 }

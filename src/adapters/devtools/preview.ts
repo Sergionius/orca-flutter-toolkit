@@ -31,14 +31,16 @@ export async function startPreview(
   unsubscribe = ports.cancellation?.onCancel(() => {
     stopChild()
   })
-  await ports.registerPid?.(child.pid)
+  const pid = child.pid
+  // Install cleanup before awaiting storage: a process may exit immediately.
   child.once('exit', () => {
     unsubscribe?.()
     unsubscribe = undefined
     terminated = true
-    void ports.unregisterPid?.(child.pid)
+    void Promise.resolve(ports.unregisterPid?.(pid)).catch(() => {})
   })
-  const url = await new Promise<string>((resolve, reject) => {
+  let failStartup: (error: Error) => void = () => {}
+  const urlPromise = new Promise<string>((resolve, reject) => {
     let buffer = ''
     let settled = false
     const finish = (callback: () => void) => {
@@ -47,6 +49,7 @@ export async function startPreview(
       clearTimeout(timer)
       callback()
     }
+    failStartup = (error) => finish(() => reject(error))
     let timer: ReturnType<typeof setTimeout>
     timer = setTimeout(() => finish(() => reject(new Error('The widget preview did not start in 3 minutes'))), 180_000)
     const cancel = ports.cancellation?.onCancel(() => finish(() => reject(new Error('Widget preview startup cancelled'))))
@@ -65,6 +68,17 @@ export async function startPreview(
     })
     child.on('exit', (code) => { cancel?.(); finish(() => reject(new Error(`flutter widget-preview exited with code ${code}`))) })
     child.on('error', (error) => { cancel?.(); finish(() => reject(error)) })
-  }).catch((error) => { stopChild(); throw error })
+  })
+  const url = await (async () => {
+    try {
+      await ports.registerPid?.(pid)
+      return await urlPromise
+    } catch (error) {
+      failStartup(error instanceof Error ? error : new Error(String(error)))
+      await urlPromise.catch(() => {})
+      stopChild()
+      throw error
+    }
+  })()
   return { child, url, root: cwd }
 }

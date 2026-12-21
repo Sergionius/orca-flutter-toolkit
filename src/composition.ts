@@ -487,8 +487,8 @@ export function createApplication(
 
   const toolingAdapter = createToolingAdapter({
     editor: (workspace) => editorService.registration(workspace),
-    addPid: (pid) => { void managedPids.add(pid) },
-    removePid: (pid) => { void managedPids.remove(pid) }
+    addPid: (pid) => managedPids.add(pid),
+    removePid: (pid) => managedPids.remove(pid)
   })
 
   // DevTools application facade. The remaining Run integration is migrated separately.
