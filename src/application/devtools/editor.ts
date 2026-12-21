@@ -1,5 +1,106 @@
-export type EditorService = {
-  register: () => Promise<void>
+import { isInside } from '../../domain/projects/analysis.ts'
+import type { DebugSession } from '../../domain/devtools/debug-session.ts'
+import type { EditorPorts } from './ports.ts'
+
+export type EditorDevice = {
+  id: string
+  name: string
+  platform?: string
+  platformType?: string
+  category: string
+  emulator: boolean
+  ephemeral: boolean
+  supported: boolean
 }
 
-export const createEditorService = (register: () => Promise<void>): EditorService => ({ register })
+export type EditorRegistration = {
+  workspaceId: string
+  root: string
+  devices: () => Promise<{ devices: EditorDevice[]; selectedDeviceId?: string }>
+  debugSessions: () => { debugSessions: DebugSession[] }
+  activeLocation: () => { selections: [] }
+  selectDevice: (deviceId: unknown) => Promise<{ type: 'Success' }>
+  enablePlatformType: (platformType: unknown) => Promise<{ type: 'Success' }>
+  hotReload: () => Promise<{ type: 'Success' }>
+  hotRestart: () => Promise<{ type: 'Success' }>
+  navigateToCode: (uri: unknown) => Promise<{ type: 'Success' }>
+  openDevToolsPage: (params: unknown) => Promise<{ type: 'Success' }>
+}
+
+export type EditorService = {
+  registration: (workspace: { id: string; path: string }) => EditorRegistration
+}
+
+const ok = { type: 'Success' as const }
+
+export function createEditorService(ports: EditorPorts): EditorService {
+  const registration = (workspace: { id: string; path: string }): EditorRegistration => {
+    const isCurrent = (workspaceId: string) => ports.currentWorkspaceId() === workspaceId
+    const assertCurrent = () => { if (!isCurrent(workspace.id)) throw new Error('Workspace changed') }
+    return {
+      workspaceId: workspace.id,
+      root: workspace.path,
+      async devices() {
+        assertCurrent()
+        const present = new Set(ports.files.directories(workspace.path))
+        const hasProject = ports.files.hasPubspec(workspace.path)
+        const devices = await ports.devices(workspace.id)
+        if (!isCurrent(workspace.id)) throw new Error('Workspace changed')
+        return {
+          devices: devices.map((device) => ({
+            ...device,
+            category: { android: 'mobile', ios: 'mobile', web: 'web' }[device.platformType ?? ''] ?? 'desktop',
+            emulator: /^emulator-|simulator/i.test(device.id) || /gphone|sdk |simulator/i.test(device.name),
+            ephemeral: false,
+            supported: !hasProject || !device.platformType || present.has(device.platformType)
+          })),
+          selectedDeviceId: ports.selectedDevice(workspace.id)
+        }
+      },
+      debugSessions: () => { assertCurrent(); return { debugSessions: ports.debugSessions(workspace.id) } },
+      activeLocation: () => { assertCurrent(); return { selections: [] } },
+      async selectDevice(deviceId) {
+        assertCurrent()
+        if (typeof deviceId !== 'string') throw new Error('Invalid device id')
+        await ports.selectDevice(deviceId, workspace.id)
+        if (!isCurrent(workspace.id)) throw new Error('Workspace changed')
+        return ok
+      },
+      async enablePlatformType(platformType) {
+        assertCurrent()
+        if (typeof platformType !== 'string') throw new Error('Invalid platform type')
+        await ports.enablePlatform(platformType, workspace.id)
+        if (!isCurrent(workspace.id)) throw new Error('Workspace changed')
+        return ok
+      },
+      async hotReload() {
+        assertCurrent()
+        await ports.hotReload(workspace.id)
+        if (!isCurrent(workspace.id)) throw new Error('Workspace changed')
+        return ok
+      },
+      async hotRestart() {
+        assertCurrent()
+        await ports.hotRestart(workspace.id)
+        if (!isCurrent(workspace.id)) throw new Error('Workspace changed')
+        return ok
+      },
+      async navigateToCode(uri) {
+        assertCurrent()
+        if (typeof uri !== 'string' || !uri.startsWith('file:')) throw new Error('Unsupported URI scheme')
+        const file = ports.files.fromFileUri(uri)
+        if (!isInside(workspace.path, file)) throw new Error('That file is not in the focused workspace')
+        await ports.navigateToCode(file, workspace.id, workspace.path)
+        if (!isCurrent(workspace.id)) throw new Error('Workspace changed')
+        return ok
+      },
+      async openDevToolsPage(params) {
+        assertCurrent()
+        await ports.openDevToolsPage(params, workspace.id)
+        if (!isCurrent(workspace.id)) throw new Error('Workspace changed')
+        return ok
+      }
+    }
+  }
+  return { registration }
+}

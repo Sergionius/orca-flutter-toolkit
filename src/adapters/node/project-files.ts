@@ -53,3 +53,15 @@ export function findProjectFolders(root: string, depth = 3): string[] {
 export function isFlutterProject(dir: string): boolean {
   return /^\s+sdk:\s*flutter\s*$/m.test(readFileSync(join(dir, 'pubspec.yaml'), 'utf8'))
 }
+
+export function projectDirectories(root: string): string[] {
+  return readdirSync(root, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name)
+}
+
+export function hasPubspec(root: string): boolean {
+  return existsSync(join(root, 'pubspec.yaml'))
+}
+
+export function filePathFromUri(uri: string): string {
+  return fileURLToPath(uri)
+}

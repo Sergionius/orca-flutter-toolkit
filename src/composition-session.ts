@@ -1,14 +1,12 @@
 import { exec, execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
 import type { OrcaAPI } from './orca-ambient.ts'
 import { validDeviceId } from './domain/devices/devices.ts'
 import { enablablePlatforms, PLATFORMS } from './domain/devices/platforms.ts'
 import { isInside } from './domain/projects/analysis.ts'
-import { DEVTOOLS_PAGES } from './domain/devtools/pages.ts'
-import { packageRoots, parseExtensionName, projectInfo, findProjectFolders, isFlutterProject } from './adapters/node/project-files.ts'
+import { packageRoots, parseExtensionName, projectInfo, findProjectFolders, isFlutterProject, projectDirectories, hasPubspec, filePathFromUri } from './adapters/node/project-files.ts'
 import { killStale, killTree, pageUrl } from './adapters/devtools/dtd.ts'
 import { callExtension, cancelInspect, toggle as toggleVm, vmWsUrl, type VmClient } from './adapters/devtools/vm.ts'
 import { openOrcaTab, TabUnavailable } from './adapters/orca/tabs.ts'
@@ -62,6 +60,7 @@ import { createRunService, type RunServicePorts } from './application/run/servic
 import type { RunService, ManagedRun } from './application/run/ports.ts'
 import { projectSessionSnapshot, type SnapshotRun } from './application/session/snapshot.ts'
 import { createDevToolsService, type DevToolsService } from './application/devtools/service.ts'
+import { createEditorService } from './application/devtools/editor.ts'
 import { createToolingAdapter } from './adapters/devtools/tooling.ts'
 import type { DebugSession } from './domain/devtools/debug-session.ts'
 import type { WorkspaceManager } from './application/session/ports.ts'
@@ -76,15 +75,6 @@ const execFileAsync = promisify(execFile) as (
   options?: { timeout?: number; windowsHide?: boolean; maxBuffer?: number; encoding?: 'utf8'; cwd?: string }
 ) => Promise<{ stdout: string; stderr: string }>
 
-
-// Tab titles like the Dart-Code views: "Flutter DevTools: Inspector", extensions by name.
-const pageTitle = (page: string): string => {
-  const known = DEVTOOLS_PAGES.find((p) => p.id === page)
-  return `Flutter DevTools: ${known ? known.title.replace(/^Flutter /, '') : page.replace(/_ext$/, '')}`
-}
-
-// Pages DevTools can show without a running app (Dart-Code isStaticTool).
-const STATIC_PAGES = ['deep-links']
 
 type Device = AvailableDevice
 
@@ -484,7 +474,6 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
   const project = (platformTypes: string[] = []) => projectsService.project(platformTypes)
   const enablePlatform = (platform: string) => projectsService.enablePlatform(platform)
 
-  // The Editor service DevTools pages (editor sidebar, property editor) call, as in Dart-Code tooling_daemon.ts.
   const debugSessions = (id = workspaceManager.id): DebugSession[] => {
     const run = activeRun(id)
     if (!run?.appId) return []
@@ -500,56 +489,34 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
     }]
   }
 
-  async function editorDevices(ws: { id: string; path: string }) {
-    const present = new Set(readdirSync(ws.path, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name))
-    const hasProject = existsSync(join(ws.path, 'pubspec.yaml'))
-    return (await devices()).map((d: Device) => ({
-      id: d.id,
-      name: d.name,
-      platform: d.platform,
-      platformType: d.platformType ?? undefined,
-      category: { android: 'mobile', ios: 'mobile', web: 'web' }[d.platformType ?? ''] ?? 'desktop',
-      emulator: /^emulator-|simulator/i.test(d.id) || /gphone|sdk |simulator/i.test(d.name),
-      ephemeral: false,
-      supported: !hasProject || !d.platformType || present.has(d.platformType as string)
-    }))
-  }
-
-  async function registerEditor(t: { client: { registerService: (service: string, method: string, handler: unknown, options?: unknown) => void; setWorkspaceRoots: (roots: string[]) => void } }, ws: { id: string; path: string }) {
-    const { client } = t
-    const ok = { type: 'Success' }
-    await Promise.all([
-      client.registerService('Editor', 'getDevices', async () => ({
-        type: 'GetDevicesResult',
-        devices: await editorDevices(ws),
-        selectedDeviceId: workspaceManager.preference(ws.id)?.device?.id
-      })),
-      client.registerService('Editor', 'getDebugSessions', () => ({ type: 'GetDebugSessionsResult', debugSessions: debugSessions(ws.id) })),
-      client.registerService('Editor', 'getActiveLocation', () => ({ type: 'ActiveLocation', selections: [] })),
-      client.registerService('Editor', 'selectDevice', async ({ deviceId }: { deviceId: string }) => {
-        if (typeof deviceId === 'string') await selectDevice(deviceId, ws.id)
-        return ok
-      }),
-      client.registerService('Editor', 'enablePlatformType', async ({ platformType }: { platformType: string }) => {
-        await enablePlatform(platformType)
-        return ok
-      }),
-      client.registerService('Editor', 'hotReload', async () => (await control('reload', ws.id), ok)),
-      client.registerService('Editor', 'hotRestart', async () => (await control('restart', ws.id), ok)),
-      client.registerService('Editor', 'navigateToCode', async ({ uri }: { uri: string }) => {
-        if (typeof uri !== 'string' || !uri.startsWith('file:')) throw new Error('Unsupported URI scheme')
-        await openFile(fileURLToPath(uri))
-        return ok
-      }),
-      client.registerService(
-        'Editor',
-        'openDevToolsPage',
-        async (params: unknown) => (await devtoolsService.openDevToolsPage(params as { page?: string; debugSessionId?: string; requiresDebugSession?: boolean }), ok),
-        { supportsForceExternal: true }
-      )
-    ])
-    await client.setWorkspaceRoots([pathToFileURL(ws.path).toString()])
-  }
+  const editorService = createEditorService({
+    devices: async (id) => {
+      if (workspaceManager.id !== id) throw new Error('Workspace changed')
+      const result = await devices()
+      if (workspaceManager.id !== id) throw new Error('Workspace changed')
+      return result.map((d: Device) => ({ id: d.id, name: d.name, platform: d.platform, platformType: d.platformType ?? undefined }))
+    },
+    selectedDevice: (id) => workspaceManager.preference(id)?.device?.id,
+    debugSessions,
+    selectDevice: async (id, workspaceId) => { await selectDevice(id, workspaceId) },
+    enablePlatform: async (platform, workspaceId) => {
+      if (workspaceManager.id !== workspaceId) throw new Error('Workspace changed')
+      await enablePlatform(platform)
+      if (workspaceManager.id !== workspaceId) throw new Error('Workspace changed')
+    },
+    hotReload: async (workspaceId) => { await control('reload', workspaceId) },
+    hotRestart: async (workspaceId) => { await control('restart', workspaceId) },
+    navigateToCode: async (file, workspaceId, root) => {
+      if (workspaceManager.id !== workspaceId || !isInside(root, file)) throw new Error('That file is not in the focused workspace')
+      await openEditorFile(orca, workspaceId, file, relative(root, file).replaceAll('\\\\', '/'))
+    },
+    openDevToolsPage: async (params, workspaceId) => {
+      if (workspaceManager.id !== workspaceId) throw new Error('Workspace changed')
+      await devtoolsService.openDevToolsPage(params as { page?: string; debugSessionId?: string; requiresDebugSession?: boolean })
+    },
+    currentWorkspaceId: () => workspaceManager.id,
+    files: { directories: projectDirectories, hasPubspec, fromFileUri: filePathFromUri }
+  })
 
   async function screenshot() {
     const run = activeRun()
@@ -608,7 +575,7 @@ export function createSession(orca: OrcaAPI, onChange: () => void, spawnFlutter 
   }
 
   const toolingAdapter = createToolingAdapter({
-    registerEditor: (session, workspace) => registerEditor(session as Parameters<typeof registerEditor>[0], workspace),
+    editor: (workspace) => editorService.registration(workspace),
     addPid: (pid) => { void managedPids.add(pid) },
     removePid: (pid) => { void managedPids.remove(pid) }
   })

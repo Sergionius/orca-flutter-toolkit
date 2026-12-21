@@ -1,13 +1,15 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { killTree, startTooling, type ToolingSession } from './dtd.ts'
 import { startPreview } from './preview.ts'
+import { registerEditor } from './editor.ts'
+import type { EditorRegistration } from '../../application/devtools/editor.ts'
 import { debugSessionPayload, debugSessionTransition, type DebugSession } from '../../domain/devtools/debug-session.ts'
 import type { PreviewSession, Tooling } from '../../application/devtools/ports.ts'
 
 type Workspace = { id: string; root: string; workspaceRoot: string | null; dart: string }
 
 type ToolingAdapterPorts = {
-  registerEditor: (session: ToolingSession, workspace: { id: string; path: string }) => Promise<void>
+  editor: (workspace: { id: string; path: string }) => EditorRegistration
   addPid: (pid: number | undefined) => void | Promise<void>
   removePid: (pid: number | undefined) => void | Promise<void>
 }
@@ -21,7 +23,7 @@ export function createToolingAdapter(ports: ToolingAdapterPorts) {
       unregisterPid: ports.removePid
     })
     try {
-      await ports.registerEditor(session, { id: workspace.id, path: workspace.root })
+      await registerEditor(session, ports.editor({ id: workspace.id, path: workspace.root }))
     } catch (error) {
       session.stop()
       throw error

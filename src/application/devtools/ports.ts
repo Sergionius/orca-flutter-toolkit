@@ -1,6 +1,24 @@
 import type { WidgetTreeSnapshot } from '../../contracts/devtools.ts'
 import type { DebugSession } from '../../domain/devtools/debug-session.ts'
 
+export type EditorPorts = {
+  devices: (workspaceId: string) => Promise<Array<{ id: string; name: string; platform?: string; platformType?: string }>>
+  selectedDevice: (workspaceId: string) => string | undefined
+  debugSessions: (workspaceId: string) => DebugSession[]
+  selectDevice: (deviceId: string, workspaceId: string) => Promise<void>
+  enablePlatform: (platformType: string, workspaceId: string) => Promise<void>
+  hotReload: (workspaceId: string) => Promise<void>
+  hotRestart: (workspaceId: string) => Promise<void>
+  navigateToCode: (file: string, workspaceId: string, root: string) => Promise<void>
+  openDevToolsPage: (params: unknown, workspaceId: string) => Promise<void>
+  currentWorkspaceId: () => string | null
+  files: {
+    directories: (root: string) => string[]
+    hasPubspec: (root: string) => boolean
+    fromFileUri: (uri: string) => string
+  }
+}
+
 export type ToolingClient = {
   readonly open: boolean
   postEvent: (kind: string, data?: Record<string, unknown>) => void
