@@ -1,9 +1,8 @@
-// @ts-nocheck
 import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs'
 import { basename, join, resolve, sep } from 'node:path'
 
 // A read-only audit of Flutter's conventional gen-l10n layout. Custom generators are not guessed.
-function configValue(text, key) {
+function configValue(text: string, key: string): string | null {
   const line = text.split(/\r?\n/).find((row) => new RegExp(`^${key}:\\s*`).test(row))
   if (!line) return null
   const value = line.slice(line.indexOf(':') + 1).trim()
@@ -12,7 +11,21 @@ function configValue(text, key) {
   return unquoted ? unquoted[2] : value.split(/\s+#/)[0].trim()
 }
 
-export function auditArb(root) {
+export type ArbLocaleAudit = {
+  file: string
+  locale: string
+  total: number
+  missing: string[]
+  error?: string
+}
+
+export type ArbAudit = {
+  template: string | null
+  locales: ArbLocaleAudit[]
+  notice: string | null
+}
+
+export function auditArb(root: string): ArbAudit {
   if (!root || !statSync(root).isDirectory()) throw new Error('Select a local Flutter package first.')
   const base = realpathSync(root)
   const config = join(base, 'l10n.yaml')
@@ -25,7 +38,7 @@ export function auditArb(root) {
   if (basename(templateName) !== templateName || !templateName.endsWith('.arb')) throw new Error('Invalid template ARB file.')
   const template = join(realDir, templateName)
   if (!existsSync(template)) return { template: null, locales: [], notice: 'Template ARB file not found.' }
-  function keys(path) {
+  function keys(path: string): string[] {
     if (!statSync(path).isFile() || realpathSync(path) !== path) throw new Error('ARB files must be regular files.')
     const data = JSON.parse(readFileSync(path, 'utf8').replace(/^\uFEFF/, ''))
     if (!data || Array.isArray(data) || typeof data !== 'object') throw new Error('ARB must be a JSON object.')

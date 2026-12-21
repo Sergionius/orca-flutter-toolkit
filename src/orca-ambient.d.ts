@@ -4,4 +4,3 @@
 // ("module 'orca' cannot be found" augmentation error). The actual type
 // definitions come from .orca/types via tsconfig `typeRoots`/`types`; this
 // file only anchors the module declarations as ambient.
-// @ts-nocheck — checked by the Orca host, not by `tsc --noEmit`.

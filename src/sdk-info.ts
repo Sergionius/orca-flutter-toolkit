@@ -1,20 +1,33 @@
-// @ts-nocheck
 // Read-only SDK facts for the Tools tab: what runs and what FVM pins. Upgrades and doctor remain
 // terminal commands the person runs themselves; nothing here updates a global SDK.
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { findFvmRoot } from './sdk.ts'
 
+export type SdkVersionInfo = {
+  frameworkVersion: string | null
+  channel: string | null
+  dartSdkVersion: string | null
+  devToolsVersion: string | null
+  flutterRoot: string | null
+}
+
+export type FvmPin = { pinned: boolean; version: string | null; root: string | null }
+
 // `flutter --version --machine` prints a JSON object; warnings may precede it.
-export function parseSdkVersion(stdout) {
+export function parseSdkVersion(stdout: unknown): SdkVersionInfo | null {
   const text = String(stdout ?? '')
   const at = text.indexOf('{')
   if (at < 0) return null
   try {
-    const raw = JSON.parse(text.slice(at))
+    const raw: unknown = JSON.parse(text.slice(at))
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
-    const pick = (...keys) => {
-      for (const key of keys) if (typeof raw[key] === 'string' && raw[key]) return raw[key]
+    const record = raw as Record<string, unknown>
+    const pick = (...keys: string[]): string | null => {
+      for (const key of keys) {
+        const value = record[key]
+        if (typeof value === 'string' && value) return value
+      }
       return null
     }
     return {
@@ -30,21 +43,23 @@ export function parseSdkVersion(stdout) {
 }
 
 // The FVM pin the project inherits (.fvmrc, or the legacy .fvm/fvm_config.json).
-export function fvmPin(dir) {
+export function fvmPin(dir: string): FvmPin {
   const root = findFvmRoot(dir)
   if (!root) return { pinned: false, version: null, root: null }
-  let version = null
-  const files = [
+  let version: string | null = null
+  const files: Array<[string, string[]]> = [
     ['.fvmrc', ['flutter', 'flutterSdkVersion', 'version']],
     [join('.fvm', 'fvm_config.json'), ['flutterSdkVersion', 'flutter', 'version']]
   ]
   for (const [file, keys] of files) {
     try {
-      const parsed = JSON.parse(readFileSync(join(root, file), 'utf8'))
+      const parsed: unknown = JSON.parse(readFileSync(join(root, file), 'utf8'))
       if (parsed && typeof parsed === 'object') {
+        const record = parsed as Record<string, unknown>
         for (const key of keys) {
-          if (typeof parsed[key] === 'string' && parsed[key]) {
-            version = parsed[key].slice(0, 40)
+          const value = record[key]
+          if (typeof value === 'string' && value) {
+            version = value.slice(0, 40)
             break
           }
         }

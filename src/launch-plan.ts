@@ -1,15 +1,49 @@
-// @ts-nocheck
 import { realpathSync, statSync } from 'node:fs'
 import { basename, resolve } from 'node:path'
 import { isInside, validDeviceId } from './run.ts'
 import { sdkInvocation } from './sdk.ts'
 
+export type LaunchConfig = {
+  cwd?: string
+  request?: string
+  flutterMode?: string
+  toolArgs?: string[] | null
+  args: string[]
+  program?: string
+  deviceId?: string
+  env?: Record<string, string>
+  preCommand?: string
+}
+
+export type LaunchKind = { args: string; mode: string }
+export type LaunchDevice = { id?: string | null }
+
+export type LaunchPlan = {
+  file: string
+  argv: string[]
+  env: Record<string, string>
+  preCommand: string | undefined
+  preCwd: string
+  mode: string
+  deviceId: string | undefined
+  device?: string | null
+  cwd: string
+  attach: boolean
+}
+
 // Only expand variables whose values we know. Never pass unresolved commands or prompts to a shell.
-export function launchPlan(config, ws, kind, device, sdkMode, sdkPath = '') {
+export function launchPlan(
+  config: LaunchConfig,
+  ws: { path: string },
+  kind: LaunchKind,
+  device: LaunchDevice | null | undefined,
+  sdkMode: string,
+  sdkPath = ''
+): LaunchPlan {
   const root = ws.path
-  function expand(value) {
+  function expand(value: unknown): string {
     if (typeof value !== 'string' || /[\0\r\n]/.test(value)) throw new Error('Invalid terminal argument in launch configuration')
-    return value.replace(/\$\{([^}]+)\}/g, (_, key) => {
+    return value.replace(/\$\{([^}]+)\}/g, (_match: string, key: string) => {
       if (key === 'workspaceFolder' || key === 'workspaceRoot') return root
       if (key === 'workspaceFolderBasename') return basename(root)
       throw new Error(`Unsupported launch variable: ${key}`)
@@ -31,9 +65,9 @@ export function launchPlan(config, ws, kind, device, sdkMode, sdkPath = '') {
     args.push('--target', expand(config.program))
   }
   const explicitDevice = args.findIndex((arg) => /^(?:--device-id|-d)(?:=|$)/.test(arg))
-  const id = explicitDevice < 0 ? (config.deviceId ?? device?.id) : null
+  const id = explicitDevice < 0 ? (config.deviceId ?? device?.id ?? null) : null
   if (id != null && !validDeviceId(id)) throw new Error('Invalid launch deviceId')
-  const deviceId = explicitDevice < 0 ? id : args[explicitDevice].split('=')[1] ?? args[explicitDevice + 1]
+  const deviceId = explicitDevice < 0 ? (id ?? undefined) : (args[explicitDevice].split('=')[1] ?? args[explicitDevice + 1])
   const env = config.env ?? {}
   if (typeof env !== 'object' || Array.isArray(env)) throw new Error('Launch env must be an object')
   const environment = Object.fromEntries(Object.entries(env).map(([key, value]) => {

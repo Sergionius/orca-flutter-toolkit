@@ -1,4 +1,3 @@
-// @ts-nocheck
 // Pure helpers for `flutter run`, `flutter devices`, `flutter emulators` and `dart analyze`.
 // No Orca or process access, so they are unit tested.
 import { isAbsolute, relative, resolve, sep } from 'node:path'
@@ -6,21 +5,40 @@ import { fileURLToPath } from 'node:url'
 
 // Device and emulator ids are typed into a shell command, so only plain id characters pass
 // (adb serials, UDIDs, `chrome`, `windows`, AVD names).
-export const validDeviceId = (id) => typeof id === 'string' && /^[A-Za-z0-9._:-]+$/.test(id)
+export const validDeviceId = (id: unknown): id is string =>
+  typeof id === 'string' && /^[A-Za-z0-9._:-]+$/.test(id)
+
+export type FlutterDevice = {
+  id: string
+  name: string
+  platform: string
+  platformType: string | null
+  emulatorId: string | null
+}
 
 // `flutter devices --machine` prints a JSON array; take it from the first [ to the last ] in case a banner precedes it.
-export function parseDevices(stdout) {
+export function parseDevices(stdout: string): FlutterDevice[] {
   const start = stdout.indexOf('[')
   const end = stdout.lastIndexOf(']')
   if (start < 0 || end < start) throw new Error('flutter devices returned no JSON')
-  return JSON.parse(stdout.slice(start, end + 1))
-    .filter((d) => d.isSupported !== false && validDeviceId(d.id))
-    .map((d) => ({ id: d.id, name: String(d.name ?? d.id), platform: String(d.targetPlatform ?? ''), platformType: platformTypeOf(d.targetPlatform), emulatorId: typeof d.emulatorId === 'string' ? d.emulatorId : null }))
+  const parsed: unknown = JSON.parse(stdout.slice(start, end + 1))
+  if (!Array.isArray(parsed)) throw new Error('flutter devices returned no JSON')
+  return parsed
+    .filter((d: Record<string, unknown>) => d.isSupported !== false && validDeviceId(d.id))
+    .map((d: Record<string, unknown>) => ({
+      id: d.id as string,
+      name: String(d.name ?? d.id),
+      platform: String(d.targetPlatform ?? ''),
+      platformType: platformTypeOf(d.targetPlatform),
+      emulatorId: typeof d.emulatorId === 'string' ? d.emulatorId : null
+    }))
 }
 
+export type EmulatorInfo = { id: string; name: string; platform: string; platformType: string }
+
 // `flutter emulators` prints a table: "Id • Name • Manufacturer • Platform", then help text without bullets.
-export function parseEmulators(stdout) {
-  const rows = []
+export function parseEmulators(stdout: string): EmulatorInfo[] {
+  const rows: EmulatorInfo[] = []
   for (const line of stdout.split(/\r?\n/)) {
     const cells = line.split('•').map((cell) => cell.trim())
     if (cells.length === 4 && cells[0] !== 'Id' && validDeviceId(cells[0])) {
@@ -31,7 +49,7 @@ export function parseEmulators(stdout) {
 }
 
 // `dart analyze --format=machine`: SEVERITY|TYPE|CODE|FILE|LINE|COL|LENGTH|MESSAGE, with \\ and \| escaped.
-function splitMachineLine(line) {
+function splitMachineLine(line: string): string[] {
   const cells = ['']
   for (let i = 0; i < line.length; i++) {
     if (line[i] === '\\' && i + 1 < line.length) cells[cells.length - 1] += line[++i]
@@ -41,8 +59,17 @@ function splitMachineLine(line) {
   return cells
 }
 
-export function parseAnalyze(stdout, limit = 200) {
-  const problems = []
+export type AnalyzeProblem = {
+  severity: string
+  code: string
+  file: string
+  line: number
+  column: number
+  message: string
+}
+
+export function parseAnalyze(stdout: string, limit = 200): AnalyzeProblem[] {
+  const problems: AnalyzeProblem[] = []
   for (const line of stdout.split(/\r?\n/)) {
     const c = splitMachineLine(line)
     if (c.length < 8 || !/^(ERROR|WARNING|INFO)$/.test(c[0])) continue
@@ -60,13 +87,15 @@ export function parseAnalyze(stdout, limit = 200) {
 }
 
 // The panel sends file paths, so the worker only opens files inside the workspace.
-export function isInside(root, file) {
+export function isInside(root: string, file: string): boolean {
   const rel = relative(resolve(root), resolve(file))
   return rel !== '' && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)
 }
 
+export type DevToolsPage = { id: string; title: string; icon: string }
+
 // DevTools pages, in the order of the Dart-Code sidebar. `id` is the DevTools route.
-export const DEVTOOLS_PAGES = [
+export const DEVTOOLS_PAGES: DevToolsPage[] = [
   { id: 'inspector', title: 'Flutter Inspector', icon: 'search' },
   { id: 'performance', title: 'Performance', icon: 'activity' },
   { id: 'cpu-profiler', title: 'CPU Profiler', icon: 'gauge' },
@@ -78,11 +107,11 @@ export const DEVTOOLS_PAGES = [
   { id: 'dtd', title: 'DTD Tools', icon: 'settings' }
 ]
 
-export const PLATFORMS = ['android', 'ios', 'web', 'macos', 'linux', 'windows', 'fuchsia']
+export const PLATFORMS: string[] = ['android', 'ios', 'web', 'macos', 'linux', 'windows', 'fuchsia']
 
 // `flutter devices --machine` has targetPlatform only (android-arm64, darwin, web-javascript...); the Dart-Code
 // daemon adds platformType (android, macos, web...). Same mapping, by prefix.
-export function platformTypeOf(targetPlatform) {
+export function platformTypeOf(targetPlatform: unknown): string | null {
   const t = String(targetPlatform ?? '')
   if (t.startsWith('android')) return 'android'
   if (t.startsWith('ios')) return 'ios'
@@ -96,21 +125,26 @@ export function platformTypeOf(targetPlatform) {
 
 // Dart-Code device_manager.ts: "Enable <p> for this project" is offered for the platform types of the devices and
 // emulators that the project does not support. `present` is the folder names of the project (android, web...).
-export function enablablePlatforms(present, platformTypes) {
+export function enablablePlatforms(present: string[], platformTypes: string[]): string[] {
   const have = new Set(present)
   return [...new Set(platformTypes)].filter((p) => PLATFORMS.includes(p) && !have.has(p))
 }
 
 // A DevTools extension of a package lives in `extension/devtools/config.yaml` and has a `name:` key.
-export function parseExtensionName(yaml) {
+export function parseExtensionName(yaml: string): string | null {
   const match = /^name:\s*["']?([A-Za-z0-9_-]+)["']?\s*$/m.exec(yaml)
   return match ? match[1] : null
 }
 
 // Package roots from `.dart_tool/package_config.json`. rootUri is relative to that file or a file: URI.
-export function packageRoots(configJson, configDir) {
-  const roots = []
-  for (const pkg of JSON.parse(configJson).packages ?? []) {
+export function packageRoots(configJson: string, configDir: string): string[] {
+  const roots: string[] = []
+  const parsed: unknown = JSON.parse(configJson)
+  const packages =
+    parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? ((parsed as Record<string, unknown>).packages as unknown)
+      : null
+  for (const pkg of (Array.isArray(packages) ? packages : []) as Array<Record<string, unknown>>) {
     if (typeof pkg.rootUri !== 'string') continue
     try {
       roots.push(pkg.rootUri.startsWith('file:') ? fileURLToPath(pkg.rootUri) : resolve(configDir, decodeURI(pkg.rootUri)))

@@ -1,4 +1,3 @@
-// @ts-nocheck
 import { dirname } from 'node:path'
 import type { OrcaAPI } from './src/orca-ambient.ts'
 import { serveAgent } from './src/agent.ts'
@@ -9,7 +8,7 @@ import { createSession, sdkMode, TabUnavailable } from './src/session.ts'
 
 // Actions that open a new terminal with one SDK command. `tool` picks `flutter` or `dart` (both FVM-aware).
 // `enter: false` types the command and leaves the rest (a name, a package) to the user.
-const TERMINAL_COMMANDS = {
+const TERMINAL_COMMANDS: Record<string, { tool: string; title: string; args: string; enter?: boolean }> = {
   createProject: { tool: 'flutter', title: 'Flutter: Create Project', args: 'create ', enter: false },
   doctor: { tool: 'flutter', title: 'Flutter: Doctor', args: 'doctor -v' },
   upgrade: { tool: 'flutter', title: 'Flutter: Upgrade', args: 'upgrade' },
@@ -39,7 +38,7 @@ const VM_ACTIONS = [
   'dumpWidgets', 'dumpRenderTree', 'repaintRainbow', 'slowAnimations', 'debugBanner', 'paintBaselines', 'cancelInspectWidget'
 ]
 
-const STATES = {
+const STATES: Record<string, { label: string; tone: 'neutral' | 'accent' | 'success' | 'warning' | 'danger' }> = {
   idle: { label: 'Idle', tone: 'neutral' },
   stopping: { label: 'Stopping', tone: 'warning' },
   starting: { label: 'Starting', tone: 'warning' },
@@ -54,30 +53,30 @@ export default async function activate(orca: OrcaAPI) {
       if (await orca.settings.get('agentBridge') === false || run.done) return
       await serveAgent(run)
       if (run.mode === 'debug' && await orca.settings.get('agentRefresh') !== false && !run.done) {
-        watchRefreshRequests(run, (error) => orca.log(`Agent refresh: ${error.message}`))
+        watchRefreshRequests(run, (error) => orca.log(`Agent refresh: ${(error as Error).message}`))
       }
     } catch (error) {
-      orca.log(`Agent bridge: ${error.message}`)
+      orca.log(`Agent bridge: ${(error as Error).message}`)
     }
   })
-  const statusItems = new Map()
+  const statusItems = new Map<string, string>()
 
   function changed() {
     const snapshot = session.snapshot()
-    const { label, tone } = STATES[snapshot.state]
-    const update = (params) => {
+    const { label, tone } = STATES[snapshot.state] ?? { label: snapshot.state, tone: 'neutral' as const }
+    const update = (params: { id: string; text?: string; tone?: 'neutral' | 'accent' | 'success' | 'warning' | 'danger'; tooltip?: string; visible?: boolean }) => {
       const key = JSON.stringify(params)
       if (statusItems.get(params.id) === key) return
       statusItems.set(params.id, key)
-      return orca.host.call('statusBar.update', params).catch((e) => {
+      return orca.host.call('statusBar.update', params).catch((e: unknown) => {
         statusItems.delete(params.id)
-        orca.log(String(e?.message ?? e))
+        orca.log(String((e as Error)?.message ?? e))
       })
     }
     const visible = snapshot.projects.length > 0
-    void update({ id: 'device', visible, text: snapshot.session?.device ?? snapshot.device?.name ?? 'No device' })
+    void update({ id: 'device', visible, text: (snapshot.session?.device as string | undefined) ?? snapshot.device?.name ?? 'No device' })
     void update({ id: 'state', visible, text: `Flutter: ${label}`, tone })
-    orca.panels.post('flutter.state', snapshot)
+    orca.panels.post('flutter.state', snapshot as unknown as Parameters<typeof orca.panels.post>[1])
   }
 
   // Every action is reachable from the command palette (`flutter.<id>`) and from the panel (`flutter.do`).
@@ -109,9 +108,9 @@ export default async function activate(orca: OrcaAPI) {
 
   for (const [id, action] of Object.entries(actions)) orca.commands.register(`flutter.${id}`, action)
 
-  async function panelAction(action) {
+  async function panelAction(action: () => unknown): Promise<{ message: string | null; externalUrl?: string }> {
     try {
-      return { message: (await action()) ?? null }
+      return { message: ((await action()) as string | null | undefined) ?? null }
     } catch (error) {
       if (!(error instanceof TabUnavailable) || !error.externalUrl) throw error
       return { message: error.message, externalUrl: error.externalUrl }
@@ -119,66 +118,96 @@ export default async function activate(orca: OrcaAPI) {
   }
 
   // The panel is a trust boundary: only ids from the table run, never an arbitrary string.
-  orca.panels.handle('flutter.do', async ({ id, workspaceId }) => {
+  orca.panels.handle('flutter.do', async (input) => {
+    const { id, workspaceId } = (input ?? {}) as { id?: string; workspaceId?: string }
     if (workspaceId && session.snapshot().workspaceId !== workspaceId) throw new Error('Workspace changed. Try again.')
     if (id === 'runDebug') return panelAction(() => session.startRun('runDebug'))
-    if (!Object.hasOwn(actions, id)) throw new Error(`Unknown Flutter command: ${id}`)
-    return panelAction(actions[id])
+    if (!id || !Object.hasOwn(actions, id)) throw new Error(`Unknown Flutter command: ${String(id)}`)
+    return panelAction(actions[id as keyof typeof actions])
   })
-  orca.panels.handle('flutter.build', (input) => session.startBuild(input))
-  orca.panels.handle('flutter.cancelBuild', (input) => session.cancelBuild(input?.workspaceId))
+  orca.panels.handle('flutter.build', (input) => session.startBuild(input as { workspaceId: string; packageName: string; target: string; mode: string; configuration: string }))
+  orca.panels.handle('flutter.cancelBuild', (input) => session.cancelBuild((input as { workspaceId?: string } | undefined)?.workspaceId))
   orca.panels.handle('flutter.buildOptions', () => session.buildOptions())
-  orca.panels.handle('flutter.openBuildDirectory', (input) => session.openBuildDirectory(input))
+  orca.panels.handle('flutter.openBuildDirectory', (input) => session.openBuildDirectory(input as { workspaceId?: string; packageName?: string; target: string; mode: string }))
   orca.panels.handle('flutter.localizations', () => session.localizations())
-  orca.panels.handle('flutter.releaseChecks', ({ target, workspaceId }) => session.releaseChecks(target, workspaceId))
+  orca.panels.handle('flutter.releaseChecks', (input) => {
+    const { target, workspaceId } = (input ?? {}) as { target?: string; workspaceId?: string }
+    return session.releaseChecks(target as string, workspaceId)
+  })
   orca.panels.handle('flutter.tests', () => session.tests())
-  orca.panels.handle('flutter.startTests', (input) => session.startTests(input))
-  orca.panels.handle('flutter.cancelTests', (input) => session.cancelTests(input?.workspaceId))
+  orca.panels.handle('flutter.startTests', (input) => session.startTests(input as { workspaceId?: string; packageName?: string; scope: unknown; coverage?: boolean; device?: string | null }))
+
+  orca.panels.handle('flutter.cancelTests', (input) => session.cancelTests((input as { workspaceId?: string } | undefined)?.workspaceId))
   orca.panels.handle('flutter.pubOutdated', () => session.pubOutdated())
-  orca.panels.handle('flutter.pub', ({ action, ...input }) => session.pub(action, input))
-  orca.panels.handle('flutter.context', (input) => session.context(input?.rescan === true))
-  orca.panels.handle('flutter.selectPackage', ({ name, workspaceId }) => session.selectPackage(name, workspaceId))
+  orca.panels.handle('flutter.pub', (input) => {
+    const { action, ...rest } = (input ?? {}) as { action?: string } & Record<string, unknown>
+    return session.pub(action as string, rest)
+  })
+  orca.panels.handle('flutter.context', (input) => session.context((input as { rescan?: unknown } | undefined)?.rescan === true))
+  orca.panels.handle('flutter.selectPackage', (input) => {
+    const { name, workspaceId } = (input ?? {}) as { name?: string; workspaceId?: string }
+    return session.selectPackage(name as string, workspaceId as string)
+  })
   orca.panels.handle('flutter.devices', async () => ({ devices: await session.devices(), ...session.snapshot() }))
   orca.panels.handle('flutter.launchConfigurations', () => session.launchConfigurations())
-  orca.panels.handle('flutter.selectConfiguration', async ({ name, workspaceId }) => ({ message: await session.selectConfiguration(name, workspaceId) }))
-  orca.panels.handle('flutter.writeLaunchConfiguration', (input) => session.writeLaunchConfiguration(input))
-  orca.panels.handle('flutter.selectDevice', async ({ id, workspaceId }) => ({ message: await session.selectDevice(id, workspaceId) }))
+  orca.panels.handle('flutter.selectConfiguration', async (input) => {
+    const { name, workspaceId } = (input ?? {}) as { name?: string; workspaceId?: string }
+    return { message: await session.selectConfiguration(name as string, workspaceId) }
+  })
+  orca.panels.handle('flutter.writeLaunchConfiguration', (input) => session.writeLaunchConfiguration(input as Parameters<typeof session.writeLaunchConfiguration>[0]))
+  orca.panels.handle('flutter.selectDevice', async (input) => {
+    const { id, workspaceId } = (input ?? {}) as { id?: string; workspaceId?: string }
+    return { message: await session.selectDevice(id as string, workspaceId) }
+  })
   orca.panels.handle('flutter.emulators', async () => ({ emulators: await session.emulators() }))
   orca.panels.handle('flutter.androidImages', () => session.androidImages())
-  orca.panels.handle('flutter.prepareAvd', (input) => session.prepareAvd(input))
-  orca.panels.handle('flutter.launchEmulator', async ({ id }) => ({ message: await session.launchEmulator(id) }))
-  orca.panels.handle('flutter.setGps', async (input) => ({ message: await session.setGps(input) }))
-  orca.panels.handle('flutter.deviceLogs', (input) => session.deviceLogs(input))
+  orca.panels.handle('flutter.prepareAvd', (input) => session.prepareAvd(input as { workspaceId?: string; image?: string; name?: string }))
+  orca.panels.handle('flutter.launchEmulator', async (input) => {
+    const { id } = (input ?? {}) as { id?: string }
+    return { message: await session.launchEmulator(id as string) }
+  })
+  orca.panels.handle('flutter.setGps', async (input) => ({ message: await session.setGps(input as { workspaceId?: string; id?: string; preset?: string }) }))
+  orca.panels.handle('flutter.deviceLogs', (input) => session.deviceLogs(input as { workspaceId?: string; id?: string }))
   orca.panels.handle('flutter.widgetTree', () => session.widgetTree())
-  orca.panels.handle('flutter.startLogStream', (input) => session.startLogStream(input))
-  orca.panels.handle('flutter.stopLogStream', ({ workspaceId }) => session.stopLogStream(workspaceId))
+  orca.panels.handle('flutter.startLogStream', (input) => session.startLogStream(input as { workspaceId?: string; id?: string }))
+  orca.panels.handle('flutter.stopLogStream', (input) => session.stopLogStream((input as { workspaceId?: string } | undefined)?.workspaceId))
   orca.panels.handle('flutter.sdkInfo', () => session.sdkInfo())
-  orca.panels.handle('flutter.openDevToolsPage', ({ page }) => panelAction(() => session.openDevToolsPage({ page })))
-  orca.panels.handle('flutter.project', (input) => session.project(input?.platformTypes))
-  orca.panels.handle('flutter.enablePlatform', async ({ platform }) => ({ message: await session.enablePlatform(platform) }))
+  orca.panels.handle('flutter.openDevToolsPage', (input) => {
+    const { page } = (input ?? {}) as { page?: string }
+    return panelAction(() => session.openDevToolsPage({ page }))
+  })
+  orca.panels.handle('flutter.project', (input) => session.project((input as { platformTypes?: string[] } | undefined)?.platformTypes))
+  orca.panels.handle('flutter.enablePlatform', async (input) => {
+    const { platform } = (input ?? {}) as { platform?: string }
+    return { message: await session.enablePlatform(platform as string) }
+  })
   orca.panels.handle('flutter.analyze', () => session.analyze())
-  orca.panels.handle('flutter.openFile', async ({ path }) => ({ message: await session.openFile(path) }))
+  orca.panels.handle('flutter.openFile', async (input) => {
+    const { path } = (input ?? {}) as { path?: string }
+    return { message: await session.openFile(path as string) }
+  })
 
   // Runs on an explicit save from an editor tab (not autosave), before the file is written.
-  const reloadTimers = new Map()
+  const reloadTimers = new Map<string, { timer: NodeJS.Timeout; reload: (() => Promise<void>) & { fullRestart?: boolean; owner?: unknown } }>()
   orca.hooks.on('editor.save.before', async (event, next) => {
     if (!event.path.endsWith('.dart')) return
-    const reload = session.reloadForSave(event)
+    const reload = session.reloadForSave(event as { workspaceId: string | null; path: string })
     let result
     if ((await orca.settings.get('formatOnSave')) === true) {
       const dir = dirname(event.path)
-      const formatted = await formatDart(dartCommand(dir, await sdkMode(orca), await orca.settings.get('flutterSdkPath') ?? ''), event.text, dir)
+      const formatted = await formatDart(dartCommand(dir, await sdkMode(orca), (await orca.settings.get('flutterSdkPath') as string | undefined) ?? ''), event.text, dir)
       if (formatted !== null && formatted !== event.text) result = next({ ...event, text: formatted })
     }
     if (reload && (await orca.settings.get('hotReloadOnSave')) !== false) {
-      const previous = reloadTimers.get(event.workspaceId)
+      const key = event.workspaceId as string
+      const previous = reloadTimers.get(key)
       clearTimeout(previous?.timer)
       if (previous?.reload.owner === reload.owner && previous.reload.fullRestart) reload.fullRestart = true
       const timer = setTimeout(() => {
-        reloadTimers.delete(event.workspaceId)
-        reload().catch((e) => orca.log(String(e?.message ?? e)))
+        reloadTimers.delete(key)
+        reload().catch((e: unknown) => orca.log(String((e as Error)?.message ?? e)))
       }, 700)
-      reloadTimers.set(event.workspaceId, { timer, reload })
+      reloadTimers.set(key, { timer, reload })
     }
     return result
   })

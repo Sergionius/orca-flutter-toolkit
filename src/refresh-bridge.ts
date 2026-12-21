@@ -1,11 +1,26 @@
-// @ts-nocheck
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, watch, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { agentCommand } from './agent.ts'
+import { agentCommand, type AgentRun } from './agent.ts'
+
+export type RefreshRun = {
+  root: string
+  done: boolean
+  started: boolean
+  mode: string
+  closed: Promise<void>
+}
+
+type RefreshReply = (status: string, message: string, performedMode?: string | null) => void
+
+type WatchImpl = typeof watch
 
 // Compatible with Flutter Agent Refresh v1. Only the signal directory is watched, not source files.
 // `watchImpl` exists for the tests: a stand-in that reports nothing proves the sweep alone answers.
-export function watchRefreshRequests(run, report, watchImpl = watch) {
+export function watchRefreshRequests(
+  run: RefreshRun & AgentRun,
+  report: (error: unknown) => void,
+  watchImpl: WatchImpl = watch
+): () => void {
   const root = realpathSync(run.root)
   const tool = join(root, '.dart_tool')
   const dir = join(tool, 'pi_flutter_refresh')
@@ -17,7 +32,7 @@ export function watchRefreshRequests(run, report, watchImpl = watch) {
     if (!lstatSync(path).isDirectory() || realpathSync(path) !== path) throw new Error('Unsafe Flutter refresh directory')
   }
   let closed = false
-  const handled = new Set()
+  const handled = new Set<string>()
   async function receive() {
     if (closed || run.done || !existsSync(signal)) return
     if (realpathSync(replies) !== replies) throw new Error('Flutter refresh directory changed')
@@ -31,19 +46,22 @@ export function watchRefreshRequests(run, report, watchImpl = watch) {
     const response = join(replies, `${requestId}.json`)
     if (existsSync(response)) return
     handled.add(requestId)
-    if (handled.size > 256) handled.delete(handled.values().next().value)
-    const reply = (status, message, performedMode = null) => {
+    if (handled.size > 256) {
+      const oldest = handled.values().next().value
+      if (oldest !== undefined) handled.delete(oldest)
+    }
+    const reply: RefreshReply = (status, message, performedMode = null) => {
       if (realpathSync(replies) !== replies) throw new Error('Flutter refresh directory changed')
       try {
         writeFileSync(response, JSON.stringify({ protocolVersion, requestId, status, message, performedMode }), { flag: 'wx', mode: 0o600 })
-      } catch (error) { if (error.code !== 'EEXIST') throw error }
+      } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error }
     }
     if (cwd !== root) return reply('workspace_mismatch', 'The running package does not match the request.')
     if (mode !== 'restart' && mode !== 'reload') return reply('invalid_request', 'Expected reload or restart.')
     if (run.mode !== 'debug' || !run.started) return reply('no_debug_session', 'Wait for Flutter debug mode.')
-    let result
-    try { result = await agentCommand(run, mode) }
-    catch (error) { return reply('command_failed', error.message) }
+    let result: { message: string; performedMode?: string | null }
+    try { result = (await agentCommand(run, mode)) as { message: string; performedMode?: string | null } }
+    catch (error) { return reply('command_failed', error instanceof Error ? error.message : String(error)) }
     reply('ok', result.message, result.performedMode)
   }
   // fs.watch on macOS (FSEvents) can drop a change that lands while the watcher is still starting, which

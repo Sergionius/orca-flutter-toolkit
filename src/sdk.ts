@@ -1,10 +1,9 @@
-// @ts-nocheck
 import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 
 // FVM looks for .fvmrc (current) or .fvm/fvm_config.json (legacy) in the project and its parents.
-export function findFvmRoot(dir) {
+export function findFvmRoot(dir: string): string | null {
   for (let d = dir; ; d = dirname(d)) {
     if (existsSync(join(d, '.fvmrc')) || existsSync(join(d, '.fvm', 'fvm_config.json'))) return d
     if (dirname(d) === d) return null
@@ -14,13 +13,14 @@ export function findFvmRoot(dir) {
 export const SDK_MODES = ['auto', 'fvm', 'flutter']
 
 // mode: `auto` uses FVM only when the project pins it, `fvm` always, `flutter` never (the sdkMode setting).
-const useFvm = (dir, mode) => mode === 'fvm' || (mode !== 'flutter' && Boolean(dir && findFvmRoot(dir)))
+const useFvm = (dir: string | null, mode: string): boolean =>
+  mode === 'fvm' || (mode !== 'flutter' && Boolean(dir && findFvmRoot(dir)))
 
 // A GUI-launched worker does not inherit the user's login-shell PATH. Prefer an explicit SDK,
 // then FLUTTER_ROOT, PATH, then a few conventional local installs.
 // A configured path is authoritative: a typo must not silently run another Flutter version.
-export function sdkRoot(path = '', env = process.env, home = homedir()) {
-  const checked = (value, label) => {
+export function sdkRoot(path = '', env: NodeJS.ProcessEnv = process.env, home: string = homedir()): string | null {
+  const checked = (value: string, label: string): string => {
     const expanded = value === '~' ? home : value.startsWith('~/') ? join(home, value.slice(2)) : value
     if (!isAbsolute(expanded)) throw new Error(`${label} must be an absolute Flutter SDK directory.`)
     const root = resolve(expanded)
@@ -39,7 +39,16 @@ export function sdkRoot(path = '', env = process.env, home = homedir()) {
   return null
 }
 
-export function sdkInvocation(tool, dir, mode = 'auto', path = '', env = process.env, home = homedir()) {
+export type SdkInvocation = { file: string; prefix: string[] }
+
+export function sdkInvocation(
+  tool: 'flutter' | 'dart',
+  dir: string | null,
+  mode = 'auto',
+  path = '',
+  env: NodeJS.ProcessEnv = process.env,
+  home: string = homedir()
+): SdkInvocation {
   if (tool !== 'flutter' && tool !== 'dart') throw new Error('Unsupported SDK tool')
   if (useFvm(dir, mode)) return { file: 'fvm', prefix: [tool] }
   const root = sdkRoot(path, env, home)
@@ -48,13 +57,13 @@ export function sdkInvocation(tool, dir, mode = 'auto', path = '', env = process
   throw new Error('Flutter SDK not found. Set Flutter SDK path in Flutter Toolkit settings (SDK root directory).')
 }
 
-const shellQuote = (value) => `'${value.replace(/'/g, `'\\''`)}'`
-export function flutterCommand(dir, mode = 'auto', path = '') {
+const shellQuote = (value: string): string => `'${value.replace(/'/g, `'\\''`)}'`
+export function flutterCommand(dir: string | null, mode = 'auto', path = ''): string {
   const { file, prefix } = sdkInvocation('flutter', dir, mode, path)
   return [file, ...prefix].map((part) => isAbsolute(part) ? shellQuote(part) : part).join(' ')
 }
 
-export function dartCommand(dir, mode = 'auto', path = '') {
+export function dartCommand(dir: string | null, mode = 'auto', path = ''): string {
   const { file, prefix } = sdkInvocation('dart', dir, mode, path)
   return [file, ...prefix].map((part) => isAbsolute(part) ? shellQuote(part) : part).join(' ')
 }

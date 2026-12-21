@@ -1,4 +1,3 @@
-// @ts-nocheck
 import { existsSync, readFileSync } from 'node:fs'
 import { isAbsolute, join, resolve } from 'node:path'
 
@@ -7,7 +6,10 @@ import { isAbsolute, join, resolve } from 'node:path'
 // key.properties or keystore that a fresh worktree lacks, no iOS development team. They never prove
 // that an artifact can be published, and they never read or print key passwords.
 
-const read = (path) => {
+export type SigningReport = { platform: 'android' | 'ios'; level: string; messages: string[] }
+type SigningResult = (level: string, ...messages: string[]) => SigningReport
+
+const read = (path: string): string | null => {
   try {
     return readFileSync(path, 'utf8')
   } catch {
@@ -16,7 +18,7 @@ const read = (path) => {
 }
 
 // The text between the braces that follow the first match of `opener`.
-function blockOf(text, opener) {
+function blockOf(text: string, opener: RegExp): string | null {
   const match = opener.exec(text)
   if (!match) return null
   const open = text.indexOf('{', match.index)
@@ -29,13 +31,13 @@ function blockOf(text, opener) {
   return null
 }
 
-const withoutComments = (text) => text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1')
+const withoutComments = (text: string): string => text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1')
 
 // `storeFile`, `storePassword`, `keyAlias`, `keyPassword`: names only, values stay in the file.
-function properties(path) {
+function properties(path: string): Record<string, string> | null {
   const text = read(path)
   if (text === null) return null
-  const entries = {}
+  const entries: Record<string, string> = {}
   for (const line of text.split(/\r?\n/)) {
     const at = line.indexOf('=')
     if (at > 0 && !line.startsWith('#')) entries[line.slice(0, at).trim()] = line.slice(at + 1).trim()
@@ -44,9 +46,9 @@ function properties(path) {
 }
 
 const DYNAMIC = /System\.getenv|providers\.environmentVariable|System\.getProperty|findProperty|hasProperty/
-const isDynamic = (block) => DYNAMIC.test(block ?? '')
+const isDynamic = (block: string | null): boolean => DYNAMIC.test(block ?? '')
 
-function signingConfigUsed(block) {
+function signingConfigUsed(block: string | null): string | null {
   // `signingConfig = signingConfigs.getByName("release")`, `signingConfig signingConfigs.release`,
   // `signingConfig = signingConfigs.release`, `signingConfig signingConfigs["release"]`.
   const match = /signingConfig\s*=?\s*signingConfigs\s*(?:\.getByName\(\s*|\.|\[)["']?([A-Za-z0-9_]+)/.exec(block ?? '')
@@ -55,7 +57,9 @@ function signingConfigUsed(block) {
 
 // The properties files the Gradle file names, and whether each is in place. `rootProject.file("x")`
 // resolves under android/, `file("x")` in the app module under android/app/.
-function propertiesFiles(text, android) {
+type SigningProperties = { name: string; path: string | null; entries: Record<string, string> | null }
+
+function propertiesFiles(text: string, android: string): SigningProperties[] {
   const names = [...new Set([...text.matchAll(/["']([A-Za-z0-9_.-]+\.properties)["']/g)].map((match) => match[1]))]
   const files = names.map((name) => {
     const candidates = [join(android, name), join(android, 'app', name)]
@@ -68,12 +72,14 @@ function propertiesFiles(text, android) {
   return existsSync(conventional) ? [{ name: 'key.properties', path: conventional, entries: properties(conventional) }] : []
 }
 
-export function androidSigning(projectPath) {
+export function androidSigning(projectPath: string): SigningReport {
   const android = join(projectPath, 'android')
-  const gradle = ['app/build.gradle.kts', 'app/build.gradle'].map((file) => [file, read(join(android, file))]).find(([, text]) => text !== null)
-  const result = (level, ...messages) => ({ platform: 'android', level, messages })
+  const gradle = (['app/build.gradle.kts', 'app/build.gradle'] as const)
+    .map((file) => [file, read(join(android, file))] as const)
+    .find(([, text]) => text !== null)
+  const result: SigningResult = (level, ...messages) => ({ platform: 'android', level, messages })
   if (!gradle) return result('unknown', 'No android/app/build.gradle file found.')
-  const text = withoutComments(gradle[1])
+  const text = withoutComments(gradle[1] as string)
   const signingBlock = blockOf(text, /signingConfigs\s*\{/)
   // The release build type, looked up inside buildTypes so a `release {` of signingConfigs is not mistaken for it.
   const buildTypes = blockOf(text, /\bbuildTypes\s*\{/)
@@ -81,7 +87,7 @@ export function androidSigning(projectPath) {
   const used = signingConfigUsed(release)
   // Only signing code counts: an environment value elsewhere (versionCode, for example) says nothing about signing.
   const dynamic = isDynamic(signingBlock) || isDynamic(release)
-  const messages = []
+  const messages: string[] = []
 
   if (used === 'debug') {
     messages.push('The release build type is signed with the debug keystore. Stores reject such artifacts; keep them for internal testing only.')
@@ -113,7 +119,7 @@ export function androidSigning(projectPath) {
     return result('warning', ...messages)
   }
   // Gradle's file() in the app module resolves against android/app; rootProject.file against android.
-  const candidates = [loaded.entries.storeFile, join(android, 'app', loaded.entries.storeFile), join(android, loaded.entries.storeFile)]
+  const candidates = [loaded.entries!.storeFile, join(android, 'app', loaded.entries!.storeFile), join(android, loaded.entries!.storeFile)]
   const keystore = candidates.find((path) => existsSync(isAbsolute(path) ? path : resolve(projectPath, path))) ?? null
   if (!keystore) {
     messages.push(`The keystore named in android/${loaded.name} was not found. A fresh worktree or another machine may lack it.`)
@@ -121,8 +127,8 @@ export function androidSigning(projectPath) {
   }
   // A flavor may sign differently from the build type it is built with.
   const flavors = blockOf(text, /productFlavors\s*\{/)
-  const debugFlavors = flavors === null ? [] : [...flavors.matchAll(/\b([A-Za-z0-9_]+)\s*\{[^{}]*\}/g)]
-    .map((match) => [match[1], signingConfigUsed(match[0])])
+  const debugFlavors = flavors === null ? [] : ([...flavors.matchAll(/\b([A-Za-z0-9_]+)\s*\{[^{}]*\}/g)] as RegExpMatchArray[])
+    .map((match) => [match[1], signingConfigUsed(match[0])] as const)
     .filter(([, config]) => config === 'debug')
     .map(([name]) => name)
   messages.push(`The release build type uses the "${used}" signing configuration and its keystore file is present.`)
@@ -134,14 +140,14 @@ export function androidSigning(projectPath) {
   return result(dynamic ? 'unknown' : 'ok', ...messages)
 }
 
-export function iosSigning(projectPath) {
+export function iosSigning(projectPath: string): SigningReport {
   const pbxproj = read(join(projectPath, 'ios', 'Runner.xcodeproj', 'project.pbxproj'))
-  const result = (level, ...messages) => ({ platform: 'ios', level, messages })
+  const result: SigningResult = (level, ...messages) => ({ platform: 'ios', level, messages })
   if (pbxproj === null) return result('unknown', 'No ios/Runner.xcodeproj/project.pbxproj found.')
   // Each XCBuildConfiguration starts with `A1B2… /* Release */ = {` and ends with its `name = Release;`.
-  const teams = new Set()
-  const styled = new Set()
-  const withTeam = new Set()
+  const teams = new Set<string>()
+  const styled = new Set<string>()
+  const withTeam = new Set<string>()
   for (const chunk of pbxproj.split(/(?=\b[A-F0-9]{24} \*\/ = \{)|(?=\b[A-F0-9]{24} \/\* [A-Za-z]+ \*\/ = \{)/)) {
     const name = /\bname = ([A-Za-z ]+);/.exec(chunk)?.[1]
     if (!name) continue
@@ -149,7 +155,7 @@ export function iosSigning(projectPath) {
     for (const style of chunk.matchAll(/CODE_SIGN_STYLE = (Automatic|Manual);/g)) styled.add(style[1])
     if (/DEVELOPMENT_TEAM = [A-Za-z0-9]+;/.exec(chunk)) withTeam.add(name.trim())
   }
-  const messages = []
+  const messages: string[] = []
   if (styled.has('Manual') && !/PROVISIONING_PROFILE_SPECIFIER = [^;]+;/.test(pbxproj)) {
     messages.push('Manual code signing is selected but no provisioning profile is specified.')
     return result('warning', ...messages)
@@ -167,7 +173,7 @@ export function iosSigning(projectPath) {
 }
 
 /** The checks for a build target, or an empty list for targets that are not store releases. */
-export function releaseChecks(projectPath, target) {
+export function releaseChecks(projectPath: string, target: string): SigningReport[] {
   if (target === 'apk' || target === 'aab') return [androidSigning(projectPath)]
   if (target === 'ipa') return [iosSigning(projectPath)]
   return []
