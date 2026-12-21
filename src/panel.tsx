@@ -35,6 +35,15 @@ import {
   type TreeItem
 } from 'orca'
 import { resolveLanguage, translate, type Language } from './i18n'
+import { status, progress, runError, logLines, mode, build, canRerun, session, logStream, applySessionSnapshot } from './presentation/panel/state/session.ts'
+import { packages, projectNames, activePackage, devices, emulators, selected, project, configuration, resetWorkspaceState } from './presentation/panel/state/workspace.ts'
+import { settings, sdkPathDraft, language as lang, BOOLEAN_SETTINGS, OFF_BY_DEFAULT, SDK_MODES, LANGUAGES } from './presentation/panel/state/settings.ts'
+import { tab } from './presentation/panel/state/navigation.ts'
+import { pending, result, fallback } from './presentation/panel/state/operations.ts'
+import { resetSessionState } from './presentation/panel/state/session.ts'
+import { loadPanelSettings } from './presentation/panel/actions/settings.ts'
+import { createCommandActions } from './presentation/panel/actions/commands.ts'
+import { text as panelText } from './presentation/panel/shared/language.ts'
 import { configurationFromForm, emptyForm, formFromEntry, type ConfigForm } from './config-form'
 import type { AvailableDevice, AvailableEmulator } from './contracts/devices.ts'
 import { createPanelClient } from './presentation/panel/shared/requests.ts'
@@ -78,12 +87,6 @@ const DEVTOOLS_PAGES: { id: string; title: string; icon: IconName; needsSession?
   needsSession: page.id === 'inspector' || page.id === 'logging'
 }))
 
-const status = atom('idle')
-const progress = atom('')
-const runError = atom('')
-const logLines = atom<string[]>([])
-const mode = atom('')
-const build = atom<Build | null>(null)
 const buildKind = atom('apk:debug')
 // Signing checks by release target; a debug artifact has none.
 const signing = atom<Record<string, { workspaceId: string | null; checks: SigningCheck[] }>>({})
@@ -108,14 +111,8 @@ const buildKindLabel = (kind: string, t: (text: string) => string) => {
 // Targets this host cannot build are not offered; the chosen kind falls back to the first one.
 const availableKinds = (targets: BuildOption[]) => targets.flatMap((option) => option.modes.map((mode) => `${option.target}:${mode}`))
 const building = () => ['building', 'cancelling'].includes(read(build)?.state ?? '')
-const pending = atom(false)
-const canRerun = atom(false)
 const launchText = atom<string | null>(null)
 const editing = atom<Editor | null>(null)
-const tab = atom('run')
-const lang = atom<Language>('en')
-const settings = atom<Record<string, unknown> | null>(null)
-const sdkPathDraft = atom('')
 const problemLevel = atom('all')
 const tests = atom<TestSnapshot | null>(null)
 const testFiles = atom<string[]>([])
@@ -132,12 +129,6 @@ const pubAddDev = atom(false)
 
 let workspaceId: string | null = null
 let generation = 0
-const packages = atom<string[] | null>(null)
-const projectNames = atom<Record<string, string>>({})
-const activePackage = atom<string | null>(null)
-const devices = atom<Device[]>([])
-const emulators = atom<Emulator[]>([])
-const selected = atom<string | null>(null)
 const gpsPreset = atom<string | null>(null)
 const avdImages = atom<{ id: string; label: string }[] | null>(null)
 const avdImage = atom('')
@@ -151,21 +142,16 @@ const widgetTree = atom<WidgetTreeData | null>(null)
 const widgetSelected = atom<string | null>(null)
 const widgetExpanded = atom<string[]>([])
 type LogStream = NonNullable<SessionSnapshot['logStream']>
-const logStream = atom<LogStream | null>(null)
 type SdkInfo = SdkInfoSnapshot
 const sdkInfoData = atom<SdkInfo | null>(null)
-const session = atom<Snapshot['session']>(null)
-const project = atom<Project>({ platforms: [], extensions: [] })
 const problems = atom<Problem[] | null>(null)
 const configs = atom<LaunchConfiguration[]>([])
-const configuration = atom<string | null>(null)
-const result = atom<{ tone: 'success' | 'danger'; text: string } | null>(null)
 
 // Every component reads the language it renders in, so a change redraws the whole panel.
 // Outside a render it only reads the current value.
 function useText() {
   const language = read(lang)
-  return (text: string, vars?: Record<string, string | number | boolean | null | undefined>) => translate(text, language, vars)
+  return (text: string, vars?: Record<string, string | number | boolean | null | undefined>) => panelText(language, text, vars)
 }
 
 function fail(error: unknown): void {
@@ -180,15 +166,8 @@ function apply(snapshot: Snapshot): void {
   set(activePackage, snapshot.packageName)
   set(selected, snapshot.device?.id ?? null)
   set(configuration, snapshot.configuration ?? null)
-  set(session, snapshot.session ?? null)
-  set(build, snapshot.build ?? null)
-  set(status, snapshot.state)
-  set(progress, snapshot.progress ?? '')
-  set(runError, snapshot.error ?? '')
-  set(logLines, snapshot.logs ?? [])
-  set(canRerun, snapshot.canRerun === true)
   set(tests, snapshot.tests ?? null)
-  set(logStream, snapshot.logStream ?? null)
+  applySessionSnapshot(snapshot, workspaceId, () => workspaceId)
 }
 
 async function guarded(work: () => Promise<string | void | null>): Promise<void> {
@@ -202,21 +181,9 @@ async function guarded(work: () => Promise<string | void | null>): Promise<void>
 }
 
 // 120 s is the longest a request may wait: Pub Get for All Projects and starting DevTools take longer than the 30 s default.
-const fallback = atom<{ message: string; externalUrl: string } | null>(null)
 
-function panelAction(name: 'flutter.do' | 'flutter.openDevToolsPage', input: { id: string } | { page: string }) {
-  const request = generation
-  set(fallback, null)
-  set(result, null)
-  return guarded(async () => {
-    const reply = await rpc.request(name, { ...input, workspaceId }, { timeoutMs: 120000 })
-    if (request !== generation) return
-    if (!reply.externalUrl) return reply.message
-    set(fallback, { message: reply.message, externalUrl: reply.externalUrl })
-  })
-}
-
-const act = (id: string) => panelAction('flutter.do', { id })
+const commands = createCommandActions(rpc, () => generation, guarded, () => workspaceId)
+const act = (id: string) => commands.run(id)
 
 async function selecting(action: () => Promise<void>) {
   const request = generation
@@ -305,7 +272,7 @@ const enablePlatform = (platform: string) =>
   guarded(async () => (await rpc.request('flutter.enablePlatform', { platform })).message)
 
 // A DevTools page opens in a browser tab inside Orca, connected to the running app.
-const openDevTools = (page: string) => panelAction('flutter.openDevToolsPage', { page })
+const openDevTools = (page: string) => commands.openDevTools(page)
 
 const analyze = () =>
   guarded(async () => {
@@ -408,20 +375,13 @@ const openProblem = (file: string) =>
   guarded(async () => (await rpc.request('flutter.openFile', { path: file })).message)
 
 async function loadSettings() {
-  try {
-    const { settings: values } = await host.call('settings.get', {})
-    set(settings, values)
-    set(sdkPathDraft, typeof values.flutterSdkPath === 'string' ? values.flutterSdkPath : '')
-    set(lang, resolveLanguage(env.locale, values.panelLanguage))
-  } catch (error) {
-    set(settings, {})
-    set(lang, resolveLanguage(env.locale, null))
-    fail(error)
-  }
+  await loadPanelSettings(env.locale)
 }
 
 async function loadWorkspace(rescan = false, name?: string) {
   const request = ++generation
+  resetWorkspaceState()
+  resetSessionState()
   set(mode, '')
   set(buildKind, 'apk:debug')
   set(build, null)
@@ -1262,10 +1222,6 @@ function ProblemsTab() {
 }
 
 // The plugin settings the manifest declares. Booleans default to true unless listed in `off`.
-const BOOLEAN_SETTINGS = ['hotReloadOnSave', 'formatOnSave', 'agentBridge', 'agentRefresh']
-const OFF_BY_DEFAULT = new Set(['formatOnSave'])
-const SDK_MODES = ['auto', 'fvm', 'flutter']
-const LANGUAGES = ['auto', 'en', 'ru']
 
 function Setting({ description, children }: { description: string; children?: OrcaNode }) {
   const t = useText()

@@ -33,7 +33,7 @@ function hostWith(requests: Record<string, unknown>, settings?: Record<string, u
   return { host: mockHost({ settings, requests: replies }), calls }
 }
 
-test('panel remount keeps setup subscriptions usable without duplicating the root view', async () => {
+test('panel remount keeps extracted reactive state and setup subscriptions without duplicating the root view', async () => {
   const { host } = hostWith({})
   const first = await mount(panel, { host })
   first.unmount()
