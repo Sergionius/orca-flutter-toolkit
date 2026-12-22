@@ -62,8 +62,32 @@ function roleOf(file, root) {
   return 'unknown'
 }
 
-function resolveImport(fromFile, specifier) {
+function compilerOptionsFor(root) {
+  const configPath = ts.findConfigFile(root, ts.sys.fileExists, 'tsconfig.json')
+  if (!configPath) return {
+    allowJs: true,
+    allowImportingTsExtensions: true,
+    module: ts.ModuleKind.ESNext,
+    moduleResolution: ts.ModuleResolutionKind.Bundler,
+  }
+  const config = ts.readConfigFile(configPath, ts.sys.readFile)
+  if (config.error) return {
+    allowJs: true,
+    allowImportingTsExtensions: true,
+    module: ts.ModuleKind.ESNext,
+    moduleResolution: ts.ModuleResolutionKind.Bundler,
+  }
+  const parsed = ts.parseJsonConfigFileContent(config.config, ts.sys, path.dirname(configPath))
+  return { ...parsed.options, allowJs: true, allowImportingTsExtensions: true }
+}
+
+function resolveImport(fromFile, specifier, compilerOptions) {
   if (!specifier.startsWith('.')) return null
+  const resolved = ts.resolveModuleName(specifier, fromFile, compilerOptions, ts.sys).resolvedModule?.resolvedFileName
+  if (resolved && fs.existsSync(resolved) && fs.statSync(resolved).isFile()) return path.resolve(resolved)
+
+  // Keep the checker useful for small fixtures and configs whose resolver does not
+  // expose an extensionless candidate, while retaining TypeScript's precedence.
   const base = path.resolve(path.dirname(fromFile), specifier)
   const candidates = []
   const extension = path.extname(base)
@@ -75,10 +99,10 @@ function resolveImport(fromFile, specifier) {
   } else {
     for (const sourceExtension of SOURCE_EXTENSIONS) candidates.push(`${base}${sourceExtension}`)
   }
-  for (const candidate of candidates) if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) return candidate
+  for (const candidate of candidates) if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) return path.resolve(candidate)
   for (const sourceExtension of SOURCE_EXTENSIONS) {
     const candidate = path.join(base, `index${sourceExtension}`)
-    if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) return candidate
+    if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) return path.resolve(candidate)
   }
   return null
 }
@@ -91,21 +115,18 @@ function moduleSpecifiers(sourceFile) {
   for (const statement of sourceFile.statements) {
     if (ts.isImportDeclaration(statement) || ts.isExportDeclaration(statement)) {
       const moduleSpecifier = statement.moduleSpecifier
-      if (moduleSpecifier && ts.isStringLiteral(moduleSpecifier)) {
-        let kind = 'export'
-        if (ts.isImportDeclaration(statement)) {
-          const clause = statement.importClause
-          const namedBindings = clause?.namedBindings
-          const typeOnlyNamedImport = namedBindings && ts.isNamedImports(namedBindings) &&
-            namedBindings.elements.length > 0 && namedBindings.elements.every((element) => element.isTypeOnly)
-          kind = clause?.isTypeOnly || typeOnlyNamedImport ? 'import-type' : 'import'
-        } else {
-          const exportClause = statement.exportClause
-          const typeOnlyNamedExport = exportClause && ts.isNamedExports(exportClause) &&
-            exportClause.elements.length > 0 && exportClause.elements.every((element) => element.isTypeOnly)
-          kind = statement.isTypeOnly || typeOnlyNamedExport ? 'import-type' : 'export'
-        }
-        add(statement, moduleSpecifier.text, kind)
+      if (!moduleSpecifier || !ts.isStringLiteral(moduleSpecifier)) continue
+      if (ts.isImportDeclaration(statement)) {
+        const clause = statement.importClause
+        const namedBindings = clause?.namedBindings
+        const allNamedImportsAreTypes = namedBindings && ts.isNamedImports(namedBindings) &&
+          namedBindings.elements.length > 0 && namedBindings.elements.every((element) => element.isTypeOnly)
+        add(statement, moduleSpecifier.text, clause?.isTypeOnly || allNamedImportsAreTypes ? 'import-type' : 'import')
+      } else {
+        const exportClause = statement.exportClause
+        const allNamedExportsAreTypes = exportClause && ts.isNamedExports(exportClause) &&
+          exportClause.elements.length > 0 && exportClause.elements.every((element) => element.isTypeOnly)
+        add(statement, moduleSpecifier.text, statement.isTypeOnly || allNamedExportsAreTypes ? 'import-type' : 'export')
       }
     }
   }
@@ -200,34 +221,61 @@ function checkDependency(source, target, entry, sourceFile, root, errors, standa
     const targetPath = target ? path.relative(root, target).split(path.sep).join('/') : ''
     if (!targetPath.endsWith('/ports.ts') && !targetPath.endsWith('/editor.ts')) report(errors, sourceFile, entry.node, 'adapters may import only typed application ports or interfaces')
   }
+  if (target && to === 'unknown') report(errors, sourceFile, entry.node, 'internal production dependency has unknown architecture role')
   if (['domain', 'application', 'panel', 'panel-entrypoint'].includes(from) && isNodeInfrastructure(specifier)) report(errors, sourceFile, entry.node, `Node.js import ${specifier} is not allowed in ${from} UI or clean layer`)
 }
 
 export function checkArchitecture(root = process.cwd()) {
   const files = productionFiles(root)
-  const allFiles = analysisFiles(root)
-  const fileSet = new Set(allFiles)
   const standaloneProduction = new Set(files)
   const errors = []
-  const graph = new Map()
+  const compilerOptions = compilerOptionsFor(root)
   const sourceByPath = new Map()
-  const program = ts.createProgram(allFiles, { allowJs: true, noResolve: true })
+  const graph = new Map()
+  const runtimeGraph = new Map()
+  let allFiles = analysisFiles(root)
+
+  // Include every statically reachable internal module, even when it lives
+  // outside the conventional source directories. Excluded files are harmless
+  // when standalone, but are part of the graph once production reaches them.
+  let program
+  let changed = true
+  while (changed) {
+    changed = false
+    program = ts.createProgram(allFiles, { ...compilerOptions, noResolve: true })
+    for (const file of allFiles) {
+      const sourceFile = program.getSourceFile(file)
+      if (!sourceFile) continue
+      sourceByPath.set(file, sourceFile)
+      for (const entry of moduleSpecifiers(sourceFile)) {
+        const resolved = resolveImport(file, entry.specifier, compilerOptions)
+        if (!resolved || resolved.endsWith('.d.ts') || allFiles.includes(resolved)) continue
+        allFiles.push(resolved)
+        changed = true
+      }
+    }
+  }
+  const fileSet = new Set(allFiles)
 
   for (const file of allFiles) {
-    const sourceFile = program.getSourceFile(file)
+    const sourceFile = sourceByPath.get(file) ?? program.getSourceFile(file)
     if (!sourceFile) continue
     sourceByPath.set(file, sourceFile)
-    const imports = moduleSpecifiers(sourceFile)
     const edges = []
-    for (const entry of imports) {
-      const resolved = resolveImport(file, entry.specifier)
+    const runtimeEdges = []
+    for (const entry of moduleSpecifiers(sourceFile)) {
+      const resolved = resolveImport(file, entry.specifier, compilerOptions)
       const isInternal = entry.specifier.startsWith('.')
       if (standaloneProduction.has(file) && isInternal && !resolved) report(errors, sourceFile, entry.node, `unresolved internal dependency ${entry.specifier}`)
       const resolvedPath = resolved && path.resolve(resolved)
-      if (resolvedPath && fileSet.has(resolvedPath) && !resolvedPath.endsWith('.d.ts')) edges.push(resolvedPath)
+      if (resolvedPath && fileSet.has(resolvedPath) && !resolvedPath.endsWith('.d.ts')) {
+        edges.push(resolvedPath)
+        if (entry.kind !== 'import-type') runtimeEdges.push(resolvedPath)
+      }
       if (standaloneProduction.has(file)) checkDependency(file, resolved, entry, sourceFile, root, errors, true)
     }
     graph.set(file, edges)
+    runtimeGraph.set(file, runtimeEdges)
     if (standaloneProduction.has(file) && roleOf(file, root) === 'contracts') checkSerializableContracts(sourceFile, errors)
     const role = roleOf(file, root)
     if (standaloneProduction.has(file) && ['domain', 'application', 'panel', 'panel-entrypoint'].includes(role)) {
@@ -240,29 +288,28 @@ export function checkArchitecture(root = process.cwd()) {
     }
   }
 
-  // Check every path reachable from independent production files, including
-  // re-exports, dynamic imports and excluded test/support intermediaries.
+  // Check every runtime path reachable from independent production files,
+  // including re-exports, dynamic imports and excluded intermediaries.
   for (const file of files) {
     const from = roleOf(file, root)
     const origin = sourceByPath.get(file)
     const seen = new Set([file])
-    const queue = [...(graph.get(file) ?? [])]
+    const queue = [...(runtimeGraph.get(file) ?? [])]
     while (queue.length) {
       const target = queue.shift()
       if (seen.has(target)) continue
       seen.add(target)
       const to = roleOf(target, root)
       const through = path.relative(root, target).split(path.sep).join('/')
-      if (panelRole(from) && ['adapters', 'application', 'composition', 'worker', 'worker-presentation', 'worker-entrypoint'].includes(to)) {
-        report(errors, origin, origin, `dependency chain reaches forbidden ${to} through ${through}`)
-      }
+      if (to === 'unknown') report(errors, origin, origin, `dependency chain reaches unknown architecture role through ${through}`)
+      if (panelRole(from) && ['adapters', 'application', 'composition', 'worker', 'worker-presentation', 'worker-entrypoint'].includes(to)) report(errors, origin, origin, `dependency chain reaches forbidden ${to} through ${through}`)
       if (from === 'worker-presentation' && ['panel', 'panel-entrypoint', 'adapters'].includes(to)) report(errors, origin, origin, `dependency chain reaches forbidden ${to} through ${through}`)
       if (workerRole(from) && ['panel', 'panel-entrypoint'].includes(to)) report(errors, origin, origin, `dependency chain reaches forbidden ${to} through ${through}`)
       if (from === 'adapters' && ['panel', 'panel-entrypoint', 'composition', 'worker-presentation'].includes(to)) report(errors, origin, origin, `dependency chain reaches ${to}`)
       if (from === 'domain' && to !== 'domain') report(errors, origin, origin, `dependency chain reaches ${to}`)
       if (from === 'presentation-shared' && !['contracts', 'presentation-shared'].includes(to)) report(errors, origin, origin, `dependency chain reaches ${to}`)
       if (from === 'application' && ['adapters', 'panel', 'panel-entrypoint', 'worker-presentation', 'composition', 'worker-entrypoint', 'cli'].includes(to)) report(errors, origin, origin, `dependency chain reaches ${to}`)
-      queue.push(...(graph.get(target) ?? []))
+      queue.push(...(runtimeGraph.get(target) ?? []))
     }
   }
 
@@ -270,12 +317,12 @@ export function checkArchitecture(root = process.cwd()) {
   const visited = new Set()
   function visitCycle(file, trail = []) {
     if (visiting.has(file)) {
-      errors.push(`${[...trail, file].map((item) => path.relative(root, item)).join(' -> ')} cyclic dependency`)
+      errors.push(`${[...trail, file].map((item) => path.relative(root, item).split(path.sep).join('/')).join(' -> ')} cyclic dependency`)
       return
     }
     if (visited.has(file)) return
     visiting.add(file)
-    for (const target of graph.get(file) ?? []) visitCycle(target, [...trail, file])
+    for (const target of runtimeGraph.get(file) ?? []) visitCycle(target, [...trail, file])
     visiting.delete(file)
     visited.add(file)
   }

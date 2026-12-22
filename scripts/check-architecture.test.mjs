@@ -206,3 +206,60 @@ test('allows environment declarations as type-only dependencies', () => {
   })
   try { assert.deepEqual(checkArchitecture(root), []) } finally { rmSync(root, { recursive: true, force: true }) }
 })
+
+test('resolves explicit, extensionless, index and JavaScript-specifier TypeScript imports', () => {
+  const root = fixture({
+    'main.ts': "import { app } from './src/composition'\nexport { app }\n",
+    'src/composition.ts': "import { value } from './domain/form/index.ts'\nimport { other } from './domain/other.js'\nexport const app = value + other\n",
+    'src/domain/form/index.ts': 'export const value = 1\n',
+    'src/domain/other.ts': 'export const other = 2\n',
+  })
+  try { assert.deepEqual(checkArchitecture(root), []) } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+test('distinguishes runtime and type-only imports, including mixed named bindings and export forms', () => {
+  const result = errors({
+    'src/domain/value.ts': 'export const value = 1\n',
+    'src/domain/types.ts': 'export interface Item { value: number }\n',
+    'src/domain/mixed.ts': [
+      "import { type Item, value } from './types.ts'",
+      "export type { Item } from './types.ts'",
+      "export { value } from './value.ts'",
+      "export * from './value.ts'",
+      "export const result = value as unknown as Item",
+    ].join('\n'),
+    'src/panel.tsx': [
+      "import type { Item } from './domain/types.ts'",
+      "import { type Item as OtherItem, value } from './domain/mixed.ts'",
+      "import('./domain/value.ts')",
+      "const loaded = require('./domain/value.ts')",
+      'export const panel = value as unknown as Item & OtherItem & typeof loaded',
+    ].join('\n'),
+  })
+  assert.doesNotMatch(result, /unresolved internal dependency/)
+  assert.doesNotMatch(result, /dependency chain reaches forbidden/)
+})
+
+test('reports unresolved internal imports and does not hide forbidden paths behind shared modules', () => {
+  const result = errors({
+    'src/panel.tsx': "import { value } from './bridge.ts'\nexport const panel = value\n",
+    'src/bridge.ts': "import { value } from './missing.ts'\nimport { adapter } from './adapters/fs.ts'\nexport const result = value + adapter\n",
+    'src/adapters/fs.ts': 'export const adapter = 1\n',
+  })
+  assert.match(result, /src\/bridge\.ts.*unresolved internal dependency \.\/missing\.ts/)
+  assert.match(result, /dependency chain reaches forbidden adapters through src\/adapters\/fs\.ts/)
+})
+
+test('deduplicates entrypoints, normalizes path separators and detects runtime cycles', () => {
+  const root = fixture({
+    'main.ts': "import { value } from './src/composition.ts'\nexport const main = value\n",
+    'src/composition.ts': "import { value } from './a.ts'\nexport const composition = value\n",
+    'src/a.ts': "import { value } from './b.ts'\nexport const value = value\n",
+    'src/b.ts': "import { value } from './a.ts'\nexport const value = value\n",
+  })
+  try {
+    const result = checkArchitecture(root).join('\\n')
+    assert.match(result, /src\/a\.ts -> src\/b\.ts -> src\/a\.ts cyclic dependency/)
+    assert.equal(result.match(/cyclic dependency/g)?.length, 1)
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
