@@ -15,6 +15,7 @@ test('accepts valid inputs across panel command groups', () => {
   assert.doesNotThrow(() => assertCommandInput('flutter.selectDevice', { id: 'device', workspaceId: 'workspace' }))
   assert.doesNotThrow(() => assertCommandInput('flutter.openDevToolsPage', { page: 'inspector' }))
   assert.doesNotThrow(() => assertCommandInput('flutter.runLogs', { workspaceId: 'workspace', packageName: '.', runId: 'run', limit: 10, afterId: 2, filter: { level: 'error' } }))
+  assert.doesNotThrow(() => assertCommandInput('flutter.runLogs', { workspaceId: 'workspace', packageName: '.', runId: 'run', afterId: 0 }))
   assert.doesNotThrow(() => assertCommandInput('flutter.clearRunLogs', { workspaceId: 'workspace', packageName: '.', runId: 'run' }))
   assert.doesNotThrow(() => assertCommandInput('flutter.copyRunLogs', { workspaceId: 'workspace', packageName: '.', runId: 'run', fromId: 1, toId: 2 }))
 })

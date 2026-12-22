@@ -11,9 +11,9 @@ export const TOOL_GROUPS: { title: string; tools: Tool[] }[] = [
     { id: 'screenshot', title: 'Screenshot', icon: 'download' }, { id: 'dumpWidgets', title: 'Widget Tree', icon: 'file-text' }, { id: 'dumpRenderTree', title: 'Render Tree', icon: 'file-text' }
   ] },
   { title: 'Project', tools: [
-    { id: 'pubGet', title: 'Pub Get', icon: 'download' }, { id: 'pubGetAll', title: 'Pub Get (all)', icon: 'download' }, { id: 'pubUpgrade', title: 'Pub Upgrade', icon: 'upload' },
+    { id: 'pubGetAll', title: 'Pub Get (all)', icon: 'download' }, { id: 'pubUpgrade', title: 'Pub Upgrade', icon: 'upload' },
     { id: 'pubOutdated', title: 'Pub Outdated', icon: 'info' }, { id: 'pubAdd', title: 'Pub Add', icon: 'add' }, { id: 'pubAddDev', title: 'Pub Add (dev)', icon: 'add' },
-    { id: 'buildRunner', title: 'build_runner', icon: 'hammer' }, { id: 'genL10n', title: 'Gen L10n', icon: 'globe' }, { id: 'clean', title: 'Clean', icon: 'delete' },
+    { id: 'buildRunner', title: 'build_runner', icon: 'hammer' }, { id: 'genL10n', title: 'Gen L10n', icon: 'globe' },
     { id: 'cleanAll', title: 'Clean (all)', icon: 'delete' }, { id: 'dartdoc', title: 'Dart Doc', icon: 'book' }
   ] },
   { title: 'Tests', tools: [{ id: 'test', title: 'Run Tests', icon: 'check' }, { id: 'testCoverage', title: 'Coverage', icon: 'gauge' }] },

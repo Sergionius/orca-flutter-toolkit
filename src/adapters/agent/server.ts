@@ -3,6 +3,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, realpathSync, unlinkSync }
 import { createConnection, createServer } from 'node:net'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { hideLogLinks } from '../../domain/run/machine-state.ts'
 import type { ManagedRun } from '../../application/run/ports.ts'
 import type { AgentLogReadRequest, AgentLogReadResponse, RunLogLevel } from '../../contracts/run-logs.ts'
 
@@ -76,17 +77,18 @@ function readLogs(run: AgentRun, request: AgentLogReadRequest): AgentLogReadResp
     if (record.id <= start) continue
     if (snapshotLastId != null && record.id > snapshotLastId) break
     cursor = record.id
+    const message = hideLogLinks(record.message)
     const matches = (!request.level || record.level === request.level) &&
       (request.since == null || record.timestamp >= request.since) &&
       (request.until == null || record.timestamp <= request.until) &&
-      (!request.text || record.message.toLocaleLowerCase().includes(request.text.toLocaleLowerCase()))
+      (!request.text || message.toLocaleLowerCase().includes(request.text.toLocaleLowerCase()))
     if (matches) {
       if (latestOnly) {
-        result.push(record)
+        result.push({ ...record, message })
         if (result.length > (request.limit ?? 60)) result.shift()
       } else {
         if (result.length >= (request.limit ?? 60)) { hasMore = true; break }
-        result.push(record)
+        result.push({ ...record, message })
       }
     }
   }
@@ -98,7 +100,7 @@ export async function agentCommand(run: AgentRun, action: string | AgentLogReadR
   if (run.done) throw new Error('Flutter session ended.')
   if (typeof action !== 'string') return readLogs(run, validateLogRequest(action))
   if (action === 'status') return { state: run.state, device: run.device, mode: run.mode, progress: run.progress, error: run.error }
-  if (action === 'logs') return { logs: run.logs.slice(-60) }
+  if (action === 'logs') return { logs: run.logs.slice(-60).map(hideLogLinks) }
   if (action !== 'reload' && action !== 'restart') throw new Error('Unsupported Flutter action.')
   const message = await run.restart(action === 'restart', 'manual')
   return { message, performedMode: action }

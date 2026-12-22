@@ -1,86 +1,81 @@
 import { read, set } from 'orca'
 import type { PanelClient } from '../shared/requests.ts'
-import type { RunLogFilter, RunLogPage, RunLogPageInput } from '../../../contracts/run-logs.ts'
 import { logHistory, logLines } from '../state/session.ts'
-import { activePackage } from '../state/workspace.ts'
-import { clearArmed, copyMessage, error, historical, isCurrent, level, loading, newAvailable, page, records, search, setContext } from '../state/run-logs.ts'
+import { tab } from '../state/navigation.ts'
+import { clearFailed, copyMessage, currentFilter, error, loading, records, resetRunLogs } from '../state/run-logs.ts'
 
-type SnapshotLike = { workspaceId: string | null; packageName: string | null; logHistory: { historyId: string; lastId: number | null } | null }
-export function createRunLogActions(rpc: PanelClient, workspaceId: () => string | null, packageName: () => string | null, generation: () => number, fail: (value: unknown) => void) {
-  const key = (snapshot: SnapshotLike | null = null) => {
-    const history = snapshot?.logHistory ?? read(logHistory)
-    return `${snapshot?.workspaceId ?? workspaceId() ?? ''}\0${snapshot?.packageName ?? packageName() ?? ''}\0${history?.historyId ?? ''}`
-  }
-  let requestSerial = 0
-  let searchTimer: ReturnType<typeof setTimeout> | null = null
-  const filter = (): RunLogFilter | undefined => {
-    const text = read(search).trim()
-    const selected = read(level)
-    return text || selected !== 'all' ? { ...(text ? { text } : {}), ...(selected !== 'all' ? { level: selected } : {}) } : undefined
-  }
-  const input = (runId: string) => ({ workspaceId: workspaceId() ?? '', packageName: packageName(), runId, limit: 100, filter: filter() })
-  async function fetchPage(request: RunLogPageInput, mode: 'replace' | 'append' | 'observe', requestKey: string, serial = requestSerial): Promise<void> {
-    if (read(loading)) return
-    const generationAtStart = generation(); set(loading, true); set(error, null)
-    try {
-      const found = await rpc.request('flutter.runLogs', request) as RunLogPage
-      if (generationAtStart !== generation() || serial !== requestSerial || !isCurrent(requestKey)) return
-      if (mode === 'append') set(records, [...read(records), ...found.records])
-      else if (mode === 'observe') set(records, [...read(records), ...found.records.filter((record) => !read(records).some((current) => current.id === record.id))])
-      else set(records, found.records)
-      set(page, found)
-      if (mode === 'observe') set(newAvailable, false)
-    } catch (reason) { if (generationAtStart === generation() && serial === requestSerial && isCurrent(requestKey)) { set(error, reason instanceof Error ? reason.message : 'Could not read application logs.'); fail(reason) } }
-    finally { if (generationAtStart === generation() && serial === requestSerial && isCurrent(requestKey)) set(loading, false) }
-  }
-  async function open(): Promise<void> {
-    const history = read(logHistory); const runId = history?.historyId
-    const requestKey = key()
-    setContext(requestKey)
-    if (!runId) return
-    if (read(page)?.historyId === runId && !read(historical)) return
-    await fetchPage(input(runId), 'replace', requestKey)
-  }
-  async function earlier(): Promise<void> {
-    const current = read(page); if (!current?.historyId || current.pageFirstId === null || !current.hasPrevious) return
-    await fetchPage({ ...input(current.historyId), beforeId: current.pageFirstId }, 'append', key())
-  }
-  async function latest(): Promise<void> {
-    const history = read(logHistory); if (!history?.historyId) return
-    set(historical, false); await fetchPage(input(history.historyId), 'replace', key())
-  }
-  function refreshFiltered(): void {
-    requestSerial++
-    set(historical, false); set(newAvailable, false); set(page, null); set(records, [])
+export function createRunLogActions(rpc: PanelClient, workspaceId: () => string | null, packageName: () => string | null, generation: () => number) {
+  const scope = (runId: string) => ({ workspaceId: workspaceId() ?? '', packageName: packageName(), runId })
+  const key = () => {
     const history = read(logHistory)
-    if (history?.historyId) void fetchPage(input(history.historyId), 'replace', key(), requestSerial)
+    return JSON.stringify([generation(), workspaceId(), packageName(), history?.historyId, history?.clearRevision])
   }
-  function setSearch(value: string): void {
-    set(search, value)
-    if (searchTimer) clearTimeout(searchTimer)
-    searchTimer = setTimeout(refreshFiltered, value.trim() ? 150 : 0)
+  let context = ''
+  let pending = false
+  function reset() {
+    context = ''; pending = false; resetRunLogs()
   }
-  function setLevel(value: string): void { set(level, value as 'all' | 'info' | 'warning' | 'error'); refreshFiltered() }
-  async function copy(): Promise<void> {
-    const current = read(page); if (!current?.historyId || current.firstId === null || current.lastId === null) return
-    try { await rpc.request('flutter.copyRunLogs', { ...input(current.historyId), fromId: current.firstId, toId: current.lastId }); set(copyMessage, 'Logs copied.') }
-    catch (reason) { set(copyMessage, reason instanceof Error ? reason.message : 'Clipboard is unavailable.') }
+  function syncContext() {
+    if (context !== key()) { reset(); context = key() }
   }
-  async function clear(): Promise<void> {
-    const current = read(page); const history = read(logHistory)
-    if (!current?.historyId || !history?.historyId) return
-    const snapshot = await rpc.request('flutter.clearRunLogs', { workspaceId: workspaceId() ?? '', packageName: packageName(), runId: current.historyId }) as SnapshotLike & { logs?: string[]; logHistory?: SnapshotLike['logHistory'] }
-    set(records, []); set(page, null); set(historical, false); set(newAvailable, false); set(clearArmed, false)
-    if (snapshot.logs) set(logLines, snapshot.logs)
-    if (snapshot.logHistory) set(logHistory, snapshot.logHistory)
+
+  // Pages are a transport limit only. Keep the whole retained history in chronological order.
+  async function open(): Promise<void> {
+    syncContext()
+    const history = read(logHistory)
+    if (!history || read(tab) !== 'logs') return
+    if (read(loading)) { pending = true; return }
+    const requestKey = context
+    const valid = () => requestKey === context && requestKey === key()
+    let rows = read(records).filter(row => row.id >= (history.firstId ?? Infinity))
+    let afterId = rows.at(-1)?.id ?? 0
+    if (afterId === history.lastId && !read(error)) return
+    set(loading, true); set(error, null)
+    try {
+      do {
+        const page = await rpc.request('flutter.runLogs', { ...scope(history.historyId), limit: 100, afterId })
+        if (!valid() || page.historyId !== history.historyId || page.clearRevision !== history.clearRevision) return
+        rows = rows.filter(row => row.id >= (page.firstId ?? Infinity))
+        rows.push(...page.records)
+        if (!page.hasNext || page.pageLastId === null || page.pageLastId <= afterId) break
+        afterId = page.pageLastId
+        // Finish a bounded snapshot even when the app writes faster than the panel reads.
+      } while (afterId < (history.lastId ?? 0))
+      set(records, rows)
+    } catch (reason) {
+      if (valid()) set(error, reason instanceof Error ? reason.message : 'Could not read application logs.')
+    } finally {
+      if (valid()) {
+        set(loading, false)
+        if (pending) { pending = false; observe() }
+      }
+    }
   }
-  function observe(snapshot: SnapshotLike): void {
-    const nextKey = key(snapshot); setContext(nextKey)
-    const history = snapshot.logHistory
-    const current = read(page)
-    if (!history?.historyId || !current || current.historyId !== history.historyId) return
-    if (read(historical)) { if ((history.lastId ?? 0) > (current.lastId ?? 0)) set(newAvailable, true); return }
-    if ((history.lastId ?? 0) > (current.lastId ?? 0)) void fetchPage({ ...input(history.historyId), afterId: current.lastId ?? 0 }, 'observe', nextKey)
+  function observe() {
+    syncContext()
+    if (read(tab) === 'logs' && !read(error) && (read(records).at(-1)?.id ?? null) !== read(logHistory)?.lastId) void open()
   }
-  return { open, earlier, latest, observe, setSearch, setLevel, copy, clear }
+  async function copy() {
+    const history = read(logHistory); const rows = read(records)
+    if (!history || !rows.length) return
+    const requestKey = key()
+    try {
+      await rpc.request('flutter.copyRunLogs', { ...scope(history.historyId), fromId: rows[0].id, toId: rows[rows.length - 1].id, filter: currentFilter() })
+      if (requestKey === key()) set(copyMessage, 'Logs copied.')
+    } catch { if (requestKey === key()) set(copyMessage, 'Clipboard is unavailable.') }
+  }
+  async function clear() {
+    const history = read(logHistory)
+    if (!history) return
+    const requestKey = key()
+    set(clearFailed, false)
+    try {
+      const snapshot = await rpc.request('flutter.clearRunLogs', scope(history.historyId))
+      // A newer state event may already have delivered the cleared history and fresh lines.
+      if (requestKey !== key() || snapshot.logHistory?.historyId !== history.historyId) return
+      set(logLines, snapshot.logs); set(logHistory, snapshot.logHistory)
+      observe()
+    } catch { if (requestKey === key()) set(clearFailed, true) }
+  }
+  return { open, observe, copy, clear, reset }
 }

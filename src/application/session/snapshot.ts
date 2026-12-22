@@ -19,6 +19,8 @@ export type SnapshotRun = {
   logHistory: RunLogHistorySnapshot | null
 }
 
+const RUN_OUTPUT_LIMIT = 200
+
 export function projectManagedRun(run: ManagedRun | null): SnapshotRun | null {
   if (!run) return null
   return {
@@ -30,7 +32,7 @@ export function projectManagedRun(run: ManagedRun | null): SnapshotRun | null {
     mode: run.mode,
     supportsRestart: run.supportsRestart !== false,
     done: run.done,
-    logs: run.logs.slice(-25).map((line) => line.slice(0, 400)),
+    logs: run.history.latest(RUN_OUTPUT_LIMIT).map(record => record.message),
     logHistory: {
       historyId: run.history.id,
       ...run.history.bounds(),
@@ -91,7 +93,7 @@ export function projectSessionSnapshot(sources: SnapshotSources): SessionSnapsho
     canRerun: sources.canRerun,
     tests: sources.tests,
     logStream: sources.logStream,
-    logs: output?.logs.slice(-25).map((line) => line.slice(0, 400)) ?? [],
+    logs: output?.logs.slice(-RUN_OUTPUT_LIMIT).map(line => line.length > 400 ? `${line.slice(0, 399)}…` : line) ?? [],
     logHistory: output?.logHistory ?? null,
     session: active ? {
       title: active.title,

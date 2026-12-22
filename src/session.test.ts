@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -83,6 +83,34 @@ test('session snapshot has one stable transport shape across workspace changes',
   assert.equal(switched.build, null)
   assert.equal(switched.tests, null)
   assert.equal(switched.logStream, null)
+})
+
+test('Flutter Logs opens a reusable marker without persisting output or crossing workspaces', async t => {
+  const opened: string[] = []
+  const { session, children, focus, root } = await fixture(t, { hostCall(method, input) {
+    assert.equal(method, 'editor.open'); assert.equal(input.workspaceId, 'A'); opened.push(input.path)
+    return { opened: true }
+  } })
+  await session.startRun()
+  children[0].ready('app-A')
+  children[0].event('app.log', { log: 'sample entry' })
+  const scope = { workspaceId: 'A', packageName: session.snapshot().packageName, runId: session.snapshot().logHistory!.historyId }
+  await session.openLogEditor(scope)
+  await session.openLogEditor(scope)
+  assert.equal(opened[0], opened[1])
+  assert.ok(opened[0].startsWith(join(realpathSync(root), '.dart_tool', 'Flutter Logs-')))
+  const marker = readFileSync(opened[0], 'utf8')
+  assert.match(marker, /^[a-f0-9]{64}$/)
+  assert.deepEqual(session.logEditorContext(marker).scope, scope)
+  assert.equal(session.runLogs({ ...scope, afterId: 0 }).records.at(-1)?.message, 'sample entry')
+  await session.clearRunLogs(scope)
+  assert.equal(session.logEditorContext(marker).lastId, null)
+  writeFileSync(opened[0], 'do not overwrite')
+  await assert.rejects(session.openLogEditor(scope), /Unexpected Flutter Logs/)
+  assert.equal(readFileSync(opened[0], 'utf8'), 'do not overwrite')
+  focus('B'); await flush()
+  assert.equal(session.logEditorContext(marker).scope, null)
+  await assert.rejects(session.openLogEditor(scope), /session changed/)
 })
 
 test('createApplication keeps the public Run lifecycle wired to its fake process', async (t) => {
@@ -741,6 +769,19 @@ test('partial machine frames, progress, port and output stay scoped to the curre
   assert.equal(machine.progress, 'Building')
   proc.event('app.debugPort', { appId: 'A', wsUri: 'ws://127.0.0.1:1234/private/ws' })
   assert.equal(machine.links.vmService, 'ws://127.0.0.1:1234/private/ws')
+  const endpoint = 'https://api.example.test/v1/items?q=a%20b&page=3&page=5'
+  proc.event('app.log', { appId: 'A', log: `flutter: ║ ${endpoint}` })
+  assert.equal(machine.logs.at(-1), `flutter: ║ ${endpoint}`)
+  proc.event('app.log', { appId: 'A', log: 'http://user:pass@localhost:8080/api?access_token=hidden&limit=2#id_token=hidden' })
+  assert.equal(machine.logs.at(-1), 'http://[redacted]@localhost:8080/api?access_token=[redacted]&limit=2#id_token=[redacted]')
+  proc.stdout.write(`flutter: ║ ${endpoint}\n`)
+  assert.equal(machine.logs.at(-1), `flutter: ║ ${endpoint}`)
+  proc.event('daemon.logMessage', { message: `flutter: GET ${endpoint}` })
+  assert.equal(machine.logs.at(-1), `flutter: GET ${endpoint}`)
+  proc.event('daemon.logMessage', { message: endpoint })
+  assert.equal(machine.logs.at(-1), '[link]')
+  proc.event('app.log', { appId: 'A', log: 'http://127.0.0.1:1234/private/' })
+  assert.equal(machine.logs.at(-1), '[link]')
   proc.event('app.log', { appId: 'A', log: 'Application finished. ws://localhost:1234/private/ws' })
   assert.doesNotMatch(machine.logs.at(-1), /private/)
   assert.equal(machine.state, 'starting')

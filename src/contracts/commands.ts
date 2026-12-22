@@ -61,6 +61,8 @@ export type CommandMap = {
   'flutter.enablePlatform': { input: { platform?: string }; output: MessageResult }
   'flutter.analyze': { input: Record<string, never>; output: AnalyzeResult }
   'flutter.openFile': { input: { path: string }; output: MessageResult }
+  'flutter.openLogEditor': { input: RunLogClearInput; output: MessageResult }
+  'flutter.logEditorContext': { input: { marker: string }; output: { scope: RunLogClearInput | null; clearRevision: number; lastId: number | null } }
   'flutter.runLogs': { input: RunLogPageInput; output: RunLogPage }
   'flutter.clearRunLogs': { input: RunLogClearInput; output: SessionSnapshot }
   'flutter.copyRunLogs': { input: RunLogCopyInput; output: MessageResult }

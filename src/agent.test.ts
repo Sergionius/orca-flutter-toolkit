@@ -34,12 +34,14 @@ test('real Unix socket and CLI isolate packages, return confirmations, reject un
     mkdirSync(join(root, 'lib'), { recursive: true })
     writeFileSync(join(root, 'pubspec.yaml'), 'name: test')
     const history = createRunLogHistory(`test-${name}`)
-    history.add('line')
+    history.add('line https://example.test/hidden')
     const run = { root, state: 'running', mode: 'debug', progress: '', error: '', title: 'Run', deviceId: name, device: name, appId: null, started: true, supportsRestart: true, done: false, links: {}, history, get logs() { return history.logs }, closed, restart: async (full) => { calls.push([name, full]); return 'confirmed' }, stop: async () => {}, signal: () => {} }
     await serveAgent(run, home)
     await assert.rejects(serveAgent(run, home), /Another worker/)
     assert.equal((await cli(join(root, 'lib'), 'status')).device, name)
-    assert.deepEqual((await cli(root, 'logs')).logs, ['line'])
+    assert.deepEqual((await cli(root, 'logs')).logs, ['line [link]'])
+    assert.equal((await cli(root, 'logs', '--tail', '1')).records[0].message, 'line [link]')
+    assert.equal(history.records[0].message, 'line https://example.test/hidden')
     history.add('Warning: slow', 'warning', 100)
     history.add('Error: failed', 'error', 200)
     const structured = await requestAgent(root, { version: 1, operation: 'read_logs', limit: 2 }, home) as { ok: boolean; records: { message: string }[]; cursor: number; historyId: string }
@@ -60,7 +62,7 @@ test('real Unix socket and CLI isolate packages, return confirmations, reject un
     const tail = await cli(root, 'logs', '--tail', '1')
     assert.deepEqual(tail.records.map((record) => record.message), [recent.message])
     assert.deepEqual((await cli(root, 'logs', '--level', 'warning')).records.map((record) => record.message), ['Warning: slow'])
-    assert.deepEqual((await cli(root, 'logs', '--since', '1d')).records.map((record) => record.message), ['line', 'recent duplicate'])
+    assert.deepEqual((await cli(root, 'logs', '--since', '1d')).records.map((record) => record.message), ['line [link]', 'recent duplicate'])
     assert.throws(() => parseLogsArguments(['--tail', '0'], root), /1 to 2000/)
     assert.throws(() => parseLogsArguments(['--level', 'verbose'], root), /info, warning, or error/)
   }

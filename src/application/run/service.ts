@@ -152,7 +152,7 @@ export function createRunService(ports: RunServicePorts): RunService {
     const run = checkedRun(input)
     if (!ports.copyToClipboard) throw new Error('Clipboard is unavailable.')
     const records = filterRunLogs(run.history.records, input.filter).filter((record) => record.id >= input.fromId && record.id <= input.toId)
-    const text = records.map((record) => `${new Date(record.timestamp).toISOString()} [${record.level}] ${record.message}`).join('\\n')
+    const text = records.map((record) => `${new Date(record.timestamp).toISOString()} [${record.level}] ${record.message}`).join('\n')
     try { await ports.copyToClipboard(text) } catch { throw new Error('Clipboard is unavailable.') }
   }
 
