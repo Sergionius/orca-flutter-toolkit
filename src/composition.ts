@@ -64,7 +64,7 @@ import { createEditorService } from './application/devtools/editor.ts'
 import { createDebugSessions } from './application/devtools/debug-sessions.ts'
 import { createToolingAdapter } from './adapters/devtools/tooling.ts'
 import type { StartPreview } from './adapters/devtools/preview.ts'
-import type { WorkspaceManager } from './application/session/ports.ts'
+import type { PreferencesValue, WorkspaceManager } from './application/session/ports.ts'
 import type { AvailableDevice, SelectedDevice } from './contracts/devices.ts'
 import type { SessionSnapshot } from './contracts/session.ts'
 export type { SessionSnapshot } from './contracts/session.ts'
@@ -77,22 +77,6 @@ const execFileAsync = promisify(execFile) as (
 
 
 type Device = AvailableDevice
-
-type FocusedWorkspace = {
-  id: string
-  path: string | null
-  workspaceRoot: string | null
-  mode: string
-  sdkPath: string
-  flutter: string
-  dart: string
-}
-
-type PreferencesValue = {
-  packageName: string | null
-  device: { id: string; name: string } | null
-  configuration: string | null
-}
 
 export type DeviceCommands = {
   listDevices?: (ws: unknown) => unknown
@@ -151,12 +135,8 @@ export function createApplication(
       devtoolsService?.invalidateContext()
     }
   })
-  const preferences = { get: (id: string) => workspaceManager.preference(id) }
   const packageName = () => workspaceManager.packageName() ?? null
 
-  async function focusedWorkspace(): Promise<FocusedWorkspace> {
-    return await workspaceManager.focusedWorkspace()
-  }
 
   async function context(rescan = false) {
     await workspaceManager.context(rescan)
@@ -218,11 +198,10 @@ export function createApplication(
 
   const projectsPorts = {
     workspace: async () => {
-      const ws = await focusedWorkspace()
+      const ws = await workspaceManager.focusedWorkspace()
       return { id: ws.id, path: ws.path, workspaceRoot: ws.workspaceRoot, flutter: ws.flutter, dart: ws.dart }
     },
     run: (command: string, ws: { path: string | null; flutter: string; dart: string }, options?: { timeout?: number }) => commands.project(command, ws, options?.timeout),
-    terminal: (request: { workspaceId: string; title: string; command: string; enter?: boolean }) => openOrcaTerminal(orca, request),
     openFile: (id: string, absolute: string, shown: string) => openEditorFile(orca, id, absolute, shown),
     project: (root: string, requested: string[]) => projectInfo(root, requested),
     exists: pathExists,
@@ -232,11 +211,12 @@ export function createApplication(
     openAndroidStudio,
     platform: currentPlatform
   }
-  const projectsService = createProjectsService(projectsPorts)
-  const runCommand = async ({ tool, title, args, enter }: { tool: string; title: string; args: string; enter?: boolean }) => {
-    const ws = await focusedWorkspace()
-    return openWorkspaceCommand(orca, { workspaceId: ws.id, workspaceRoot: ws.workspaceRoot, path: ws.path, title, tool: ws[tool as 'flutter' | 'dart'], args, enter })
-  }
+  const projectsService = createProjectsService({
+    ...projectsPorts,
+    terminal: (request) => openOrcaTerminal(orca, request),
+    command: (request) => openWorkspaceCommand(orca, request)
+  })
+  const runCommand = (command: { tool: string; title: string; args: string; enter?: boolean }) => projectsService.runCommand(command)
   const projectAnalysis = createProjectAnalysis({ workspace: projectsPorts.workspace, run: projectsPorts.run, analyze: analyzeDart })
 
   const devicesAdapter = createFlutterDevicesAdapter(
@@ -245,28 +225,28 @@ export function createApplication(
   )
   const devicesService = createDevicesService({
     workspace: async () => {
-      const ws = await focusedWorkspace()
+      const ws = await workspaceManager.focusedWorkspace()
       return { id: ws.id, path: ws.path, workspaceRoot: ws.workspaceRoot, flutter: ws.flutter, dart: ws.dart }
     },
     list: (ws) => devicesAdapter.list(ws),
     emulators: (ws) => devicesAdapter.emulators(ws),
     remember: async (id, value) => remember(id, { device: value }),
-    selected: (id) => preferences.get(id)?.device,
+    selected: (id) => workspaceManager.preference(id)?.device,
     launch: async (ws, id) => openWorkspaceCommand(orca, { workspaceId: ws.id, workspaceRoot: ws.workspaceRoot ?? ws.path, path: ws.path, title: 'Flutter: Launch Emulator', tool: ws.flutter, args: `emulators --launch ${id}` })
   })
   const devices = async (context?: { workspaceId: string; isCurrent: () => boolean }): Promise<Device[]> =>
     devicesService.devices(context) as Promise<Device[]>
 
   const configurationService = createConfigurationService({
-    workspace: { current: async () => { const ws = await focusedWorkspace(); return { id: ws.id, path: ws.path } } },
+    workspace: { current: async () => { const ws = await workspaceManager.focusedWorkspace(); return { id: ws.id, path: ws.path } } },
     files: createLaunchFiles(),
-    preferences: { selected: (id) => preferences.get(id)?.configuration ?? null, remember: async (id, value) => { await remember(id, { configuration: value }) } }
+    preferences: { selected: (id) => workspaceManager.preference(id)?.configuration ?? null, remember: async (id, value) => { await remember(id, { configuration: value }) } }
   })
   const launchList = (ws: { path: string | null }): LaunchConfiguration[] => configurationService.listFor(ws)
 
   testingService = createTestingService({
     workspace: {
-      current: async () => { const ws = await focusedWorkspace(); return { id: ws.id, path: ws.path, mode: ws.mode, sdkPath: ws.sdkPath } },
+      current: async () => { const ws = await workspaceManager.focusedWorkspace(); return { id: ws.id, path: ws.path, mode: ws.mode, sdkPath: ws.sdkPath } },
       currentWorkspaceId: () => workspaceManager.id,
       packageName: () => packageName() ?? null
     },
@@ -279,11 +259,11 @@ export function createApplication(
   buildService = createBuildService({
     workspace: {
       current: async () => {
-        const ws = await focusedWorkspace()
+        const ws = await workspaceManager.focusedWorkspace()
         return { id: ws.id, path: ws.path, mode: ws.mode, sdkPath: ws.sdkPath }
       },
       packageName: () => packageName() ?? null,
-      configuration: (id) => preferences.get(id)?.configuration ?? null,
+      configuration: (id) => workspaceManager.preference(id)?.configuration ?? null,
       launchConfigurations: (ws) => launchList(ws),
       isCurrent: async (id) => (await workspaceHost.context())?.workspaceId === id && workspaceManager.id === id
     },
@@ -308,7 +288,7 @@ export function createApplication(
   const nextDevice = () => devicesService.nextDevice()
   const emulators = () => devicesService.emulators()
   const sdkService = createSdkService({
-    workspace: async () => { const ws = await focusedWorkspace(); return { id: ws.id, path: ws.path, flutter: ws.flutter } },
+    workspace: async () => { const ws = await workspaceManager.focusedWorkspace(); return { id: ws.id, path: ws.path, flutter: ws.flutter } },
     runVersion: async (ws) => (await commands.flutter({ ...ws, dart: ws.flutter }, ['--version', '--machine'], 90_000)).stdout,
     fvmPin
   })
@@ -317,7 +297,7 @@ export function createApplication(
   const sdkAdapter = createAndroidSdkAdapter({ override: commandOverrides.sdkRoot })
   const avdService = createAvdService({
     workspace: async () => {
-      const ws = await focusedWorkspace()
+      const ws = await workspaceManager.focusedWorkspace()
       return { id: ws.id, path: ws.path, flutter: ws.flutter, dart: ws.dart }
     },
     sdkRoot: sdkAdapter.root,
@@ -333,10 +313,10 @@ export function createApplication(
   const emulatorVerifier = createEmulatorVerifier({ execFile: commandOverrides.execFile ?? execFileAsync, platform: currentPlatform })
   const deviceVerification = createDeviceVerification({
     currentWorkspace: async () => {
-      const ws = await focusedWorkspace()
+      const ws = await workspaceManager.focusedWorkspace()
       return { id: ws.id, path: ws.path, flutter: ws.flutter, dart: ws.dart }
     },
-    selected: (id) => preferences.get(id)?.device,
+    selected: (id) => workspaceManager.preference(id)?.device,
     list: (ws) => devicesAdapter.list(ws),
     isEmulator: emulatorVerifier
   })
@@ -346,7 +326,7 @@ export function createApplication(
     addPid: (pid) => managedPids.add(pid),
     removePid: (pid) => managedPids.remove(pid)
   })
-  const currentWorkspace = async () => ({ id: (await focusedWorkspace()).id })
+  const currentWorkspace = async () => ({ id: (await workspaceManager.focusedWorkspace()).id })
   deviceToolsService = createDeviceToolsService({ currentWorkspace, verifyDevice: deviceVerification.verify, execute: deviceExecutor.execute })
   logsService = createLogsService({
     currentWorkspace,
@@ -366,7 +346,7 @@ export function createApplication(
 
   const qualityPorts = {
     workspace: async () => {
-      const ws = await focusedWorkspace()
+      const ws = await workspaceManager.focusedWorkspace()
       return { id: ws.id, path: ws.path, workspaceRoot: ws.workspaceRoot, flutter: ws.flutter }
     },
     packageName,
@@ -399,9 +379,9 @@ export function createApplication(
   const runPorts: RunServicePorts = {
     workspace: {
       id: () => workspaceManager.id,
-      current: async () => { const ws = await focusedWorkspace(); if (!ws.path) throw new Error('Focus a Flutter workspace first.'); return { ...ws, path: ws.path } },
+      current: async () => { const ws = await workspaceManager.focusedWorkspace(); if (!ws.path) throw new Error('Focus a Flutter workspace first.'); return { ...ws, path: ws.path } },
       packageName,
-      preference: (id) => preferences.get(id),
+      preference: (id) => workspaceManager.preference(id),
       remember: async (id, patch) => remember(id, patch),
       isCurrent: async (id) => (await workspaceHost.context())?.workspaceId === id && workspaceManager.id === id
     },
@@ -495,7 +475,7 @@ export function createApplication(
 
   // DevTools application facade. The remaining Run integration is migrated separately.
   devtoolsService = createDevToolsService({
-    workspace: async () => { const ws = await focusedWorkspace(); return { id: ws.id, path: ws.path, workspaceRoot: ws.workspaceRoot, dart: ws.dart, flutter: ws.flutter } },
+    workspace: async () => { const ws = await workspaceManager.focusedWorkspace(); return { id: ws.id, path: ws.path, workspaceRoot: ws.workspaceRoot, dart: ws.dart, flutter: ws.flutter } },
     currentDevice: () => workspaceManager.preference()?.device?.id ?? null,
     debugSessions: (id) => debugSessions(id),
     startTooling: (ws, cancellation) => toolingAdapter.start(ws, cancellation),

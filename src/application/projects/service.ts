@@ -1,9 +1,25 @@
 import { availableProjectPlatforms, PLATFORMS } from '../../domain/projects/platforms.ts'
 import { isAbsolutePath, isInside, joinPath, relativePath, resolvePath } from '../../domain/projects/analysis.ts'
-import type { ProjectPorts } from './ports.ts'
+import { isProjectTool, type ProjectCommand, type ProjectPorts } from './ports.ts'
 
 export function createProjectsService(ports: ProjectPorts) {
   const workspace = () => ports.workspace()
+  const toolPath = (workspace: Awaited<ReturnType<ProjectPorts['workspace']>>, tool: string): string => {
+    if (!isProjectTool(tool)) throw new Error(`Unknown project tool: ${tool}`)
+    return workspace[tool]
+  }
+  async function runCommand(command: ProjectCommand) {
+    const ws = await workspace()
+    return ports.command({
+      workspaceId: ws.id,
+      workspaceRoot: ws.workspaceRoot,
+      path: ws.path,
+      title: command.title,
+      tool: toolPath(ws, command.tool),
+      args: command.args,
+      enter: command.enter
+    })
+  }
   async function openFile(file: string) {
     const ws = await workspace()
     const absolute = typeof file === 'string' && !isAbsolutePath(file) ? resolvePath(joinPath(ws.path ?? '.', file)) : file
@@ -71,5 +87,5 @@ export function createProjectsService(ports: ProjectPorts) {
     await ports.openAndroidStudio(dir, android, ports.platform)
     return 'Opened android in Android Studio'
   }
-  return { openFile, project, enablePlatform, allProjects, openInXcode, openInAndroidStudio }
+  return { runCommand, openFile, project, enablePlatform, allProjects, openInXcode, openInAndroidStudio }
 }
