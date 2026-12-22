@@ -162,18 +162,11 @@ export default function Panel() {
         </Row>
       ) : null}
       {side === 'problems' ? <ProblemsTab t={t} actions={problemActions} run={act} /> : side === 'settings' ? <SettingsTab t={t} guarded={guarded} /> : side === 'packages' ? <PanelPackagesView t={t} actions={packageActions} /> : (
-        /* Two short rows instead of one long strip: five tabs in Russian did not fit the narrow sidebar. */
-        <Stack gap="none">
         <Tabs label={t('Flutter areas')} value={['run', 'build', 'tests'].includes(area) ? area : ''} onChange={changeTab}>
-          <Tab value="run" label={t('Run')}><PanelRunTab configActions={configurationActions} t={t} act={act} selectConfiguration={(name) => { set(mode, ''); void selecting(() => runActions.pickConfiguration(name)) }} selectDevice={(id) => void selecting(() => runActions.pickDevice(id))} openEditor={(name, entry) => openConfigurationEditor(name, entry, formFromEntry, read(launchText), requests.get())} devices={{ t, guarded, enablePlatform: projectActions.enablePlatform, launchEmulator: (id) => void deviceActions.launchEmulator(id), loadImages: deviceActions.loadImages, prepareAvd: deviceActions.prepareAvd, setGps: deviceActions.setGps }} /></Tab>
+          <Tab value="run" label={t('Run')}><PanelRunTab configActions={configurationActions} t={t} act={act} selectConfiguration={(name) => { set(mode, ''); void selecting(() => runActions.pickConfiguration(name)) }} selectDevice={(id) => void selecting(() => runActions.pickDevice(id))} openEditor={(name, entry) => openConfigurationEditor(name, entry, formFromEntry, read(launchText), requests.get())} devices={{ t, guarded, enablePlatform: projectActions.enablePlatform, launchEmulator: (id) => void deviceActions.launchEmulator(id), loadImages: deviceActions.loadImages, prepareAvd: deviceActions.prepareAvd, setGps: deviceActions.setGps }} devTools={<DevToolsTab t={t} workspaceId={workspace.get()} openPage={(page) => page ? openDevTools(page) : act('openDevTools')} loadWidgetTree={devToolsActions.loadWidgetTree} openFile={(file) => void openProblem(file)} guarded={guarded} />} tools={<ToolsTab t={t} run={act} packageActions={packageActions} loadSdkInfo={loadSdkInfo(rpc, requests.get, workspace.get, (value) => set(sdkInfoData, value), fail)} actions={toolsActions} workspaceId={workspace.get()} />} /></Tab>
           <Tab value="build" label={t('Build')}><PanelBuildTab t={t} actions={buildActions} /></Tab>
           <Tab value="tests" label={t('Tests')}><PanelTestsTab t={t} actions={testingActions} openFile={(file) => void openProblem(file)} /></Tab>
         </Tabs>
-        <Tabs label={t('More areas')} value={['devtools', 'tools'].includes(area) ? area : ''} onChange={changeTab}>
-          <Tab value="devtools" label="DevTools"><DevToolsTab t={t} workspaceId={workspace.get()} openPage={(page) => page ? openDevTools(page) : act('openDevTools')} loadWidgetTree={devToolsActions.loadWidgetTree} openFile={(file) => void openProblem(file)} guarded={guarded} /></Tab>
-          <Tab value="tools" label={t('Tools')}><ToolsTab t={t} run={act} packageActions={packageActions} loadSdkInfo={loadSdkInfo(rpc, requests.get, workspace.get, (value) => set(sdkInfoData, value), fail)} actions={toolsActions} workspaceId={workspace.get()} /></Tab>
-        </Tabs>
-        </Stack>
       )}
     </Stack>
   )

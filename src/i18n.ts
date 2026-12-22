@@ -39,7 +39,6 @@ export const RU: Record<string, string> = {
   'Debug': 'Отладка',
   'Project': 'Проект',
   'Tests': 'Тесты',
-  'More areas': 'Ещё разделы',
   'SDK': 'SDK',
   'Profile': 'Профиль',
   'Release': 'Релиз',
