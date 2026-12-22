@@ -39,6 +39,21 @@ test('real Unix socket and CLI isolate packages, return confirmations, reject un
     await assert.rejects(serveAgent(run, home), /Another worker/)
     assert.equal((await cli(join(root, 'lib'), 'status')).device, name)
     assert.deepEqual((await cli(root, 'logs')).logs, ['line'])
+    history.add('Warning: slow', 'warning', 100)
+    history.add('Error: failed', 'error', 200)
+    const structured = await requestAgent(root, { version: 1, operation: 'read_logs', limit: 2 }, home) as { ok: boolean; records: { message: string }[]; cursor: number; historyId: string }
+    assert.equal(structured.ok, true)
+    assert.deepEqual(structured.records.map((record) => record.message), ['Warning: slow', 'Error: failed'])
+    assert.equal(structured.cursor, 3)
+    assert.equal(structured.historyId, 'test-' + name)
+    const filtered = await requestAgent(root, { version: 1, operation: 'read_logs', cursor: 0, level: 'error', untilId: structured.cursor }, home) as { records: { message: string }[]; cursor: number }
+    assert.deepEqual(filtered.records.map((record) => record.message), ['Error: failed'])
+    assert.equal(filtered.cursor, structured.cursor)
+    const noMatch = await requestAgent(root, { version: 1, operation: 'read_logs', cursor: 0, untilId: structured.cursor, text: 'not present' }, home) as { records: unknown[]; cursor: number }
+    assert.deepEqual(noMatch.records, [])
+    assert.equal(noMatch.cursor, structured.cursor)
+    assert.match((await requestAgent(root, { version: 2 as 1, operation: 'read_logs' }, home) as { error: string }).error, /Unsupported Agent Bridge log protocol/)
+    assert.match((await requestAgent(root, { version: 1, operation: 'read_logs', limit: 101 }, home) as { error: string }).error, /between 1 and 100/)
     assert.equal((await requestAgent(root, 'stop', home)).ok, false)
   }
   assert.equal((await cli(join(home, 'a'), 'refresh', 'lib/ui.dart')).performedMode, 'reload')

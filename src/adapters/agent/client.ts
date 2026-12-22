@@ -3,6 +3,7 @@ import { createConnection } from 'node:net'
 import { homedir } from 'node:os'
 import { lstatSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
+import type { AgentLogReadRequest } from '../../contracts/run-logs.ts'
 
 function endpoint(root: string, home: string): string {
   const dir = join(home, '.flutter-toolkit')
@@ -13,17 +14,22 @@ function endpoint(root: string, home: string): string {
   return path
 }
 
-export async function requestAgent(root: string, action: string, home: string = homedir()): Promise<unknown> {
+export async function requestAgent(root: string, action: string | AgentLogReadRequest, home: string = homedir()): Promise<unknown> {
+  const structured = typeof action !== 'string'
   try {
     const path = endpoint(root, home)
     return await new Promise<unknown>((resolve, reject) => {
-      const socket = createConnection(path, () => socket.write(`${action}\n`))
+      const socket = createConnection(path, () => socket.write(`${typeof action === 'string' ? action : JSON.stringify(action)}\n`))
       socket.setTimeout(98000, () => socket.destroy(new Error('Flutter Toolkit timed out.')))
       let text = ''
       socket.setEncoding('utf8')
       socket.on('data', (chunk: string) => { text += chunk })
       socket.on('error', reject)
       socket.on('end', () => {
+        if (!text) {
+          reject(new Error(structured ? 'Agent Bridge does not support structured log reads (worker is too old).' : 'Incomplete Flutter Toolkit response.'))
+          return
+        }
         try { resolve(JSON.parse(text)) } catch { reject(new Error('Incomplete Flutter Toolkit response.')) }
       })
     })

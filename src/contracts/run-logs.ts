@@ -45,3 +45,27 @@ export type RunLogFilter = {
   since?: number
   until?: number
 }
+
+export type AgentLogReadRequest = {
+  version: 1
+  operation: 'read_logs'
+  limit?: number
+  cursor?: number
+  untilId?: number
+  level?: RunLogLevel
+  since?: number
+  until?: number
+  text?: string
+}
+
+export type AgentLogReadResponse = {
+  historyId: string
+  firstId: number | null
+  lastId: number | null
+  cursor: number
+  snapshotLastId: number | null
+  evicted: number
+  clearRevision: number
+  records: RunLogRecord[]
+  hasMore: boolean
+}
