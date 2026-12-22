@@ -6,6 +6,8 @@ export type RunMode = 'debug' | 'profile' | 'release' | string
 /** Narrow capability surface shared by application orchestration and agent bridges. */
 export type ManagedRun = {
   readonly root: string
+  readonly workspaceId?: string
+  readonly packageName?: string | null
   readonly mode: RunMode
   readonly state: MachineState
   readonly progress: string
@@ -47,6 +49,8 @@ export type RunWorkspace = {
 
 export type RunLaunchPlan = {
   cwd: string
+  workspaceId?: string
+  packageName?: string | null
   deviceId?: string | null
   device?: string | null
   mode: string
@@ -64,7 +68,10 @@ export type RunService = {
   rerun(): Promise<void>
   reloadForSave(input: { workspaceId: string | null; path: string }): (() => Promise<void>) & { fullRestart?: boolean; owner?: unknown } | null
   active(workspaceId?: string | null): ManagedRun | null
-  output(workspaceId?: string | null): ManagedRun | null
+  output(workspaceId?: string | null, packageName?: string | null): ManagedRun | null
+  runLogs(input: import('../../contracts/run-logs.ts').RunLogPageInput): import('../../contracts/run-logs.ts').RunLogPage
+  clearRunLogs(input: import('../../contracts/run-logs.ts').RunLogClearInput): Promise<void>
+  copyRunLogs(input: import('../../contracts/run-logs.ts').RunLogCopyInput): Promise<void>
   lastKind(workspaceId: string): string | null
   dispose(): void
 }

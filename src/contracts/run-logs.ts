@@ -7,6 +7,37 @@ export type RunLogRecord = {
   message: string
 }
 
+export type RunLogHistorySnapshot = {
+  historyId: string
+  firstId: number | null
+  lastId: number | null
+  count: number
+  evicted: number
+  clearRevision: number
+  records: RunLogRecord[]
+}
+
+export type RunLogPageInput = {
+  workspaceId: string
+  packageName: string | null
+  runId: string
+  limit?: number
+  beforeId?: number
+  afterId?: number
+  filter?: RunLogFilter
+}
+
+export type RunLogPage = RunLogHistorySnapshot & {
+  records: RunLogRecord[]
+  pageFirstId: number | null
+  pageLastId: number | null
+  hasPrevious: boolean
+  hasNext: boolean
+}
+
+export type RunLogClearInput = { workspaceId: string; packageName: string | null; runId: string }
+export type RunLogCopyInput = RunLogClearInput & { fromId: number; toId: number; filter?: RunLogFilter }
+
 export type RunLogFilter = {
   level?: RunLogLevel
   text?: string

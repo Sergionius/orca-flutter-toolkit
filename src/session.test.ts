@@ -70,7 +70,7 @@ test('public VM dump actions reject when no Run is active', async (t) => {
 test('session snapshot has one stable transport shape across workspace changes', async (t) => {
   const { session, focus } = await fixture(t)
   const idle = session.snapshot()
-  assert.deepEqual(Object.keys(idle).sort(), ['build', 'canRerun', 'configuration', 'device', 'error', 'logStream', 'logs', 'packageName', 'progress', 'projectNames', 'projects', 'session', 'state', 'tests', 'workspaceId'])
+  assert.deepEqual(Object.keys(idle).sort(), ['build', 'canRerun', 'configuration', 'device', 'error', 'logHistory', 'logStream', 'logs', 'packageName', 'progress', 'projectNames', 'projects', 'session', 'state', 'tests', 'workspaceId'])
   assert.equal(idle.workspaceId, 'A')
   assert.equal(idle.build, null)
   assert.equal(idle.tests, null)

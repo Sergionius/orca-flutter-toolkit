@@ -63,4 +63,7 @@ export function registerWorkerRequests(
   panelHandle('flutter.enablePlatform', async (input) => ({ message: await session.enablePlatform(input?.platform) }))
   panelHandle('flutter.analyze', () => session.analyze())
   panelHandle('flutter.openFile', async (input) => ({ message: await session.openFile(input?.path) }))
+  panelHandle('flutter.runLogs', (input) => session.runLogs(input))
+  panelHandle('flutter.clearRunLogs', (input) => session.clearRunLogs(input))
+  panelHandle('flutter.copyRunLogs', async (input) => { await session.copyRunLogs(input); return { message: 'Logs copied.' } })
 }

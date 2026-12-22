@@ -1,5 +1,7 @@
 import type { ActivityCoordinator, ActivityReservation } from '../session/activity.ts'
 import { createReloadForSave } from './reload.ts'
+import type { RunLogClearInput, RunLogCopyInput, RunLogPage, RunLogPageInput } from '../../contracts/run-logs.ts'
+import { filterRunLogs } from '../../domain/run/logs.ts'
 import type { ManagedRun, RunKind, RunLaunchPlan, RunService, RunWorkspace } from './ports.ts'
 
 export type RunServicePorts = {
@@ -20,6 +22,7 @@ export type RunServicePorts = {
   activities: ActivityCoordinator
   onLaunch?: (run: ManagedRun) => void | Promise<void>
   onChange(): void
+  copyToClipboard?: (value: string) => Promise<void>
   spawn?: () => void
 }
 
@@ -35,7 +38,11 @@ export function createRunService(ports: RunServicePorts): RunService {
   const runs = new Map<string, ManagedRun>()
   const last = new Map<string, string>()
 
-  const output = (id?: string | null) => runs.get(id ?? '') ?? null
+  const output = (id?: string | null, packageName?: string | null) => {
+    const run = runs.get(id ?? '') ?? null
+    if (!run || (packageName !== undefined && run.packageName !== undefined && (run.packageName ?? null) !== packageName)) return null
+    return run
+  }
   const active = (id?: string | null) => {
     const run = output(id)
     return run && !run.done ? run : null
@@ -64,7 +71,7 @@ export function createRunService(ports: RunServicePorts): RunService {
       await ports.workspace.remember(ws.id, { configuration: null })
       throw new Error('The saved launch configuration was removed. Select another one or run again for defaults.')
     }
-    const plan = ports.prepare(ws, selected ?? { args: [] }, kind, saved?.device ?? null, ws.mode, ws.sdkPath)
+    const plan = { ...ports.prepare(ws, selected ?? { args: [] }, kind, saved?.device ?? null, ws.mode, ws.sdkPath), workspaceId: ws.id, packageName: ports.workspace.packageName() }
     const hostPlatformMap = { macos: 'macos', chrome: 'web', linux: 'linux', windows: 'windows' } as Record<string, string>
     const hostPlatform = hostPlatformMap[plan.deviceId as string]
     if (hostPlatform && !ports.platformExists(`${ws.path}/${hostPlatform}`, hostPlatform)) {
@@ -84,6 +91,9 @@ export function createRunService(ports: RunServicePorts): RunService {
       else reservation.setPhase(run.state === 'running' ? 'running' : 'starting')
       ports.onChange()
     })
+    const metadata = run as ManagedRun & { workspaceId?: string; packageName?: string | null }
+    metadata.workspaceId = ws.id
+    metadata.packageName = plan.packageName ?? null
     runs.set(ws.id, run)
     last.set(ws.id, kindId)
     ;(run as ManagedRun & { start?: () => void }).start?.()
@@ -117,6 +127,35 @@ export function createRunService(ports: RunServicePorts): RunService {
     return startRun(kind)
   }
 
+  function checkedRun(input: { workspaceId: string; packageName: string | null; runId: string }): ManagedRun {
+    if (!ports.workspace.id() || ports.workspace.id() !== input.workspaceId) throw new Error('Workspace changed. Try again.')
+    if (ports.workspace.packageName() !== input.packageName) throw new Error('Package changed. Try again.')
+    const run = output(input.workspaceId, input.packageName)
+    if (!run || run.history.id !== input.runId) throw new Error('Flutter session changed. Try again.')
+    return run
+  }
+
+  function runLogs(input: RunLogPageInput): RunLogPage {
+    const run = checkedRun(input)
+    const limit = Math.min(100, Math.max(1, Math.floor(input.limit ?? 100)))
+    const page = run.history.page({ limit, beforeId: input.beforeId, afterId: input.afterId, filter: input.filter })
+    return { historyId: run.history.id, ...run.history.bounds(), records: page.records, pageFirstId: page.firstId, pageLastId: page.lastId, hasPrevious: page.hasPrevious, hasNext: page.hasNext }
+  }
+
+  async function clearRunLogs(input: RunLogClearInput) {
+    const run = checkedRun(input)
+    run.history.clear()
+    ports.onChange()
+  }
+
+  async function copyRunLogs(input: RunLogCopyInput) {
+    const run = checkedRun(input)
+    if (!ports.copyToClipboard) throw new Error('Clipboard is unavailable.')
+    const records = filterRunLogs(run.history.records, input.filter).filter((record) => record.id >= input.fromId && record.id <= input.toId)
+    const text = records.map((record) => `${new Date(record.timestamp).toISOString()} [${record.level}] ${record.message}`).join('\\n')
+    try { await ports.copyToClipboard(text) } catch { throw new Error('Clipboard is unavailable.') }
+  }
+
   return {
     startRun,
     launch,
@@ -125,6 +164,9 @@ export function createRunService(ports: RunServicePorts): RunService {
     reloadForSave: (input) => createReloadForSave(active, (root, path) => ports.isInside(root, path), ports.refreshMode, input),
     active,
     output,
+    runLogs,
+    clearRunLogs,
+    copyRunLogs,
     lastKind: (id) => last.get(id) ?? null,
     dispose() {
       for (const run of runs.values()) if (!run.done) run.signal('SIGTERM')

@@ -150,7 +150,7 @@ export function createApplication(
     const workspaceId = workspaceManager.id
     return projectApplicationSnapshot({
       workspace: workspaceManager.snapshotState(),
-      run: runService?.output(workspaceId ?? '') ?? null,
+      run: runService?.output(workspaceId ?? '', workspaceManager.packageName()) ?? null,
       build: buildService?.snapshot(workspaceId) ?? null,
       canRerun: Boolean(runService?.lastKind(workspaceId ?? '')),
       tests: testingService?.snapshot(workspaceId) ?? null,
@@ -375,7 +375,8 @@ export function createApplication(
     onChange: () => {
       onChange()
       void devtoolsService?.syncTooling().catch(() => {})
-    }
+    },
+    copyToClipboard: (value) => copyToClipboard(value)
   }
   runService = createRunService(runPorts)
 
@@ -518,6 +519,9 @@ export function createApplication(
     screenshot: devtoolsService.screenshot,
     rerun,
     copyUri: devtoolsService.copyUri,
+    runLogs: runService.runLogs,
+    clearRunLogs: async (input: import('./contracts/run-logs.ts').RunLogClearInput) => { await runService.clearRunLogs(input); return snapshot() },
+    copyRunLogs: runService.copyRunLogs,
     allProjects: projectsService.allProjects,
     openInXcode: projectsService.openInXcode,
     openInAndroidStudio: projectsService.openInAndroidStudio,

@@ -5,6 +5,7 @@ import type { ProjectSnapshot, SdkInfoSnapshot, SigningCheck } from './quality.t
 import type { SessionSnapshot } from './session.ts'
 import type { TestSnapshot } from './testing.ts'
 import type { WidgetTreeSnapshot } from './devtools.ts'
+import type { RunLogClearInput, RunLogCopyInput, RunLogPage, RunLogPageInput } from './run-logs.ts'
 
 export type PanelActionResult = { message: string | null; externalUrl?: string }
 export type MessageResult = { message: string | null }
@@ -60,6 +61,9 @@ export type CommandMap = {
   'flutter.enablePlatform': { input: { platform?: string }; output: MessageResult }
   'flutter.analyze': { input: Record<string, never>; output: AnalyzeResult }
   'flutter.openFile': { input: { path: string }; output: MessageResult }
+  'flutter.runLogs': { input: RunLogPageInput; output: RunLogPage }
+  'flutter.clearRunLogs': { input: RunLogClearInput; output: SessionSnapshot }
+  'flutter.copyRunLogs': { input: RunLogCopyInput; output: MessageResult }
 }
 
 

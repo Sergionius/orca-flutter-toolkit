@@ -17,6 +17,8 @@ export type MachinePlan = {
   cwd: string
   env: Record<string, string | undefined>
   mode: string
+  workspaceId?: string
+  packageName?: string | null
   deviceId: string | null | undefined
   device?: string | null
   attach?: boolean
@@ -36,6 +38,8 @@ export class FlutterMachine implements ManagedRun {
   root: string
   executable: string
   mode: string
+  workspaceId?: string
+  packageName?: string | null
   title: string
   deviceId: string | null
   device: string | null
@@ -69,6 +73,8 @@ export class FlutterMachine implements ManagedRun {
     this.root = plan.cwd
     this.executable = plan.file
     this.mode = plan.mode
+    this.workspaceId = plan.workspaceId
+    this.packageName = plan.packageName ?? null
     this.title = plan.attach ? 'Attach' : 'Run'
     this.deviceId = plan.deviceId ?? null
     this.device = plan.device ?? plan.deviceId ?? null

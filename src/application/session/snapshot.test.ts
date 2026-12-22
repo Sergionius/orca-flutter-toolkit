@@ -8,7 +8,7 @@ test('projects active and completed run state without exposing internals', () =>
     device: null, configuration: null, build: null, tests: null, logStream: null, canRerun: true,
     run: {
       state: 'running', progress: '75%', error: '', title: 'Flutter: Run', device: 'iPhone', mode: 'debug',
-      supportsRestart: true, done: false, logs: Array.from({ length: 30 }, (_, i) => `line ${i}`)
+      supportsRestart: true, done: false, logs: Array.from({ length: 30 }, (_, i) => `line ${i}`), logHistory: null
     }
   })
   assert.equal(snapshot.state, 'running')
@@ -21,7 +21,7 @@ test('projects active and completed run state without exposing internals', () =>
   const completed = projectSessionSnapshot({
     workspaceId: 'A', projects: [], projectNames: {}, packageName: null, device: null, configuration: null,
     build: null, tests: null, logStream: null, canRerun: true,
-    run: { state: 'idle', progress: '', error: 'failed', title: 'Flutter: Run', device: null, mode: 'debug', supportsRestart: true, done: true, logs: ['kept'] }
+    run: { state: 'idle', progress: '', error: 'failed', title: 'Flutter: Run', device: null, mode: 'debug', supportsRestart: true, done: true, logs: ['kept'], logHistory: null }
   })
   assert.equal(completed.state, 'idle')
   assert.equal(completed.error, 'failed')

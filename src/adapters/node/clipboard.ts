@@ -8,9 +8,16 @@ export async function copyToClipboard(value: string): Promise<void> {
       ? ['clip', []]
       : ['xclip', ['-selection', 'clipboard']]
   await new Promise<void>((resolve, reject) => {
+    let settled = false
+    const fail = () => { if (!settled) { settled = true; reject(new Error('Clipboard is unavailable.')) } }
     const child = spawn(tool[0], tool[1], { stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true }) as unknown as ChildProcessWithoutNullStreams
-    child.once('error', reject)
-    child.once('exit', (code: number | null) => (code === 0 ? resolve() : reject(new Error(`${tool[0]} exited with ${code}`))))
-    child.stdin.end(value)
+    child.once('error', fail)
+    child.stdin.once('error', fail)
+    child.once('exit', (code: number | null) => {
+      if (settled) return
+      settled = true
+      code === 0 ? resolve() : reject(new Error('Clipboard is unavailable.'))
+    })
+    try { child.stdin.end(value) } catch { fail() }
   })
 }
