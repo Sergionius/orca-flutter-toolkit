@@ -50,15 +50,18 @@ Orca prints an approval fingerprint on the first call; after a change that adds 
 
 ## Use
 
-Select a local Flutter workspace, a Git worktree or a plain folder. The state and the **Run**, **Reload**, **Restart** and **Stop** controls stay at the top of the panel; everything else is in tabs:
+Select a local Flutter workspace, a Git worktree or a plain folder. The state and the **Run**, **Reload**, **Restart** and **Stop** controls stay at the top of the panel. Below them is one compact navigation row: **Run**, **Build**, **Tests** and **Logs**.
 
-- **Run**: package (in a monorepo), configuration, device and mode, Attach and Rerun, recent output in **Run output**, emulators and platforms.
+- **Run**: package (in a monorepo), configuration, device and mode, Attach and Rerun, recent application output in **Run output**, emulators and platforms, DevTools and Tools.
 - **Build**: local APK, App Bundle, IPA, iOS app, Web, macOS, Linux and Windows builds where the host and project support them, with recent build history per workspace and package. A past target must be started explicitly; verified output folders can be opened.
 - **Tests**: the test files of the package; **Run all tests** streams `flutter test --machine` into a tree of files, groups and tests with pass/fail/skip marks, durations, messages and stack traces. Select a test to run the tests whose full name contains its name (its file limits the run), open its file, or rerun what failed. When the package has `integration_test/` files, **Run host tests** and **Run integration tests** replace **Run all tests**, and integration tests need a device you pick first. With **Collect coverage** the run also shows line coverage per file (a fresh LCOV report each time). Integration tests run on a device you pick.
-- **DevTools**: DevTools pages and the DevTools extensions of your packages.
-- **Tools**: debug, project, test and SDK actions; audit of missing ARB localization keys, and on-demand native error snapshots for the selected emulator (device-wide on Android, not exported to agents).
+- **Logs**: the full in-memory application-log history with search, level filters, paging, copy and clear actions. It is separate from Native logs, Build output and Test output.
+
+**Run output** is a compact mini-console showing the latest application messages and linking directly to **Logs**. In **Logs**, messages appear oldest first in a bounded scrollable area. Scrolling is manual: the current Orca SDK exposes no supported scroll-position API or change event, so the panel does not guarantee automatic scrolling to the newest message. Use **Earlier** to page back through history and **Latest** to return to current messages; a notice appears when new messages arrive while an older page is open. Search is case-insensitive text matching, and the level filter can show all, info, warnings or errors. Copy exports the records matching the current filters, including their time and level. Clear requires confirmation and removes application history without stopping the app; new messages continue to arrive afterward. The panel can keep a completed run's history until a new run or context replaces it. Each run keeps at most 2,000 records and 2 MiB of UTF-8 message content; one message is capped at 64 KiB with a visible truncation marker. When a limit is reached, the oldest records are evicted and Logs reports that the history is incomplete. History is memory-only and is not persisted across worker restarts.
 
 **Packages** (your direct and dev dependencies as `pub outdated` sees them: the version in the lockfile, the latest, whether `pub upgrade` can reach it or only `--major-versions`, discontinued, retracted or advisory flags; upgrade, remove and add run `pub` in a terminal), **Problems** (analyzer results with a filter for errors, warnings and info) and **Settings** (the plugin settings below, applied immediately) open from the icons in the header.
+
+On **Run**, **Emulators and platforms**, **DevTools** and **Tools** are independent collapsible sections. They are closed on first opening and each section remembers its open/closed state separately for the current workspace; opening one does not close the others. DevTools contains its existing Widget tree and DevTools Extensions actions, while Tools keeps the existing debug, project, test, SDK, localization and native-device actions. Collapsing a section or changing tabs does not stop a running operation or Native log stream.
 
 The panel follows the Orca interface language (English or Russian); `panelLanguage` forces one. The managed processes belong to the plugin worker, not a terminal: stop them before reloading the plugin. Sessions are not restored across worker restarts.
 
@@ -91,19 +94,40 @@ mkdir -p ~/.local/bin
 ln -s "$PWD/bin/flutter-toolkit.ts" ~/.local/bin/flutter-toolkit
 ```
 
-Run inside the Flutter package or pass `--project /path/to/package`. No VS Code, TCP server, agent account or cloud API is needed. The CLI resolves the nearest `pubspec.yaml` and only contacts that package, even when a different Orca tab is active.
+Run inside the Flutter package or pass `--project /path/to/package`. No VS Code, TCP server, agent account or cloud API is needed. The CLI resolves the nearest `pubspec.yaml` and only contacts that package, even when a different Orca tab is active. CLI diagnostics require an active managed Flutter session exposed through the package's private Agent Bridge; they do not read a completed session after its socket closes. The panel is different: it can retain the completed run's application-log history in memory until a new run or context replaces it.
 
 ```sh
 flutter-toolkit status --json
 flutter-toolkit logs
+flutter-toolkit logs --tail 100
+flutter-toolkit logs --level error
+flutter-toolkit logs --since 5m
+flutter-toolkit logs --since 10m --level warning
+flutter-toolkit logs --tail 50 --follow
+flutter-toolkit logs --follow --json
+flutter-toolkit logs --project /path/to/package --tail 200 --json
 flutter-toolkit reload
 flutter-toolkit restart
 flutter-toolkit refresh lib/widgets/header.dart lib/models/user.dart --json
 ```
 
-`refresh` takes an explicit list of changed files relative to the current directory (or `--project`). It skips unrelated files, prefers restart for startup, DI, routing, models, generated code, assets, localization and pubspec changes, and otherwise reloads Dart UI code. It does not inspect arbitrary diffs, run pub get, regenerate code, or rebuild native plugins. Use `restart` explicitly for structural changes and a fresh Run after native changes. Restart resets app state. Exit 0 = success or skipped, 2 = usage, 3 = no session, 6 = failure. `logs` is the recent app output and may contain sensitive application data; do not share it blindly.
+`refresh` takes an explicit list of changed files relative to the current directory (or `--project`). It skips unrelated files, prefers restart for startup, DI, routing, models, generated code, assets, localization and pubspec changes, and otherwise reloads Dart UI code. It does not inspect arbitrary diffs, run pub get, regenerate code, or rebuild native plugins. Use `restart` explicitly for structural changes and a fresh Run after native changes. Restart resets app state. Exit 0 = success or skipped, 2 = usage, 3 = no session, 6 = failure. `logs` is the recent app output and may contain sensitive application data. Reading it requires an explicit local CLI command or panel action; do not share it blindly. Native logs, device-wide logs and other workspace data are not sent to agents.
 
-The optional [Flutter Agent Refresh](https://github.com/Sergionius/flutter-agent-refresh) client already decides when a Pi, Claude Code or Codex turn is complete and which operation to request. Its default sender writes `.dart_tool/pi_flutter_refresh/request.json`; the plugin checks the request ID, age, package and mode, then replies under `responses` only after a Flutter response. No agent configuration is installed automatically. Use a single responder per project: close the VS Code workspace or turn off its bridge if Orca is managing the session. Sender output may still refer to Dart-Code. Do not schedule an extra CLI refresh in a turn already covered by automatic refresh. Agents without that client can invoke `flutter-toolkit refresh` once after editing. Only the signal directory is watched, not all project files.
+`logs` applies `--since` and `--level` before `--tail`; `--since` accepts a positive interval such as `5m`, `2h` or `1d`, and its time boundary is captured once at command start. `--tail` accepts 1–2,000 matching records. Without extended flags, `logs` keeps the compatible legacy output of the latest 60 messages. `--follow` prints the initial selection and then polls for newer records every 500 ms using record IDs, so identical messages are not deduplicated by text. It reports evicted ranges, stops when the managed app ends or its socket disappears, does not attach to a later run, and can be ended with Ctrl+C without stopping Flutter.
+
+One-shot `--json` writes one JSON object containing the compatible `logs` array plus structured records and history metadata for an extended read. `--follow --json` writes NDJSON: one complete JSON event per line for data, skipped history and observation completion; diagnostic warnings do not get mixed into JSON stdout. Closed stdout is handled for pipelines. The CLI uses the private Agent Bridge and does not provide a streaming server or persistent subscription.
+
+A short diagnostic workflow is:
+
+```sh
+flutter-toolkit status --json
+flutter-toolkit logs --since 5m --level error --tail 50
+flutter-toolkit logs --follow --level warning
+# inspect the output, then press Ctrl+C
+flutter-toolkit status --json
+```
+
+The final status check confirms that observation did not stop the Flutter app. The optional [Flutter Agent Refresh](https://github.com/Sergionius/flutter-agent-refresh) client already decides when a Pi, Claude Code or Codex turn is complete and which operation to request. Its default sender writes `.dart_tool/pi_flutter_refresh/request.json`; the plugin checks the request ID, age, package and mode, then replies under `responses` only after a Flutter response. No agent configuration is installed automatically. Use a single responder per project: close the VS Code workspace or turn off its bridge if Orca is managing the session. Sender output may still refer to Dart-Code. Do not schedule an extra CLI refresh in a turn already covered by automatic refresh. Agents without that client can invoke `flutter-toolkit refresh` once after editing. Only the signal directory is watched, not all project files.
 
 ## Local build
 
