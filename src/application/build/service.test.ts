@@ -31,6 +31,7 @@ function fakeBuild(target: string, mode: string): FakeBuild {
 
 function fixture() {
   let current = 'A'
+  let selectedConfiguration: string | null = null
   const builds = new Map<string, FakeBuild>()
   const history = new Map<string, any[]>()
   const activities = createActivityCoordinator()
@@ -38,8 +39,8 @@ function fixture() {
     workspace: {
       current: async () => ({ id: current, path: `/workspace/${current}`, mode: 'auto', sdkPath: '' }),
       packageName: () => '.',
-      configuration: () => null,
-      launchConfiguration: () => ({ args: [] }),
+      configuration: () => selectedConfiguration,
+      launchConfigurations: () => [{ name: 'Release', args: ['--flavor', 'release'] }],
       isCurrent: async (id) => id === current
     },
     prepare: { prepare: (input) => ({ ...input, file: 'flutter', argv: [], env: {}, preCommand: undefined, preCwd: input.workspace.path, cwd: input.workspace.path, attach: false, deviceId: undefined, directory: `build/${input.target}`, artifactPath: `/workspace/${input.workspace.id}/build/${input.target}` } as any) },
@@ -53,7 +54,7 @@ function fixture() {
     platform: 'darwin',
     onChange: () => {}
   })
-  return { service, builds, history, activities, focus: (id: string) => { current = id } }
+  return { service, builds, history, activities, focus: (id: string) => { current = id }, selectConfiguration: (name: string | null) => { selectedConfiguration = name } }
 }
 
 async function finish(fixture: ReturnType<typeof fixture>, workspace: string, state: 'success' | 'failed' = 'success') {
@@ -72,6 +73,18 @@ test('Build service keeps successful history and exposes the active snapshot', a
   await finish(f, 'A')
   assert.equal((await f.service.options()).history.length, 1)
   assert.equal((await f.service.options()).history[0].packageName, '.')
+})
+
+test('Build service distinguishes default, existing and removed launch configurations', async () => {
+  const f = fixture()
+  await f.service.start({ workspaceId: 'A', packageName: '.', target: 'apk', mode: 'debug', configuration: null })
+  await finish(f, 'A')
+  f.selectConfiguration('Release')
+  await f.service.start({ workspaceId: 'A', packageName: '.', target: 'aab', mode: 'release', configuration: 'Release' })
+  assert.equal(f.service.snapshot('A')?.state, 'building')
+  await finish(f, 'A')
+  f.selectConfiguration('Removed')
+  await assert.rejects(() => f.service.start({ workspaceId: 'A', packageName: '.', target: 'apk', mode: 'debug', configuration: 'Removed' }), /existing launch configuration/)
 })
 
 test('Build service releases reservations after failure and cancellation', async () => {

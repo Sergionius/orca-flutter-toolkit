@@ -21,6 +21,13 @@ export function createTestingService(deps: { workspace: TestingWorkspacePort; fi
     const next = deps.execute.start(plan, { root: ws.path, notify: () => { if (active.get(ws.id) === next) deps.onChange() } })
     active.set(ws.id, next); next.start(); return next.snapshot()
   }
-  function cancel(workspaceId: string | undefined) { if (!workspaceId || current(workspaceId)?.state !== 'running') throw new Error('No tests are running in this workspace.'); const run = current(workspaceId)!; run.cancel(); return run.snapshot() }
+  function cancel(workspaceId: string | undefined) {
+    if (!workspaceId || deps.workspace.currentWorkspaceId() !== workspaceId || current(workspaceId)?.state !== 'running') {
+      throw new Error('No tests are running in this workspace.')
+    }
+    const run = current(workspaceId)!
+    run.cancel()
+    return run.snapshot()
+  }
   return { tests, start, cancel, snapshot: (id) => id ? current(id)?.snapshot() ?? null : null, dispose: () => { for (const run of active.values()) run.cancel() } }
 }

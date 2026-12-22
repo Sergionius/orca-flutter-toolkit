@@ -16,6 +16,15 @@ installTestSdk()
 const ws = { path: process.cwd(), mode: 'fvm' }
 const config = { program: 'lib/main demo.dart', toolArgs: ['--flavor', 'demo', '--no-dds'], args: ['--dart-define=VALUE=a b', '-d', 'chrome'], env: { STAGE: 'demo' } }
 
+test('build-plan normalizes nullable launch configuration fields at the adapter boundary', () => {
+  const plan = buildPlan({ path: '/p', mode: 'flutter' }, {
+    args: [], request: null, flutterMode: null, toolArgs: null, program: null,
+    deviceId: null, cwd: null, preCommand: null, env: null
+  }, 'web', 'release', 'linux', () => true)
+  assert.deepEqual(plan.argv, ['build', 'web', '--release'])
+  assert.equal(plan.preCommand, undefined)
+})
+
 test('APK, AAB and IPA are local Flutter builds and keep config but not run flags', () => {
   for (const [target, command] of [['apk', 'apk'], ['aab', 'appbundle'], ['ipa', 'ipa']]) {
     const mode = target === 'apk' ? 'debug' : 'release'

@@ -267,6 +267,7 @@ export function createApplication(
   testingService = createTestingService({
     workspace: {
       current: async () => { const ws = await focusedWorkspace(); return { id: ws.id, path: ws.path, mode: ws.mode, sdkPath: ws.sdkPath } },
+      currentWorkspaceId: () => workspaceManager.id,
       packageName: () => packageName() ?? null
     },
     files: { find: findTestFiles },
@@ -283,23 +284,11 @@ export function createApplication(
       },
       packageName: () => packageName() ?? null,
       configuration: (id) => preferences.get(id)?.configuration ?? null,
-      launchConfiguration: (ws, name) => {
-        const config = name ? launchList(ws).find((item) => item.name === name) : null
-        return config ?? (name === null ? { args: [] } : null)
-      },
+      launchConfigurations: (ws) => launchList(ws),
       isCurrent: async (id) => (await workspaceHost.context())?.workspaceId === id && workspaceManager.id === id
     },
     prepare: {
-      prepare: ({ workspace, configuration, target, mode }) => buildPlan(workspace, {
-        ...configuration,
-        request: configuration.request ?? undefined,
-        flutterMode: configuration.flutterMode ?? undefined,
-        program: configuration.program ?? undefined,
-        deviceId: configuration.deviceId ?? undefined,
-        cwd: configuration.cwd ?? undefined,
-        preCommand: configuration.preCommand ?? undefined,
-        env: configuration.env ?? undefined
-      }, target, mode, currentPlatform, pathExists)
+      prepare: ({ workspace, configuration, target, mode }) => buildPlan(workspace, configuration, target, mode, currentPlatform, pathExists)
     },
     execute: {
       start: (plan, notify) => new LocalBuild(plan, notify, spawnFlutter)
@@ -395,10 +384,7 @@ export function createApplication(
 
   const tests = () => testingService.tests()
   const startTests = (input: { workspaceId?: string; packageName?: string; scope: unknown; coverage?: boolean; device?: string | null }) => testingService.start(input)
-  const cancelTests = (id: string | undefined) => {
-    if (id !== workspaceManager.id) throw new Error('No tests are running in this workspace.')
-    return testingService.cancel(id)
-  }
+  const cancelTests = (id: string | undefined) => testingService.cancel(id)
 
   // Dependencies as pub sees them; commands that change them run in a terminal the person watches.
   const pubOutdated = () => packagesService.outdated()

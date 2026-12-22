@@ -23,6 +23,7 @@ export type BuildWorkspace = {
 }
 
 export type BuildConfiguration = {
+  name?: string
   args: string[]
   request?: string | null
   flutterMode?: string | null
@@ -31,7 +32,7 @@ export type BuildConfiguration = {
   deviceId?: string | null
   cwd?: string | null
   preCommand?: string | null
-  env?: Record<string, string>
+  env?: Record<string, string> | null
 }
 
 export type BuildRequest = {
@@ -76,6 +77,6 @@ export type BuildWorkspacePort = {
   current(): Promise<BuildWorkspace>
   packageName(workspaceId: string): string | null
   configuration(workspaceId: string): string | null
-  launchConfiguration(workspace: BuildWorkspace & { path: string }, name: string | null): BuildConfiguration | null
+  launchConfigurations(workspace: BuildWorkspace & { path: string }): BuildConfiguration[]
   isCurrent(workspaceId: string): Promise<boolean>
 }

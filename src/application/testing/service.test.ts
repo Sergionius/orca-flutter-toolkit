@@ -7,8 +7,9 @@ const snapshot = (state: string): TestSnapshot => ({ state: state as TestSnapsho
 
 test('testing service keeps runs isolated by workspace and validates the focused package', async () => {
   const runs: Array<{ state: string; value: TestSnapshot; start(): void; cancel(): void }> = []
+  let currentWorkspaceId = 'one'
   const service = createTestingService({
-    workspace: { current: async () => ({ id: 'one', path: '/one', mode: 'debug', sdkPath: '' }), packageName: () => 'app' },
+    workspace: { current: async () => ({ id: currentWorkspaceId, path: `/${currentWorkspaceId}`, mode: 'debug', sdkPath: '' }), currentWorkspaceId: () => currentWorkspaceId, packageName: () => 'app' },
     files: { find: () => ['test/a_test.dart'] },
     sdk: () => 'flutter',
     execute: { start: (_plan, input) => { const run = { state: 'running', value: snapshot('running'), start() { input.notify() }, cancel() { this.state = 'cancelling'; this.value = snapshot('cancelling') }, finished: Promise.resolve(snapshot('passed')), snapshot() { return this.value } }; runs.push(run); return run } },
@@ -19,5 +20,7 @@ test('testing service keeps runs isolated by workspace and validates the focused
   assert.equal((await service.tests()).files[0], 'test/a_test.dart')
   await assert.rejects(() => service.start({ workspaceId: 'other', packageName: 'app', scope: {} }))
   assert.equal(service.cancel('one').state, 'cancelling')
+  currentWorkspaceId = 'other'
+  assert.throws(() => service.cancel('one'), /No tests are running in this workspace\./)
   assert.equal(runs.length, 1)
 })

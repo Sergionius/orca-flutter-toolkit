@@ -468,6 +468,19 @@ test('opening a remembered build folder revalidates the path and refuses a retar
   assert.equal(calls.length, 1)
 })
 
+test('Build uses the selected launch configuration and rejects a removed one', async (t) => {
+  const { session, children, root } = await fixture(t, { buildSpawn: true })
+  mkdirSync(join(root, 'android'))
+  mkdirSync(join(root, '.vscode'))
+  writeFileSync(join(root, '.vscode', 'launch.json'), JSON.stringify({ configurations: [{ name: 'Release', type: 'dart', args: ['--flavor', 'release'] }] }))
+  await session.selectConfiguration('Release', 'A')
+  await session.startBuild({ workspaceId: 'A', packageName: '.', configuration: 'Release', target: 'apk', mode: 'debug' })
+  assert.equal(children.length, 1)
+  children[0].close(1)
+  await flush()
+  await assert.rejects(session.startBuild({ workspaceId: 'A', packageName: '.', configuration: 'Removed', target: 'apk', mode: 'debug' }), /Project or configuration changed/)
+})
+
 test('concurrent workspace builds keep independent history keys', async (t) => {
   const entries = new Map()
   const storage = { get: async (key) => entries.get(key), set: async (key, value) => {

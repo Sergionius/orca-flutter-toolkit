@@ -55,7 +55,9 @@ export function createBuildService(deps: {
       }
       if (building(workspace.id)) throw new Error('Stop the current run or build first.')
       if (deps.activities.current(workspace.id)?.kind === 'run') throw new Error('Stop the current run or build first.')
-      const launch = deps.workspace.launchConfiguration({ ...workspace, path: workspace.path }, configuration)
+      const launch = configuration === null
+        ? { args: [] }
+        : deps.workspace.launchConfigurations({ ...workspace, path: workspace.path }).find((item) => item.name === configuration)
       if (!launch) throw new Error('Select an existing launch configuration.')
       const plan = deps.prepare.prepare({ workspace: { ...workspace, path: workspace.path }, configuration: launch, target: input.target, mode: input.mode })
       const build = deps.execute.start(plan, () => {
