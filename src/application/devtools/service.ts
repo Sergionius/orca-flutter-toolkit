@@ -44,6 +44,7 @@ export function createDevToolsService(ports: DevToolsPorts): DevToolsService {
     request: Promise<Tooling>
     value?: Tooling
     released: boolean
+    syncTail?: { state: string; promise: Promise<void> }
     syncAnnounced?: string
     syncPrevious?: DebugSession
     stopping?: Promise<void>
@@ -62,7 +63,6 @@ export function createDevToolsService(ports: DevToolsPorts): DevToolsService {
     cancellation: ReturnType<typeof cancellation>
   }
   let preview: PreviewRequest | null = null
-  let syncInFlight: { request: ToolingRequest; promise: Promise<void> } | null = null
   let contextGeneration = 0
   let disposed = false
 
@@ -137,33 +137,32 @@ export function createDevToolsService(ports: DevToolsPorts): DevToolsService {
 
   const syncTooling = async () => {
     const request = tooling
-    if (!request) return
-    if (syncInFlight?.request === request) return syncInFlight.promise
-
-    const context = contextGeneration
-    const operation = (async () => {
-      const current = await request.request.catch(() => null)
-      const isCurrent = () => !disposed && context === contextGeneration && !request.released && tooling === request
-      if (!current || !isCurrent() || !current.client.open) return
+    const current = request?.value
+    // Startup schedules its own initial sync once the Editor is ready.
+    if (!request || !current?.client.open) return
+    const isCurrent = () => !disposed && !request.released && tooling === request && current.client.open
+    // Snapshot before waiting: a Stop between two Runs must not be coalesced away.
+    const deviceId = ports.currentDevice()
+    const sessions = ports.debugSessions(current.workspaceId)
+    const state = JSON.stringify({ d: deviceId, s: sessions })
+    const tail = request.syncTail
+    if (tail?.state === state) return tail.promise
+    if (!tail && request.syncAnnounced === state) return
+    const operation = (tail?.promise ?? Promise.resolve()).then(async () => {
+      if (!isCurrent() || state === request.syncAnnounced) return
       const ws = await ports.workspace()
-      if (!isCurrent() || current.workspaceId !== ws.id) return
-      const deviceId = ports.currentDevice()
-      const sessions = ports.debugSessions(ws.id)
-      const state = JSON.stringify({ d: deviceId, s: sessions })
-      if (state === request.syncAnnounced) return
+      if (!isCurrent() || current.workspaceId !== ws.id || current.root !== ws.path) return
       const previous = request.syncPrevious
       await current.sync(deviceId, sessions, previous, isCurrent)
       if (!isCurrent()) return
       request.syncAnnounced = state
       request.syncPrevious = sessions[0]
-    })().catch(() => {
+    }).catch(() => {
       // DTD is an optional observer and must not break Run lifecycle.
+    }).finally(() => {
+      if (request.syncTail?.promise === operation) request.syncTail = undefined
     })
-
-    syncInFlight = { request, promise: operation }
-    void operation.finally(() => {
-      if (syncInFlight?.promise === operation) syncInFlight = null
-    }).catch(() => {})
+    request.syncTail = { state, promise: operation }
     return operation
   }
 

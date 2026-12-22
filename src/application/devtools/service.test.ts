@@ -584,6 +584,32 @@ test('unchanged debug session is not synchronized again for a log-only refresh',
   service.dispose()
 })
 
+test('a pending VM sync preserves Stop and the following Run in order', async () => {
+  const fixture = createDevToolsFixture()
+  const service = createDevToolsService(fixture.ports)
+  const tooling = await service.ensureTooling()
+  await service.syncTooling()
+  let release!: () => void
+  const blocked = new Promise<void>((resolve) => { release = resolve })
+  const transitions: string[] = []
+  tooling.sync = async (_, sessions, previous) => {
+    transitions.push(`${previous?.id ?? '-'} -> ${sessions[0]?.id ?? '-'}`)
+    await blocked
+  }
+  fixture.ports.debugSessions = () => [createDebugSession()]
+  const first = service.syncTooling()
+  await new Promise((resolve) => setImmediate(resolve))
+  fixture.ports.debugSessions = () => []
+  const stop = service.syncTooling()
+  fixture.ports.debugSessions = () => [createDebugSession({ id: 'next' })]
+  const next = service.syncTooling()
+  assert.deepEqual(transitions, ['- -> app'])
+  release()
+  await Promise.all([first, stop, next])
+  assert.deepEqual(transitions, ['- -> app', 'app -> -', '- -> next'])
+  service.dispose()
+})
+
 test('a stale synchronization cannot update state after tooling replacement', async () => {
   const fixture = createDevToolsFixture()
   const session = createDebugSession()

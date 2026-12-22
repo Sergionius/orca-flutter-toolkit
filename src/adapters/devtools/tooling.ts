@@ -28,15 +28,28 @@ export function createToolingAdapter(ports: ToolingAdapterPorts) {
     })
     let stopped = false
     const isCurrent = () => !cancellation.cancelled && !stopped
-    try {
-      if (cancellation.cancelled) throw new Error('DevTools startup cancelled')
-      await registerEditor(session, ports.editor({ id: workspace.id, path: workspace.root }, isCurrent), cancellation)
-    } catch (error) {
+    const stop = () => {
+      if (stopped) return
       stopped = true
       session.stop()
-      throw error
     }
-    let syncQueue = Promise.resolve()
+    let unsubscribe: (() => void) | undefined
+    try {
+      if (cancellation.cancelled) throw new Error('DevTools startup cancelled')
+      const cancelled = new Promise<never>((_, reject) => {
+        unsubscribe = cancellation.onCancel(() => reject(new Error('Editor registration cancelled')))
+      })
+      await Promise.race([
+        registerEditor(session, ports.editor({ id: workspace.id, path: workspace.root }, isCurrent), cancellation),
+        cancelled
+      ])
+      if (cancellation.cancelled) throw new Error('DevTools startup cancelled')
+    } catch (error) {
+      stop()
+      throw error
+    } finally {
+      unsubscribe?.()
+    }
     let registeredVmUri: string | undefined
     return {
       workspaceId: workspace.id,
@@ -45,41 +58,31 @@ export function createToolingAdapter(ports: ToolingAdapterPorts) {
       baseUrl: session.baseUrl,
       dtdUri: session.dtd.uri,
       client: session.client,
-      stop() {
-        if (stopped) return
-        stopped = true
-        session.stop()
-      },
-      sync: (deviceId, sessions, previous, isCurrent) => {
-        const current = () => !stopped && !cancellation.cancelled && (isCurrent?.() ?? true)
-        const operation = syncQueue.then(async () => {
-          if (!current()) return
-          const active = sessions[0]
-          const newUri = active?.vmServiceUriSource
-          if (registeredVmUri !== newUri) {
-            const oldUri = registeredVmUri
-            if (oldUri) {
-              await session.client.unregisterVmService?.(oldUri)
-              if (!current()) return
-              registeredVmUri = undefined
-            }
-            if (newUri) {
-              await session.client.registerVmService?.(newUri, active.name)
-              if (!current()) return
-              registeredVmUri = newUri
-            }
+      stop,
+      async sync(deviceId, sessions, previous, stillCurrent) {
+        const current = () => isCurrent() && (stillCurrent?.() ?? true)
+        if (!current()) return
+        const active = sessions[0]
+        const newUri = active?.vmServiceUriSource
+        if (registeredVmUri !== newUri) {
+          if (registeredVmUri) {
+            await session.client.unregisterVmService(registeredVmUri)
+            if (!current()) return
+            registeredVmUri = undefined
           }
-          if (!current()) return
-          session.client.postEvent('deviceSelected', { deviceId })
-          const event = debugSessionTransition(previous, active)
-          if (event?.kind === 'debugSessionStarted' || event?.kind === 'debugSessionChanged') {
-            session.client.postEvent(event.kind, { debugSession: debugSessionPayload(event.debugSession) })
-          } else if (event) {
-            session.client.postEvent(event.kind, { debugSessionId: event.debugSessionId })
+          if (newUri) {
+            await session.client.registerVmService(newUri, active.name)
+            if (!current()) return
+            registeredVmUri = newUri
           }
-        })
-        syncQueue = operation.catch(() => {})
-        return operation
+        }
+        session.client.postEvent('deviceSelected', { deviceId })
+        const event = debugSessionTransition(previous, active)
+        if (event?.kind === 'debugSessionStarted' || event?.kind === 'debugSessionChanged') {
+          session.client.postEvent(event.kind, { debugSession: debugSessionPayload(event.debugSession) })
+        } else if (event) {
+          session.client.postEvent(event.kind, { debugSessionId: event.debugSessionId })
+        }
       }
     }
   }

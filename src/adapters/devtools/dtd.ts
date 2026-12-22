@@ -85,56 +85,68 @@ export function killStale(pids: unknown): void {
   }
 }
 
-export type SpawnedUntil<T> = { child: ChildProcessWithoutNullStreams; found: Promise<T> }
+export type SpawnedUntil<T> = { child: ChildProcessWithoutNullStreams; found: Promise<T>; stop: () => void }
 
-// Runs a command line (built from constants and validated uris) and resolves with the first line `pick` accepts.
-function spawnUntil<T>(
-  command: string,
-  cwd: string,
-  pick: (line: string) => T | null,
-  timeoutMs = 30_000,
+export type StartupPorts = {
+  registerPid?: PidCallback
+  unregisterPid?: PidCallback
+  spawn?: typeof spawn
+  kill?: (pid: number | undefined) => void
   cancellation?: StartCancellation
+}
+
+// Readiness requires both the machine event and PID registration. Exit and cancellation
+// must reject the same promise immediately even if storage is still pending.
+export function spawnUntil<T>(
+  command: string,
+  { cwd, cancellation, registerPid, unregisterPid, spawn: spawnChild = spawn, kill = killTree }: StartupPorts & { cwd: string },
+  pick: (line: string) => T | null,
+  label: string,
+  timeoutMs = 30_000
 ): SpawnedUntil<T> {
   // Own process group (POSIX), so killTree reaches `dart` behind the shell and the `fvm` wrapper.
-  const child = spawn(command, { cwd, shell: true, windowsHide: true, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'] }) as unknown as ChildProcessWithoutNullStreams
+  const child = spawnChild(command, { cwd, shell: true, windowsHide: true, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'] }) as unknown as ChildProcessWithoutNullStreams
+  const pid = child.pid
+  let stopped = false
+  const stop = () => {
+    if (stopped) return
+    stopped = true
+    kill(pid)
+  }
+  let unsubscribe: (() => void) | undefined
+  let timer: ReturnType<typeof setTimeout> | undefined
   const found = new Promise<T>((resolve, reject) => {
     let buffer = ''
-    let settled = false
-    let unsubscribe: (() => void) | undefined
-    let timer: ReturnType<typeof setTimeout>
-    const finish = (callback: () => void) => {
-      if (settled) return
-      settled = true
-      clearTimeout(timer)
-      unsubscribe?.()
-      callback()
-    }
-    timer = setTimeout(() => finish(() => reject(new Error(`Timed out starting: ${command}`))), timeoutMs)
-    unsubscribe = cancellation?.onCancel(() => {
-      killTree(child.pid)
-      finish(() => reject(new Error(`Cancelled starting: ${command}`)))
+    timer = setTimeout(() => reject(new Error(`Timed out starting: ${label}`)), timeoutMs)
+    unsubscribe = cancellation?.onCancel(() => reject(new Error(`${label} startup cancelled`)))
+    child.once('exit', (code) => {
+      stopped = true
+      notifyPid(unregisterPid, pid)
+      reject(new Error(`${label} exited with code ${code}`))
     })
-    child.stdout.on('data', (chunk: string | Buffer) => {
+    child.on('error', reject)
+    const registered = Promise.resolve(registerPid?.(pid))
+    void registered.catch(reject)
+    const onData = (chunk: string | Buffer) => {
       buffer += chunk
       let at
       while ((at = buffer.indexOf('\n')) >= 0) {
         const value = pick(buffer.slice(0, at).trim())
         buffer = buffer.slice(at + 1)
         if (value !== null) {
-          finish(() => resolve(value))
+          child.stdout.off('data', onData)
+          child.stdout.resume()
+          void registered.then(() => resolve(value), reject)
+          return
         }
       }
-    })
-    child.on('exit', (code) => {
-      finish(() => reject(new Error(`${command} exited with code ${code}`)))
-    })
-    child.on('error', (error) => finish(() => reject(error)))
-    if (cancellation?.cancelled) {
-      killTree(child.pid)
-      finish(() => reject(new Error(`Cancelled starting: ${command}`)))
     }
+    child.stdout.on('data', onData)
+  }).finally(() => {
+    clearTimeout(timer)
+    unsubscribe?.()
   })
-  return { child, found }
+  return { child, found, stop }
 }
 
 type PendingEntry = { resolve: (value: unknown) => void; reject: (error: Error) => void }
@@ -289,38 +301,25 @@ export type ToolingSession = {
 
 type PidCallback = (pid: number | undefined) => void | Promise<void>
 
-export type StartTooling = (input: {
-  dart: string
-  cwd: string
-  registerPid?: PidCallback
-  unregisterPid?: PidCallback
-  cancellation?: StartCancellation
-}) => Promise<ToolingSession>
+export type StartTooling = (input: StartupPorts & { dart: string; cwd: string }) => Promise<ToolingSession>
 
 // Exit handlers cannot await, but their async storage work must still be observed so a
 // storage failure never becomes an unhandled rejection.
 const notifyPid = (callback: PidCallback | undefined, pid: number | undefined): void => {
   if (!callback) return
-  void Promise.resolve(callback(pid)).catch(() => {})
+  try {
+    void Promise.resolve(callback(pid)).catch(() => {})
+  } catch {
+    // A synchronous storage failure must not interrupt exit handling either.
+  }
 }
 
 // Starts DTD, connects to it and starts the DevTools server that uses it (`--allow-embedding` lets pages be framed).
 // `dart` is `dart` or `fvm dart`. Returns what is needed to build page urls, and `stop`.
-export async function startTooling({ dart, cwd, registerPid, unregisterPid, cancellation }: Parameters<StartTooling>[0]): Promise<ToolingSession> {
-  const dtdProcess = spawnUntil<DtdDetails>(`${dart} tooling-daemon --machine`, cwd, parseDtdLine, 30_000, cancellation)
-  const dtdPid = dtdProcess.child.pid
-  // Register before awaiting storage so an immediate exit cannot precede the cleanup handler.
-  dtdProcess.child.once('exit', () => notifyPid(unregisterPid, dtdPid))
-  try {
-    await registerPid?.(dtdPid)
-  } catch (error) {
-    killTree(dtdPid)
-    throw error
-  }
-  if (cancellation?.cancelled) {
-    killTree(dtdPid)
-    throw new Error('DevTools startup cancelled')
-  }
+export async function startTooling(input: Parameters<StartTooling>[0]): Promise<ToolingSession> {
+  const { dart, cancellation } = input
+  if (cancellation?.cancelled) throw new Error('DevTools startup cancelled')
+  const dtdProcess = spawnUntil(`${dart} tooling-daemon --machine`, input, parseDtdLine, 'Dart tooling daemon')
   let devTools: SpawnedUntil<DevToolsServer> | undefined
   let client: DtdClient | undefined
   try {
@@ -329,15 +328,10 @@ export async function startTooling({ dart, cwd, registerPid, unregisterPid, canc
     if (!/^ws:\/\/127\.0\.0\.1:\d+\/[A-Za-z0-9_=+/-]*$/.test(dtd.uri)) throw new Error(`Unexpected DTD uri: ${dtd.uri}`)
     if (cancellation?.cancelled) throw new Error('DevTools startup cancelled')
     client = await new DtdClient(dtd.uri, dtd.secret).connect(cancellation)
-    if (cancellation?.cancelled) { client.close(); throw new Error('DevTools startup cancelled') }
-    devTools = spawnUntil<DevToolsServer>(`${dart} devtools --machine --allow-embedding --dtd-uri ${dtd.uri}`, cwd, parseDevToolsLine, 30_000, cancellation)
-    const devToolsPid = devTools.child.pid
-    // Keep the pid captured per process; do not read the mutable `devTools` slot later.
-    devTools.child.once('exit', () => notifyPid(unregisterPid, devToolsPid))
-    await registerPid?.(devToolsPid)
     if (cancellation?.cancelled) throw new Error('DevTools startup cancelled')
+    devTools = spawnUntil(`${dart} devtools --machine --allow-embedding --dtd-uri ${dtd.uri}`, input, parseDevToolsLine, 'DevTools')
     const server = await devTools.found
-    if (cancellation?.cancelled) { client.close(); throw new Error('DevTools startup cancelled') }
+    if (cancellation?.cancelled) throw new Error('DevTools startup cancelled')
     const connectedClient = client
     const pids = [dtdProcess.child.pid, devTools.child.pid]
     let stopped = false
@@ -345,13 +339,14 @@ export async function startTooling({ dart, cwd, registerPid, unregisterPid, canc
       if (stopped) return
       stopped = true
       connectedClient.close()
-      pids.forEach((pid) => killTree(pid))
+      devTools?.stop()
+      dtdProcess.stop()
     }
     return { client: connectedClient, dtd, baseUrl: `http://${server.host}:${server.port}/`, stop, pids }
   } catch (error) {
     client?.close()
-    killTree(dtdProcess.child.pid)
-    killTree(devTools?.child.pid)
+    devTools?.stop()
+    dtdProcess.stop()
     throw error
   }
 }
