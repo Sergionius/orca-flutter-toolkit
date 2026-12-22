@@ -7,6 +7,7 @@ import { promisify } from 'node:util'
 import { refreshMode, watchRefreshRequests } from './adapters/agent/refresh.ts'
 import { createRunLogHistory } from './domain/run/logs.ts'
 import { requestAgent } from './adapters/agent/client.ts'
+import { followLogs, parseLogsArguments } from './adapters/agent/logs.ts'
 import { serveAgent } from './adapters/agent/server.ts'
 
 const exec = promisify(execFile)
@@ -55,11 +56,30 @@ test('real Unix socket and CLI isolate packages, return confirmations, reject un
     assert.match((await requestAgent(root, { version: 2 as 1, operation: 'read_logs' }, home) as { error: string }).error, /Unsupported Agent Bridge log protocol/)
     assert.match((await requestAgent(root, { version: 1, operation: 'read_logs', limit: 101 }, home) as { error: string }).error, /between 1 and 100/)
     assert.equal((await requestAgent(root, 'stop', home)).ok, false)
+    const recent = history.add('recent duplicate', 'info', Date.now())
+    const tail = await cli(root, 'logs', '--tail', '1')
+    assert.deepEqual(tail.records.map((record) => record.message), [recent.message])
+    assert.deepEqual((await cli(root, 'logs', '--level', 'warning')).records.map((record) => record.message), ['Warning: slow'])
+    assert.deepEqual((await cli(root, 'logs', '--since', '1d')).records.map((record) => record.message), ['line', 'recent duplicate'])
+    assert.throws(() => parseLogsArguments(['--tail', '0'], root), /1 to 2000/)
+    assert.throws(() => parseLogsArguments(['--level', 'verbose'], root), /info, warning, or error/)
   }
   assert.equal((await cli(join(home, 'a'), 'refresh', 'lib/ui.dart')).performedMode, 'reload')
   assert.equal((await cli(join(home, 'b'), 'restart')).performedMode, 'restart')
   assert.deepEqual(calls, [['a', false], ['b', true]])
-  finish()
+  const followIds: number[] = []
+  let doneReason = ''
+  await new Promise<void>((resolve) => {
+    followLogs({ project: join(home, 'a'), json: false, follow: true }, (event) => {
+      if (event.type === 'data') followIds.push(event.record.id)
+      if (event.type === 'done') { doneReason = event.reason; resolve() }
+      return true
+    })
+    finish()
+  })
+  assert.equal(new Set(followIds).size, followIds.length)
+  assert.match(doneReason, /No managed Flutter session|ended|observation stopped/)
+  await new Promise((resolve) => setImmediate(resolve))
   await new Promise((resolve) => setImmediate(resolve))
   assert.equal((await requestAgent(join(home, 'a'), 'status', home)).code, 'no_session')
 })

@@ -3,7 +3,7 @@ import { createConnection } from 'node:net'
 import { homedir } from 'node:os'
 import { lstatSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
-import type { AgentLogReadRequest } from '../../contracts/run-logs.ts'
+import type { AgentLogReadRequest, AgentLogReadResponse } from '../../contracts/run-logs.ts'
 
 function endpoint(root: string, home: string): string {
   const dir = join(home, '.flutter-toolkit')
@@ -38,4 +38,8 @@ export async function requestAgent(root: string, action: string | AgentLogReadRe
     if (['ENOENT', 'ECONNREFUSED'].includes(err.code ?? '')) return { ok: false, code: 'no_session', error: 'No managed Flutter session for this package. Press Run in Orca first.' }
     throw error
   }
+}
+
+export async function requestAgentLogs(root: string, request: AgentLogReadRequest, home: string = homedir()): Promise<AgentLogReadResponse | { ok: false; code?: string; error?: string }> {
+  return requestAgent(root, request, home) as Promise<AgentLogReadResponse | { ok: false; code?: string; error?: string }>
 }
