@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createActivityCoordinator } from '../session/activity.ts'
+import { createRunLogHistory } from '../../domain/run/logs.ts'
 import { createRunService } from './service.ts'
 
 function fakeRun() {
   let done = false
+  const history = createRunLogHistory('test-run')
   return {
-    root: '/project', mode: 'debug', state: 'starting', progress: '', error: '', logs: [], title: 'Run', deviceId: 'phone', device: 'Phone', appId: null,
+    root: '/project', mode: 'debug', state: 'starting', progress: '', error: '', get logs() { return history.logs }, history, title: 'Run', deviceId: 'phone', device: 'Phone', appId: null,
     started: false, supportsRestart: true, done, links: {}, closed: new Promise<void>(() => {}),
     start() {}, stop: async () => {}, restart: async () => 'Hot reload complete', signal() {}
   }

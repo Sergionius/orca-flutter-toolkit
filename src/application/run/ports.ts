@@ -1,3 +1,4 @@
+import type { RunLogHistory } from '../../domain/run/logs.ts'
 import type { MachineState } from '../../domain/run/machine-state.ts'
 
 export type RunMode = 'debug' | 'profile' | 'release' | string
@@ -10,6 +11,7 @@ export type ManagedRun = {
   readonly progress: string
   readonly error: string
   readonly logs: readonly string[]
+  readonly history: RunLogHistory
   readonly title: string
   readonly deviceId: string | null
   readonly device: string | null

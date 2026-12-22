@@ -1,8 +1,10 @@
 import { spawn, type ChildProcessWithoutNullStreams, type SpawnOptions } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { createInterface } from 'node:readline'
 import { vmWsUrl } from '../devtools/vm.ts'
 import { cleanMachineText, completedRestartState, interpretMachineMessage, restartState, type MachineMessage, type MachineState } from '../../domain/run/machine-state.ts'
 import { machineRequest, restartSucceeded, type RestartResult } from '../../domain/run/requests.ts'
+import { classifyRunLog, createRunLogHistory } from '../../domain/run/logs.ts'
 import type { ManagedRun } from '../../application/run/ports.ts'
 
 type SpawnFn = typeof spawn
@@ -39,7 +41,8 @@ export class FlutterMachine implements ManagedRun {
   device: string | null
   state: MachineState
   progress: string
-  logs: string[]
+  readonly history = createRunLogHistory(randomUUID())
+  get logs(): readonly string[] { return this.history.logs }
   links: { vmService?: string; vmServiceSource?: string }
   error: string
   sequence: number
@@ -71,7 +74,6 @@ export class FlutterMachine implements ManagedRun {
     this.device = plan.device ?? plan.deviceId ?? null
     this.state = 'starting'
     this.progress = plan.preCommand ? 'Preparing project' : 'Starting Flutter'
-    this.logs = []
     this.links = {}
     this.error = ''
     this.sequence = 0
@@ -138,8 +140,7 @@ export class FlutterMachine implements ManagedRun {
     const line = cleanMachineText(text)
     if (!line) return
     if (error) this.lastError = line
-    this.logs.push(line)
-    if (this.logs.length > 60) this.logs.shift()
+    this.history.add(line, classifyRunLog(line, error))
     if (!this.logTimer) this.logTimer = setTimeout(() => { this.logTimer = null; this.notify() }, 300)
   }
 

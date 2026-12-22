@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { promisify } from 'node:util'
 import { refreshMode, watchRefreshRequests } from './adapters/agent/refresh.ts'
+import { createRunLogHistory } from './domain/run/logs.ts'
 import { requestAgent } from './adapters/agent/client.ts'
 import { serveAgent } from './adapters/agent/server.ts'
 
@@ -31,7 +32,9 @@ test('real Unix socket and CLI isolate packages, return confirmations, reject un
     const root = join(home, name)
     mkdirSync(join(root, 'lib'), { recursive: true })
     writeFileSync(join(root, 'pubspec.yaml'), 'name: test')
-    const run = { root, state: 'running', device: name, logs: ['line'], closed, restart: async (full) => { calls.push([name, full]); return 'confirmed' } }
+    const history = createRunLogHistory(`test-${name}`)
+    history.add('line')
+    const run = { root, state: 'running', mode: 'debug', progress: '', error: '', title: 'Run', deviceId: name, device: name, appId: null, started: true, supportsRestart: true, done: false, links: {}, history, get logs() { return history.logs }, closed, restart: async (full) => { calls.push([name, full]); return 'confirmed' }, stop: async () => {}, signal: () => {} }
     await serveAgent(run, home)
     await assert.rejects(serveAgent(run, home), /Another worker/)
     assert.equal((await cli(join(root, 'lib'), 'status')).device, name)
