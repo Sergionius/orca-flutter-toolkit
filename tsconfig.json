@@ -17,6 +17,7 @@
     ],
     "typeRoots": [
       ".orca/types",
+      "types",
       "node_modules/@types"
     ],
     "verbatimModuleSyntax": true,
