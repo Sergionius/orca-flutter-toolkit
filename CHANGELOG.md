@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.5.0
+
+- **DevTools lifecycle**: reuse one tooling session and Widget Preview for concurrent requests, stop their resources on workspace or package changes, cancel pending startup on disposal, and retain process IDs until exit is confirmed. Reopen tooling after its DTD connection closes without reusing stale Editor callbacks.
+- **Run integration**: keep DTD debug sessions and VM registrations in order across Run, Restart, Stop and a new Run; copy the original VM Service URI separately from the DTD URI and preserve line breaks and indentation in VM dump output.
+- **Configuration editor**: retain the form and report preview or write errors; ignore delayed responses from an older form, workspace or panel instance.
+- **Architecture**: separate application, domain, adapters, contracts and presentation with typed ports and a dependency checker, including negative test fixtures; simplify the composition root. The panel retains its existing public RPC, commands and layout.
+
 ## 1.4.1
 
 - **TypeScript**: every `@ts-nocheck` suppression is gone — the whole worker, CLI and ambient declarations are fully typed under strict TypeScript, and tsconfig now enforces `verbatimModuleSyntax` plus `erasableSyntaxOnly`, so syntax the plugin host cannot run (enums, namespaces) and imports that break the erasable runtime fail the build instead of Orca. No behavior changes; tests stay at 130/130.
