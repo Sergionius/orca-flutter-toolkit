@@ -12,7 +12,7 @@ export function DevToolsTab({ t, workspaceId, openPage, loadWidgetTree, openFile
   const link = read(fallback); const running = read(session) !== null; const { extensions } = read(project); const tree = read(widgetTree)?.workspaceId === workspaceId ? read(widgetTree) : null
   const pages = SHARED_DEVTOOLS_PAGES.map((page) => ({ ...page, icon: page.icon as IconName, needsSession: page.id === 'inspector' || page.id === 'logging' }))
   return <Stack gap="xs">
-    <Row justify="between"><Heading>DevTools</Heading><IconButton icon="open-external" label={t('Open DevTools in the browser')} onPress={() => openPage('')} /></Row>
+    <Row justify="end"><IconButton icon="open-external" label={t('Open DevTools in the browser')} onPress={() => openPage('')} /></Row>
     {link ? <Stack gap="xs"><Text muted>{link.message}</Text><Button icon="open-external" onPress={() => void guarded(async () => { const { opened } = await shell.openExternal(link.externalUrl); if (opened && read(fallback)?.externalUrl === link.externalUrl) set(fallback, null); return null })}>{t('Open in browser')}</Button></Stack> : null}
     <Grid columns={2} gap="xs">{[0, 1].map((column) => <List key={column} label={column === 0 ? t('DevTools pages') : t('More DevTools pages')}>
       {pages.filter((_, i) => i % 2 === column).map((page) => <ListItem key={page.id} icon={page.icon} title={page.title} disabled={page.needsSession && !running} onPress={() => openPage(page.id)} />)}

@@ -3,9 +3,15 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, realpathSync, unlinkSync }
 import { createConnection, createServer } from 'node:net'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { hideLogLinks } from '../../domain/run/machine-state.ts'
 import type { ManagedRun } from '../../application/run/ports.ts'
+import type { AgentLogReadRequest, AgentLogReadResponse, RunLogLevel } from '../../contracts/run-logs.ts'
 
 export type AgentRun = ManagedRun
+const LEGACY_COMMAND_LIMIT = 32
+const STRUCTURED_REQUEST_LIMIT = 4 * 1024
+const MAX_LOG_PAGE = 100
+const LEVELS: readonly RunLogLevel[] = ['info', 'warning', 'error']
 
 export function projectRoot(cwd: string): string {
   let dir = realpathSync(cwd)
@@ -26,10 +32,75 @@ function endpoint(root: string, home: string, create: boolean): string {
   return path
 }
 
-export async function agentCommand(run: AgentRun, action: string): Promise<Record<string, unknown>> {
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function integer(value: unknown, name: string, minimum = 0): number | undefined {
+  if (value == null) return undefined
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < minimum) throw new Error(`Invalid ${name}.`)
+  return value
+}
+
+function validateLogRequest(value: unknown): AgentLogReadRequest {
+  if (!isRecord(value) || value.version !== 1 || value.operation !== 'read_logs') throw new Error('Unsupported Agent Bridge log protocol.')
+  const level = value.level
+  if (level != null && !LEVELS.includes(level as RunLogLevel)) throw new Error('Invalid log level.')
+  const text = value.text
+  if (text != null && (typeof text !== 'string' || text.length > 512)) throw new Error('Invalid log text filter.')
+  const limit = integer(value.limit, 'log limit', 1) ?? 60
+  if (limit > MAX_LOG_PAGE) throw new Error(`Log limit must be between 1 and ${MAX_LOG_PAGE}.`)
+  return {
+    version: 1,
+    operation: 'read_logs',
+    limit,
+    cursor: integer(value.cursor, 'log cursor'),
+    untilId: integer(value.untilId, 'log snapshot boundary'),
+    level: level as RunLogLevel | undefined,
+    since: integer(value.since, 'log start time'),
+    until: integer(value.until, 'log end time'),
+    text: text as string | undefined
+  }
+}
+
+function readLogs(run: AgentRun, request: AgentLogReadRequest): AgentLogReadResponse {
+  const bounds = run.history.bounds()
+  const snapshotLastId = request.untilId ?? bounds.lastId
+  if (snapshotLastId != null && (bounds.lastId != null && snapshotLastId > bounds.lastId)) throw new Error('Invalid log snapshot boundary.')
+  const start = request.cursor ?? 0
+  const records = run.history.records
+  const result = []
+  let cursor = start
+  let hasMore = false
+  const latestOnly = request.cursor == null
+  for (const record of records) {
+    if (record.id <= start) continue
+    if (snapshotLastId != null && record.id > snapshotLastId) break
+    cursor = record.id
+    const message = hideLogLinks(record.message)
+    const matches = (!request.level || record.level === request.level) &&
+      (request.since == null || record.timestamp >= request.since) &&
+      (request.until == null || record.timestamp <= request.until) &&
+      (!request.text || message.toLocaleLowerCase().includes(request.text.toLocaleLowerCase()))
+    if (matches) {
+      if (latestOnly) {
+        result.push({ ...record, message })
+        if (result.length > (request.limit ?? 60)) result.shift()
+      } else {
+        if (result.length >= (request.limit ?? 60)) { hasMore = true; break }
+        result.push({ ...record, message })
+      }
+    }
+  }
+  if (latestOnly) cursor = snapshotLastId ?? cursor
+  return { historyId: run.history.id, ...bounds, cursor, snapshotLastId, records: result, hasMore }
+}
+
+export async function agentCommand(run: AgentRun, action: string | AgentLogReadRequest): Promise<Record<string, unknown>> {
   if (run.done) throw new Error('Flutter session ended.')
+  if (typeof action !== 'string') return readLogs(run, validateLogRequest(action))
   if (action === 'status') return { state: run.state, device: run.device, mode: run.mode, progress: run.progress, error: run.error }
-  if (action === 'logs') return { logs: run.logs.slice(-60) }
+  if (action === 'logs') return { logs: run.logs.slice(-60).map(hideLogLinks) }
   if (action !== 'reload' && action !== 'restart') throw new Error('Unsupported Flutter action.')
   const message = await run.restart(action === 'restart', 'manual')
   return { message, performedMode: action }
@@ -59,12 +130,22 @@ export async function serveAgent(run: AgentRun, home: string = homedir()): Promi
     let input = ''
     const read = (chunk: string | Buffer) => {
       input += chunk
-      if (input.length > 32) return socket.destroy()
+      const structured = input.trimStart().startsWith('{')
+      const limit = structured ? STRUCTURED_REQUEST_LIMIT : LEGACY_COMMAND_LIMIT
+      if (Buffer.byteLength(input) > limit) return socket.destroy()
       if (!input.includes('\n')) return
       socket.off('data', read)
       socket.setTimeout(95000)
       const send = (payload: Record<string, unknown>) => socket.end(JSON.stringify(payload) + '\n')
-      agentCommand(run, input.trim()).then((value) => send({ ok: true, ...value }), (error: Error) => send({ ok: false, error: error.message }))
+      let action: string | AgentLogReadRequest
+      try {
+        const line = input.trim()
+        action = line.startsWith('{') ? validateLogRequest(JSON.parse(line)) : line
+      } catch (error) {
+        send({ ok: false, error: error instanceof Error ? error.message : 'Invalid Agent Bridge request.' })
+        return
+      }
+      agentCommand(run, action).then((value) => send({ ok: true, ...value }), (error: Error) => send({ ok: false, error: error.message }))
     }
     socket.on('data', read)
   })

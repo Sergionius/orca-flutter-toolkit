@@ -48,6 +48,128 @@ test('panel remount keeps extracted reactive state and setup subscriptions witho
   } finally { second.unmount() }
 })
 
+test('Logs loads all 2000 messages and Run previews 200 with a shared clear action', async () => {
+  const history = { historyId: 'run-id', count: 0, firstId: null, lastId: null, evicted: 0, clearRevision: 0, records: [] }
+  let messages: string[] = []
+  const { host, calls } = hostWith({
+    'flutter.openLogEditor': () => ({ message: null }),
+    'flutter.runLogs': (input: { afterId: number; limit: number }) => {
+      assert.deepEqual(input, JSON.parse(JSON.stringify(input)))
+      const { afterId, limit } = input
+      const records = messages.slice(afterId, afterId + limit).map((message, i) => ({ id: afterId + i + 1, timestamp: 1000, level: 'info', message }))
+      return { ...history, records, count: messages.length, firstId: messages.length ? 1 : null, lastId: messages.length || null,
+        matchingCount: messages.length, pageFirstId: records[0]?.id ?? null, pageLastId: records.at(-1)?.id ?? null, hasPrevious: !!afterId, hasNext: afterId + limit < messages.length }
+    },
+    'flutter.clearRunLogs': () => ({ ...snapshot, logs: [], logHistory: { ...history, clearRevision: 1 } })
+  })
+  const ui = await mount(panel, { host })
+  try {
+    await ui.emit('workspace.changed', { context })
+    await ui.post('flutter.state', { ...snapshot, logHistory: history })
+    await ui.select({ type: 'Tabs', label: 'Flutter areas' }, 'logs')
+    assert.deepEqual(calls.find(c => c.name === 'flutter.runLogs')?.input, { workspaceId: 'app', packageName: '.', runId: 'run-id', limit: 100, afterId: 0 })
+    messages = Array.from({ length: 2000 }, (_, i) => `message-${i}`)
+    const updated = { ...snapshot, logs: messages.slice(-200), logHistory: { ...history, firstId: 1, lastId: messages.length, count: messages.length } }
+    await ui.post('flutter.state', updated)
+    await ui.settled()
+    assert.deepEqual(ui.errors, [])
+    assert.ok(ui.find({ text: /message-0$/ }))
+    assert.ok(ui.find({ text: /message-1999$/ }))
+    assert.equal(ui.find({ type: 'Button', text: 'Earlier' }), null)
+    assert.equal(ui.find({ type: 'Button', text: 'Latest' }), null)
+    assert.equal(ui.find({ type: 'Badge', text: 'Error' }), null)
+    await ui.select({ type: 'Tabs', label: 'Flutter areas' }, 'run')
+    assert.equal(ui.find({ type: 'CodeView' })?.props.code, messages.slice(-200).join('\n'))
+    assert.equal(ui.find({ type: 'CodeView' })?.props.label, undefined)
+    await ui.press({ type: 'IconButton', label: 'Open logs in editor' })
+    await ui.press({ type: 'Button', text: 'Open Logs' })
+    await ui.press({ type: 'IconButton', label: 'Open logs in editor' })
+    assert.deepEqual(calls.filter(c => c.name === 'flutter.openLogEditor').map(c => c.input), Array(2).fill({ workspaceId: 'app', packageName: '.', runId: 'run-id' }))
+    assert.ok(ui.find({ text: /message-1999$/ }))
+    await ui.select({ type: 'Tabs', label: 'Flutter areas' }, 'run')
+    await ui.press({ type: 'IconButton', label: 'Clear application logs' })
+    assert.equal(ui.find({ type: 'CodeView' }), null)
+    assert.equal(calls.filter(c => c.name === 'flutter.clearRunLogs').length, 1)
+    assert.deepEqual(calls.find(c => c.name === 'flutter.clearRunLogs')?.input, { workspaceId: 'app', packageName: '.', runId: 'run-id' })
+    assert.deepEqual(ui.errors, [])
+  } finally { ui.unmount() }
+})
+
+test('Logs clears in one click and continues receiving new messages', async () => {
+  const history = { historyId: 'live', count: 1, firstId: 1, lastId: 1, evicted: 0, clearRevision: 0, records: [] }
+  let id = 1
+  const { host, calls } = hostWith({
+    'flutter.runLogs': () => ({ ...history, firstId: id, lastId: id, clearRevision: id - 1,
+      records: [{ id, timestamp: 1000, level: 'info', message: `entry-${id}` }],
+      matchingCount: 1, pageFirstId: id, pageLastId: id, hasPrevious: false, hasNext: false }),
+    'flutter.clearRunLogs': () => ({ ...snapshot, logs: [], logHistory: { ...history, count: 0, firstId: null, lastId: null, clearRevision: 1 } })
+  })
+  const ui = await mount(panel, { host })
+  try {
+    await ui.emit('workspace.changed', { context })
+    await ui.post('flutter.state', { ...snapshot, logHistory: history })
+    await ui.select({ type: 'Tabs', label: 'Flutter areas' }, 'logs')
+    assert.ok(ui.find({ text: /entry-1$/ }))
+    await ui.press({ type: 'IconButton', label: 'Clear application logs' })
+    assert.equal(calls.filter(c => c.name === 'flutter.clearRunLogs').length, 1)
+    assert.equal(ui.find({ text: /entry-1$/ }), null)
+    id = 2
+    await ui.post('flutter.state', { ...snapshot, logHistory: { ...history, firstId: id, lastId: id, clearRevision: 1 } })
+    assert.ok(ui.find({ text: /entry-2$/ }))
+    assert.deepEqual(ui.errors, [])
+  } finally { ui.unmount() }
+})
+
+test('large Logs stays within Orca limits and exposes full messages on selection', async () => {
+  const history = { historyId: 'large', count: 2000, firstId: 1, lastId: 2000, evicted: 0, clearRevision: 0, records: [] }
+  const message = 'x'.repeat(990)
+  const { host } = hostWith({
+    'flutter.runLogs': ({ afterId }: { afterId: number }) => {
+      const records = Array.from({ length: 100 }, (_, i) => ({ id: afterId + i + 1, timestamp: 1000, level: 'info', message: `${message}-${afterId + i + 1}` }))
+      return { ...history, records, matchingCount: 2000, pageFirstId: afterId + 1, pageLastId: afterId + 100, hasPrevious: !!afterId, hasNext: afterId + 100 < 2000 }
+    }
+  })
+  const ui = await mount(panel, { host })
+  try {
+    await ui.emit('workspace.changed', { context })
+    await ui.post('flutter.state', { ...snapshot, logHistory: history, logs: Array(200).fill('a'.repeat(400)) })
+    await ui.settled()
+    assert.ok(ui.find({ type: 'CodeView' }), JSON.stringify([ui.errors, ui.warnings, ui.summary().slice(0, 25)]))
+    await ui.select({ type: 'Tabs', label: 'Flutter areas' }, 'logs')
+    await ui.settled()
+    assert.deepEqual(ui.errors, [])
+    assert.equal(ui.rowsOf({ type: 'Table' }).length, 2000)
+    await ui.selectRows({ type: 'Table' }, ['2000'])
+    assert.equal(ui.find({ type: 'CodeView' })?.props.code, `${message}-2000`)
+    assert.deepEqual(ui.errors, [])
+  } finally { ui.unmount() }
+})
+
+test('Tools exposes Pub Get and Clean only when expanded, without opening Project', async () => {
+  const { host, calls } = hostWith({ 'flutter.do': () => ({ message: null }) })
+  const ui = await mount(panel, { host })
+  try {
+    await ui.emit('workspace.changed', { context })
+    assert.equal(ui.find({ type: 'Button', text: 'Pub Get' }), null)
+    assert.equal(ui.find({ type: 'Button', text: 'Clean' }), null)
+    await ui.toggle({ type: 'Collapsible', label: 'Tools' })
+    await ui.press({ type: 'Button', text: 'Pub Get' })
+    await ui.press({ type: 'Button', text: 'Clean' })
+    assert.deepEqual(calls.filter(({ name }) => name === 'flutter.do').map(({ input }) => input), [
+      { id: 'pubGet', workspaceId: 'app' }, { id: 'clean', workspaceId: 'app' }
+    ])
+    await ui.post('flutter.state', { ...snapshot, build: { state: 'building', target: 'apk', mode: 'debug', logs: [], directory: null } })
+    assert.equal(ui.find({ type: 'Button', text: 'Clean' })?.props.disabled, true)
+    await ui.toggle({ type: 'Collapsible', label: 'Project' })
+    assert.equal(ui.find({ type: 'ListItem', label: 'Clean' }), null)
+    assert.equal(ui.find({ type: 'ListItem', label: 'Pub Get' }), null)
+    assert.ok(ui.find({ type: 'ListItem', label: 'Clean (all)' }))
+    await ui.toggle({ type: 'Collapsible', label: 'Tools' })
+    assert.deepEqual(ui.errors, [])
+    assert.deepEqual(ui.warnings, [])
+  } finally { ui.unmount() }
+})
+
 test('panel keeps the run controls above tabs and only draws the selected tab', async () => {
   let current = snapshot
   let scans = 0
@@ -131,10 +253,12 @@ test('build tab sends the chosen artifact and cancels; other tabs stay reachable
     await ui.post('flutter.state', { ...snapshot, build: { state: 'cancelling', target: 'aab', mode: 'release', logs: ['Running Gradle'], directory: null } })
     assert.ok(ui.find({ type: 'Badge', text: 'Cancelling' }))
     assert.deepEqual(calls.find((call) => call.name === 'flutter.cancelBuild'), { name: 'flutter.cancelBuild', input: { workspaceId: 'app' } }, JSON.stringify({ calls, summary: ui.summary(), tree: ui.tree() }))
-    await ui.select({ type: 'Tabs', label: 'More areas' }, 'devtools')
+    await ui.select({ type: 'Tabs', label: 'Flutter areas' }, 'run')
+    await ui.toggle({ type: 'Collapsible', label: 'DevTools' })
     assert.equal(ui.find({ text: 'Running Gradle' }), null)
     assert.ok(ui.find({ type: 'ListItem', label: 'Flutter Inspector' })?.props.disabled)
-    await ui.select({ type: 'Tabs', label: 'More areas' }, 'tools')
+    await ui.toggle({ type: 'Collapsible', label: 'DevTools' })
+    await ui.toggle({ type: 'Collapsible', label: 'Tools' })
     assert.equal(ui.find({ type: 'ListItem', label: 'Flutter Doctor' }), null, 'the SDK group starts collapsed')
     await ui.toggle({ type: 'Collapsible', label: 'SDK' })
     assert.ok(ui.find({ type: 'ListItem', label: 'Flutter Doctor' }))
@@ -229,7 +353,7 @@ test('native error snapshots are opt-in, filterable and cleared without exportin
   const ui = await mount(panel, { host })
   try {
     await ui.emit('workspace.changed', { context })
-    await ui.select({ type: 'Tabs', label: 'More areas' }, 'tools')
+    await ui.toggle({ type: 'Collapsible', label: 'Tools' })
     await ui.toggle({ type: 'Collapsible', label: 'Native logs' })
     assert.equal(calls.some((call) => call.name === 'flutter.deviceLogs'), false)
     await ui.press({ type: 'Button', text: 'Read native errors' })
@@ -244,7 +368,7 @@ test('ARB audit runs on demand and shows missing keys in Tools', async () => {
   const ui = await mount(panel, { host })
   try {
     await ui.emit('workspace.changed', { context })
-    await ui.select({ type: 'Tabs', label: 'More areas' }, 'tools')
+    await ui.toggle({ type: 'Collapsible', label: 'Tools' })
     await ui.toggle({ type: 'Collapsible', label: 'Localizations' })
     await ui.press({ type: 'Button', text: 'Audit ARB files' })
     await ui.settled()
@@ -595,7 +719,7 @@ test('the widget tree loads from the running app and opens a node source', async
   const ui = await mount(panel, { host })
   try {
     await ui.emit('workspace.changed', { context })
-    await ui.select({ type: 'Tabs', label: 'More areas' }, 'devtools')
+    await ui.toggle({ type: 'Collapsible', label: 'DevTools' })
     await ui.toggle({ type: 'Collapsible', label: 'Widget tree' })
     assert.equal(ui.find({ type: 'Button', text: 'Load widget tree' })?.props.disabled, true, 'nothing is running yet')
     await ui.post('flutter.state', { ...snapshot, state: 'running', session: { title: 'Run', device: 'iPhone', mode: 'debug', canReload: true } })
@@ -629,7 +753,7 @@ test('the native log stream shows bounded live lines and stops on demand', async
   try {
     await ui.emit('workspace.changed', { context })
     await ui.post('flutter.state', { ...snapshot, device: { id: 'emulator-5554', name: 'Android Emulator' } })
-    await ui.select({ type: 'Tabs', label: 'More areas' }, 'tools')
+    await ui.toggle({ type: 'Collapsible', label: 'Tools' })
     await ui.toggle({ type: 'Collapsible', label: 'Native logs' })
     await ui.press({ type: 'Button', text: 'Stream native errors' })
     assert.deepEqual(calls.find((call) => call.name === 'flutter.startLogStream')?.input, { workspaceId: 'app', id: 'emulator-5554' })

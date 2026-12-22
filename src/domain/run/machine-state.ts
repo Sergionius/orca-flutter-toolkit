@@ -17,7 +17,28 @@ export type MachineEvent =
   | { kind: 'app.stop'; error: string }
   | { kind: 'ignore' }
 
-const strip = (value: unknown) => String(value ?? '').replace(/\x1b\[[0-9;]*m/g, '').replace(/(?:wss?|https?):\/\/\S+/g, '[link]').trim().slice(0, 1000)
+const plainText = (value: unknown) => String(value ?? '').replace(/\x1b\[[0-9;]*m/g, '').trim()
+export const hideLogLinks = (text: string) => text.replace(/(?:wss?|https?):\/\/\S+/gi, '[link]')
+const strip = (value: unknown) => hideLogLinks(plainText(value)).slice(0, 1000)
+
+// Keep application endpoints readable locally, without exposing debugger credentials.
+export function cleanApplicationLog(value: unknown, vmService?: string): string {
+  const text = plainText(value)
+  if (/\b(?:dart vm service|observatory|flutter devtools|dart tooling daemon)\b/i.test(text)) return hideLogLinks(text)
+  return text.replace(/(?:wss?|https?):\/\/[^\s"'<>]+/gi, raw => {
+    try {
+      const url = new URL(raw)
+      if (url.protocol.startsWith('ws') || (vmService && url.host === new URL(vmService).host)) return '[link]'
+      if (/^(?:localhost|127\.[\d.]+|\[::1\])$/i.test(url.hostname) && /^\/[\w-]+(?:=|%3d)+(?:\/|$)/i.test(url.pathname)) return '[link]'
+      // Preserve the original query encoding, order and repeated keys.
+      return raw.replace(/^(https?:\/\/)[^/?#]*@/i, '$1[redacted]@')
+        .replace(/([?&#;])([^?&#;=]+)=([^&#;]*)/g, (pair, sep, key) => {
+          const name = decodeURIComponent(key).replace(/[-_]/g, '')
+          return /(?:token|secret|password|passwd|apikey|authorization|signature|sessionid)$|^(?:key|code|sig|auth|session)$/i.test(name) ? `${sep}${key}=[redacted]` : pair
+        })
+    } catch { return '[link]' }
+  })
+}
 
 export function interpretMachineMessage(message: MachineMessage, appId: string | null): MachineEvent {
   const params = message.params ?? {}

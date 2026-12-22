@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.6.0
+
+- **Compact panel**: Run, Build, Tests and Logs share one tab row; Emulators and platforms, DevTools and Tools collapse independently; Pub Get and Clean live at the top of Tools; expanded sections get frames and spacing.
+- **Application log history**: one structured shared history per run — up to 2,000 messages or 2 MiB with levels and timestamps. Run output previews the newest 200 entries; Logs shows the whole retained history without manual pagination and clears in one click while new messages keep arriving.
+- **Flutter Logs editor**: a full-width custom editor (↗ in Run output and Logs) with live history, pause and follow, search with `Cmd/Ctrl+F` and `Esc`, select-all, level filters, JSON formatting, links, copy and clear. The `.dart_tool` marker file holds only a workspace fingerprint, never log content.
+- **Agent diagnostics**: `flutter-toolkit logs` gained `--tail`, `--level`, `--since` and `--follow` with JSON/NDJSON output; `refresh` picks hot reload or restart from the changed files. Local application logs keep HTTP(S) URLs with credentials masked; agent replies replace links with `[link]` and never include native device logs.
+- **Listing**: refreshed English README, a new cover and a gallery of six screenshots with captions in the plugin manifest.
+
 ## 1.5.0
 
 - **DevTools lifecycle**: reuse one tooling session and Widget Preview for concurrent requests, stop their resources on workspace or package changes, cancel pending startup on disposal, and retain process IDs until exit is confirmed. Reopen tooling after its DTD connection closes without reusing stale Editor callbacks.

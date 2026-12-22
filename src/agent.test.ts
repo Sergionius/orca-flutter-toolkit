@@ -5,7 +5,9 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { promisify } from 'node:util'
 import { refreshMode, watchRefreshRequests } from './adapters/agent/refresh.ts'
+import { createRunLogHistory } from './domain/run/logs.ts'
 import { requestAgent } from './adapters/agent/client.ts'
+import { followLogs, parseLogsArguments } from './adapters/agent/logs.ts'
 import { serveAgent } from './adapters/agent/server.ts'
 
 const exec = promisify(execFile)
@@ -31,17 +33,55 @@ test('real Unix socket and CLI isolate packages, return confirmations, reject un
     const root = join(home, name)
     mkdirSync(join(root, 'lib'), { recursive: true })
     writeFileSync(join(root, 'pubspec.yaml'), 'name: test')
-    const run = { root, state: 'running', device: name, logs: ['line'], closed, restart: async (full) => { calls.push([name, full]); return 'confirmed' } }
+    const history = createRunLogHistory(`test-${name}`)
+    history.add('line https://example.test/hidden')
+    const run = { root, state: 'running', mode: 'debug', progress: '', error: '', title: 'Run', deviceId: name, device: name, appId: null, started: true, supportsRestart: true, done: false, links: {}, history, get logs() { return history.logs }, closed, restart: async (full) => { calls.push([name, full]); return 'confirmed' }, stop: async () => {}, signal: () => {} }
     await serveAgent(run, home)
     await assert.rejects(serveAgent(run, home), /Another worker/)
     assert.equal((await cli(join(root, 'lib'), 'status')).device, name)
-    assert.deepEqual((await cli(root, 'logs')).logs, ['line'])
+    assert.deepEqual((await cli(root, 'logs')).logs, ['line [link]'])
+    assert.equal((await cli(root, 'logs', '--tail', '1')).records[0].message, 'line [link]')
+    assert.equal(history.records[0].message, 'line https://example.test/hidden')
+    history.add('Warning: slow', 'warning', 100)
+    history.add('Error: failed', 'error', 200)
+    const structured = await requestAgent(root, { version: 1, operation: 'read_logs', limit: 2 }, home) as { ok: boolean; records: { message: string }[]; cursor: number; historyId: string }
+    assert.equal(structured.ok, true)
+    assert.deepEqual(structured.records.map((record) => record.message), ['Warning: slow', 'Error: failed'])
+    assert.equal(structured.cursor, 3)
+    assert.equal(structured.historyId, 'test-' + name)
+    const filtered = await requestAgent(root, { version: 1, operation: 'read_logs', cursor: 0, level: 'error', untilId: structured.cursor }, home) as { records: { message: string }[]; cursor: number }
+    assert.deepEqual(filtered.records.map((record) => record.message), ['Error: failed'])
+    assert.equal(filtered.cursor, structured.cursor)
+    const noMatch = await requestAgent(root, { version: 1, operation: 'read_logs', cursor: 0, untilId: structured.cursor, text: 'not present' }, home) as { records: unknown[]; cursor: number }
+    assert.deepEqual(noMatch.records, [])
+    assert.equal(noMatch.cursor, structured.cursor)
+    assert.match((await requestAgent(root, { version: 2 as 1, operation: 'read_logs' }, home) as { error: string }).error, /Unsupported Agent Bridge log protocol/)
+    assert.match((await requestAgent(root, { version: 1, operation: 'read_logs', limit: 101 }, home) as { error: string }).error, /between 1 and 100/)
     assert.equal((await requestAgent(root, 'stop', home)).ok, false)
+    const recent = history.add('recent duplicate', 'info', Date.now())
+    const tail = await cli(root, 'logs', '--tail', '1')
+    assert.deepEqual(tail.records.map((record) => record.message), [recent.message])
+    assert.deepEqual((await cli(root, 'logs', '--level', 'warning')).records.map((record) => record.message), ['Warning: slow'])
+    assert.deepEqual((await cli(root, 'logs', '--since', '1d')).records.map((record) => record.message), ['line [link]', 'recent duplicate'])
+    assert.throws(() => parseLogsArguments(['--tail', '0'], root), /1 to 2000/)
+    assert.throws(() => parseLogsArguments(['--level', 'verbose'], root), /info, warning, or error/)
   }
   assert.equal((await cli(join(home, 'a'), 'refresh', 'lib/ui.dart')).performedMode, 'reload')
   assert.equal((await cli(join(home, 'b'), 'restart')).performedMode, 'restart')
   assert.deepEqual(calls, [['a', false], ['b', true]])
-  finish()
+  const followIds: number[] = []
+  let doneReason = ''
+  await new Promise<void>((resolve) => {
+    followLogs({ project: join(home, 'a'), json: false, follow: true }, (event) => {
+      if (event.type === 'data') followIds.push(event.record.id)
+      if (event.type === 'done') { doneReason = event.reason; resolve() }
+      return true
+    })
+    finish()
+  })
+  assert.equal(new Set(followIds).size, followIds.length)
+  assert.match(doneReason, /No managed Flutter session|ended|observation stopped/)
+  await new Promise((resolve) => setImmediate(resolve))
   await new Promise((resolve) => setImmediate(resolve))
   assert.equal((await requestAgent(join(home, 'a'), 'status', home)).code, 'no_session')
 })

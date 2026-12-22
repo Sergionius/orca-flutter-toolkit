@@ -2,10 +2,12 @@
 import {
   Badge, Button, Callout, Checkbox, CodeView, Input, Link, Select, shell, Collapsible, Heading, IconButton, List, ListItem, Row, Stack, Tab, Tabs, Text, Textarea, Tree, env, plugin as orcaPlugin, on, read, set, type TreeItem
 } from 'orca'
-import { status, progress, runError, logLines, mode, build, canRerun, session, logStream, applySessionSnapshot, resetSessionState } from './presentation/panel/state/session.ts'
+import { status, progress, runError, logLines, logHistory, mode, build, canRerun, session, logStream, applySessionSnapshot, resetSessionState } from './presentation/panel/state/session.ts'
 import { packages, projectNames, activePackage, devices, emulators, selected, project, configuration, configs, resetWorkspaceState, applyWorkspaceSnapshot, workspace, requests } from './presentation/panel/state/workspace.ts'
 import { language as lang } from './presentation/panel/state/settings.ts'
 import { tab } from './presentation/panel/state/navigation.ts'
+import { createRunLogActions } from './presentation/panel/actions/run-logs.ts'
+import { LogsTab } from './presentation/panel/tabs/LogsTab.tsx'
 import { pending, result, fallback, resetOperationsState } from './presentation/panel/state/operations.ts'
 import { loadPanelSettings } from './presentation/panel/actions/settings.ts'
 import { createCommandActions } from './presentation/panel/actions/commands.ts'
@@ -88,6 +90,7 @@ const configurationActions = createConfigurationActions(rpc, workspace.get, guar
 const runActions = createRunActions(rpc, workspace.get, guarded, configurationActions.refresh, deviceActions.refreshDevices)
 const testingActions = createTestingActions(rpc, workspace.get, requests.get, guarded, fail)
 const resetPanelState = () => {
+  runLogsActions.reset()
   resetWorkspaceState(); resetSessionState(); set(mode, ''); resetBuildState(); set(build, null); resetOperationsState(); resetConfigurationState(); resetDeviceState()
   resetToolsState(); resetDevToolsState(); resetTestingState(); resetPackageState(); resetProblemsState()
 }
@@ -112,6 +115,7 @@ const packageActions = createPackageActions(rpc, workspace.get, requests.get, gu
 const devToolsActions = createDevToolsActions(rpc, requests.get, workspace.get, guarded)
 const toolsActions = createToolsActions(rpc, requests.get, workspace.get, () => read(selected), guarded)
 const problemActions = createProblemActions(rpc, requests.get, guarded, (text, vars) => panelText(read(lang), text, vars as Record<string, string | number | boolean | null | undefined>), async (file) => { await openProblem(file) })
+const runLogsActions = createRunLogActions(rpc, workspace.get, () => read(activePackage), requests.get)
 const loadBuildOptions = buildActions.loadBuildOptions
 const loadSigning = buildActions.loadSigning
 const loadPackages = packageActions.loadPackages
@@ -123,7 +127,11 @@ export function setup(ctx: { subscriptions: unknown[] }): void {
   workspace.set(null)
   requests.next()
   void loadSettings()
-  ctx.subscriptions.push(plugin.on('flutter.state', (payload) => apply(payload as Snapshot)))
+  ctx.subscriptions.push(plugin.on('flutter.state', (payload) => {
+    const snapshot = payload as Snapshot
+    apply(snapshot)
+    if (snapshot.workspaceId === workspace.get()) runLogsActions.observe()
+  }))
   ctx.subscriptions.push(on('workspace.changed', ({ context }) => {
     const id = context?.workspaceId ?? null
     if (id === workspace.get() && id !== null) return
@@ -140,7 +148,12 @@ export default function Panel() {
   const roots = read(packages)
   const area = read(tab)
   const side = area === 'problems' || area === 'settings' || area === 'packages' ? area : null
-  const changeTab = (v: string) => { set(tab, v); if (v === 'build') { void loadSigning(read(buildKind)); void loadBuildOptions() } }
+  const openLogEditor = () => void guarded(async () => {
+    const runId = read(logHistory)?.historyId
+    const workspaceId = workspace.get()
+    if (runId && workspaceId) await rpc.request('flutter.openLogEditor', { workspaceId, packageName: read(activePackage), runId })
+  })
+  const changeTab = (v: string) => { set(tab, v); if (v === 'build') { void loadSigning(read(buildKind)); void loadBuildOptions() }; if (v === 'logs') runLogsActions.open() }
   if (!roots) return <Text muted>{t('Checking for Flutter projects…')}</Text>
   if (!roots.length) return (
     <Stack gap="sm">
@@ -162,18 +175,12 @@ export default function Panel() {
         </Row>
       ) : null}
       {side === 'problems' ? <ProblemsTab t={t} actions={problemActions} run={act} /> : side === 'settings' ? <SettingsTab t={t} guarded={guarded} /> : side === 'packages' ? <PanelPackagesView t={t} actions={packageActions} /> : (
-        /* Two short rows instead of one long strip: five tabs in Russian did not fit the narrow sidebar. */
-        <Stack gap="none">
-        <Tabs label={t('Flutter areas')} value={['run', 'build', 'tests'].includes(area) ? area : ''} onChange={changeTab}>
-          <Tab value="run" label={t('Run')}><PanelRunTab configActions={configurationActions} t={t} act={act} selectConfiguration={(name) => { set(mode, ''); void selecting(() => runActions.pickConfiguration(name)) }} selectDevice={(id) => void selecting(() => runActions.pickDevice(id))} openEditor={(name, entry) => openConfigurationEditor(name, entry, formFromEntry, read(launchText), requests.get())} devices={{ t, guarded, enablePlatform: projectActions.enablePlatform, launchEmulator: (id) => void deviceActions.launchEmulator(id), loadImages: deviceActions.loadImages, prepareAvd: deviceActions.prepareAvd, setGps: deviceActions.setGps }} /></Tab>
+        <Tabs label={t('Flutter areas')} value={['run', 'build', 'tests', 'logs'].includes(area) ? area : ''} onChange={changeTab}>
+          <Tab value="run" label={t('Run')}><PanelRunTab configActions={configurationActions} t={t} act={act} selectConfiguration={(name) => { set(mode, ''); void selecting(() => runActions.pickConfiguration(name)) }} selectDevice={(id) => void selecting(() => runActions.pickDevice(id))} openLogs={() => changeTab('logs')} openLogEditor={openLogEditor} clearLogs={runLogsActions.clear} openEditor={(name, entry) => openConfigurationEditor(name, entry, formFromEntry, read(launchText), requests.get())} devices={{ t, guarded, enablePlatform: projectActions.enablePlatform, launchEmulator: (id) => void deviceActions.launchEmulator(id), loadImages: deviceActions.loadImages, prepareAvd: deviceActions.prepareAvd, setGps: deviceActions.setGps }} devTools={<DevToolsTab t={t} workspaceId={workspace.get()} openPage={(page) => page ? openDevTools(page) : act('openDevTools')} loadWidgetTree={devToolsActions.loadWidgetTree} openFile={(file) => void openProblem(file)} guarded={guarded} />} tools={<ToolsTab t={t} run={act} packageActions={packageActions} loadSdkInfo={loadSdkInfo(rpc, requests.get, workspace.get, (value) => set(sdkInfoData, value), fail)} actions={toolsActions} workspaceId={workspace.get()} />} /></Tab>
           <Tab value="build" label={t('Build')}><PanelBuildTab t={t} actions={buildActions} /></Tab>
           <Tab value="tests" label={t('Tests')}><PanelTestsTab t={t} actions={testingActions} openFile={(file) => void openProblem(file)} /></Tab>
+          <Tab value="logs" label={t('Logs')}><LogsTab t={t} actions={runLogsActions} openLogEditor={openLogEditor} /></Tab>
         </Tabs>
-        <Tabs label={t('More areas')} value={['devtools', 'tools'].includes(area) ? area : ''} onChange={changeTab}>
-          <Tab value="devtools" label="DevTools"><DevToolsTab t={t} workspaceId={workspace.get()} openPage={(page) => page ? openDevTools(page) : act('openDevTools')} loadWidgetTree={devToolsActions.loadWidgetTree} openFile={(file) => void openProblem(file)} guarded={guarded} /></Tab>
-          <Tab value="tools" label={t('Tools')}><ToolsTab t={t} run={act} packageActions={packageActions} loadSdkInfo={loadSdkInfo(rpc, requests.get, workspace.get, (value) => set(sdkInfoData, value), fail)} actions={toolsActions} workspaceId={workspace.get()} /></Tab>
-        </Tabs>
-        </Stack>
       )}
     </Stack>
   )

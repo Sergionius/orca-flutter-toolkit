@@ -1,4 +1,5 @@
 import type { BuildSnapshot } from '../../contracts/build.ts'
+import type { RunLogHistorySnapshot } from '../../contracts/run-logs.ts'
 import type { SelectedDevice } from '../../contracts/devices.ts'
 import type { LogStreamSnapshot, SessionRunSnapshot, SessionSnapshot } from '../../contracts/session.ts'
 import type { TestSnapshot } from '../../contracts/testing.ts'
@@ -15,7 +16,10 @@ export type SnapshotRun = {
   supportsRestart: boolean
   done: boolean
   logs: string[]
+  logHistory: RunLogHistorySnapshot | null
 }
+
+const RUN_OUTPUT_LIMIT = 200
 
 export function projectManagedRun(run: ManagedRun | null): SnapshotRun | null {
   if (!run) return null
@@ -28,7 +32,12 @@ export function projectManagedRun(run: ManagedRun | null): SnapshotRun | null {
     mode: run.mode,
     supportsRestart: run.supportsRestart !== false,
     done: run.done,
-    logs: [...run.logs]
+    logs: run.history.latest(RUN_OUTPUT_LIMIT).map(record => record.message),
+    logHistory: {
+      historyId: run.history.id,
+      ...run.history.bounds(),
+      records: run.history.latest(5).map((record) => ({ ...record, message: record.message.slice(0, 400) }))
+    }
   }
 }
 
@@ -84,7 +93,8 @@ export function projectSessionSnapshot(sources: SnapshotSources): SessionSnapsho
     canRerun: sources.canRerun,
     tests: sources.tests,
     logStream: sources.logStream,
-    logs: output?.logs.slice(-25).map((line) => line.slice(0, 400)) ?? [],
+    logs: output?.logs.slice(-RUN_OUTPUT_LIMIT).map(line => line.length > 400 ? `${line.slice(0, 399)}…` : line) ?? [],
+    logHistory: output?.logHistory ?? null,
     session: active ? {
       title: active.title,
       device: active.device,

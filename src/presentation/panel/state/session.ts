@@ -5,6 +5,7 @@ export const status = atom('idle')
 export const progress = atom('')
 export const runError = atom('')
 export const logLines = atom<string[]>([])
+export const logHistory = atom<SessionSnapshot['logHistory']>(null)
 export const mode = atom('')
 export const build = atom<SessionSnapshot['build']>(null)
 export const canRerun = atom(false)
@@ -17,6 +18,7 @@ export function applySessionSnapshot(snapshot: SessionSnapshot, workspaceId: str
   set(progress, snapshot.progress ?? '')
   set(runError, snapshot.error ?? '')
   set(logLines, snapshot.logs ?? [])
+  set(logHistory, snapshot.logHistory ?? null)
   set(canRerun, snapshot.canRerun === true)
   set(session, snapshot.session ?? null)
   set(build, snapshot.build ?? null)
@@ -25,6 +27,6 @@ export function applySessionSnapshot(snapshot: SessionSnapshot, workspaceId: str
 }
 
 export function resetSessionState(): void {
-  set(status, 'idle'); set(progress, ''); set(runError, ''); set(logLines, [])
+  set(status, 'idle'); set(progress, ''); set(runError, ''); set(logLines, []); set(logHistory, null)
   set(build, null); set(canRerun, false); set(session, null); set(logStream, null)
 }

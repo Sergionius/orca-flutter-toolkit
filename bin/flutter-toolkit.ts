@@ -3,32 +3,105 @@ import { resolve } from 'node:path'
 import { projectRoot } from '../src/adapters/agent/server.ts'
 import { refreshMode } from '../src/adapters/agent/refresh.ts'
 import { requestAgent } from '../src/adapters/agent/client.ts'
+import { formatRecord, followLogs, parseLogsArguments, readAllLogs } from '../src/adapters/agent/logs.ts'
 
-const args = process.argv.slice(2)
-const json = args.includes('--json')
-if (json) args.splice(args.indexOf('--json'), 1)
+const input = process.argv.slice(2)
 const usage = `Usage: flutter-toolkit <status|logs|reload|restart|refresh> [files...] [--project <directory>] [--json]
-Run from the package or a subdirectory. refresh chooses a mode from changed files, e.g.
-  flutter-toolkit refresh lib/widgets/header.dart lib/models/user.dart`
 
-async function main() {
-  if (!args.length || args.includes('--help') || args.includes('-h')) return { ok: true, message: usage }
-  const index = args.indexOf('--project')
-  const dir = index < 0 ? process.cwd() : args.splice(index, 2)[1]
-  const action = args.shift()
-  if (!dir || !['status', 'logs', 'reload', 'restart', 'refresh'].includes(action) || (action === 'refresh') !== !!args.length) {
+Logs diagnostics:
+  flutter-toolkit logs [--tail N] [--level info|warning|error] [--since 5m]
+  flutter-toolkit logs --follow [--json]
+  flutter-toolkit logs --project /path/to/package --tail 200 --json
+
+Run from the package or a subdirectory. refresh chooses a mode from changed files.`
+
+type CliResult = { ok: boolean; code?: string; error?: string; [key: string]: unknown }
+
+const writeLine = async (line: string, error = false): Promise<boolean> => {
+  const stream = error ? process.stderr : process.stdout
+  if (stream.destroyed || stream.writableEnded) return false
+  return new Promise((resolve) => {
+    const done = (value: boolean) => { stream.off('drain', onDrain); stream.off('error', onError); resolve(value) }
+    const onDrain = () => done(true)
+    const onError = () => done(false)
+    stream.once('error', onError)
+    try {
+      if (stream.write(line + '\n')) done(true)
+      else stream.once('drain', onDrain)
+    } catch { done(false) }
+  })
+}
+
+async function runLogs(values: string[], cwd: string): Promise<CliResult> {
+  if (values.includes('--help') || values.includes('-h')) return { ok: true, message: usage }
+  let parsed
+  try {
+    parsed = parseLogsArguments(values, cwd)
+  } catch (error) {
+    return { ok: false, code: 'usage', error: error instanceof Error ? error.message : String(error) }
+  }
+  const project = projectRoot(parsed.project)
+  const options = { ...parsed, project, since: parsed.since == null ? undefined : Date.now() - parsed.since * 1000 }
+  if (options.follow) {
+    const controller = new AbortController()
+    const interrupt = () => controller.abort()
+    process.once('SIGINT', interrupt)
+    const result = await followLogs(options, async (event) => {
+      if (options.json) return writeLine(JSON.stringify(event))
+      if (event.type === 'data') return writeLine(formatRecord(event.record))
+      if (event.type === 'skip') return writeLine(`Warning: log history skipped ids ${event.fromId}-${event.toId}.`, true)
+      return writeLine(`Flutter log observation ended: ${event.reason}`, true)
+    }, controller.signal)
+    process.off('SIGINT', interrupt)
+    return { ok: true, reason: result.reason }
+  }
+  const hasExtendedOptions = values.some((value) => value !== '--json')
+  if (!hasExtendedOptions) {
+    const legacy = await requestAgent(project, 'logs') as CliResult
+    if (parsed.json) {
+      await writeLine(JSON.stringify(legacy))
+      return { ok: true, printed: true }
+    }
+    if (!legacy.ok) return legacy
+    if (Array.isArray(legacy.logs)) await writeLine(legacy.logs.join('\n'))
+    return { ok: true }
+  }
+  const response = await readAllLogs(options)
+  const result = { ...response, logs: response.records.map((record) => record.message) }
+  if (options.json) {
+    await writeLine(JSON.stringify({ ok: true, ...result }))
+    return { ok: true, printed: true }
+  }
+  for (const record of response.records) {
+    if (!await writeLine(formatRecord(record))) return { ok: true, reason: 'output closed' }
+  }
+  return { ok: true }
+}
+
+async function main(): Promise<CliResult> {
+  if (!input.length || input.includes('--help') || input.includes('-h')) return { ok: true, message: usage }
+  const values = [...input]
+  const action = values.shift()!
+  if (action === 'logs') return runLogs(values, process.cwd())
+
+  const json = values.includes('--json')
+  if (json) values.splice(values.indexOf('--json'), 1)
+  const index = values.indexOf('--project')
+  const dir = index < 0 ? process.cwd() : values.splice(index, 2)[1]
+  if (!dir || !['status', 'reload', 'restart', 'refresh'].includes(action) || (action === 'refresh') !== !!values.length) {
     return { ok: false, code: 'usage', error: usage }
   }
   const root = projectRoot(dir)
-  const mode = action === 'refresh' ? refreshMode(root, args.map((f) => resolve(dir, f))) : action
+  const mode = action === 'refresh' ? refreshMode(root, values.map((file) => resolve(dir, file))) : action
   if (!mode) return { ok: true, skipped: true, message: 'No app changes.' }
-  return requestAgent(root, mode)
+  return requestAgent(root, mode) as Promise<CliResult>
 }
 
-const result = await main().catch((e) => ({ ok: false, error: e.message }))
-if (json) console.log(JSON.stringify(result))
-else if (!result.ok) console.error(result.error)
-else if (result.logs) console.log(result.logs.join('\n'))
-else if (result.message) console.log(result.message)
-else console.log([result.state, result.mode, result.device, result.progress, result.error].filter(Boolean).join(' · '))
+const result = await main().catch((error: unknown) => ({ ok: false, error: error instanceof Error ? error.message : String(error) }))
+const jsonOutput = input.includes('--json')
+if (input[0] !== 'logs' && jsonOutput) await writeLine(JSON.stringify(result))
+else if (result.ok && result.message) await writeLine(String(result.message))
+else if (!result.ok && result.error) await writeLine(result.error, true)
+else if (result.ok && result.logs && input[0] !== 'logs') await writeLine((result.logs as string[]).join('\n'))
+else if (result.ok && input[0] !== 'logs' && !result.skipped) await writeLine([result.state, result.mode, result.device, result.progress, result.error].filter(Boolean).join(' · '))
 if (!result.ok) process.exitCode = result.code === 'usage' ? 2 : result.code === 'no_session' ? 3 : 6

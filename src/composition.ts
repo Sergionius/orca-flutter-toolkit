@@ -54,7 +54,8 @@ import { createApplicationLifecycle } from './application/session/lifecycle.ts'
 import { createProjectsService } from './application/projects/service.ts'
 import { createProjectAnalysis } from './application/projects/analysis.ts'
 import { openTerminal as openOrcaTerminal, openWorkspaceCommand } from './adapters/orca/terminal.ts'
-import { openEditorFile } from './adapters/orca/editor.ts'
+import { logEditorMarker, openEditorFile, prepareLogEditor } from './adapters/orca/editor.ts'
+import type { RunLogClearInput } from './contracts/run-logs.ts'
 import { analyzeDart } from './adapters/flutter/analyze.ts'
 import { openXcode, openAndroidStudio } from './adapters/node/external-ide.ts'
 import { createRunService, type RunServicePorts } from './application/run/service.ts'
@@ -150,7 +151,7 @@ export function createApplication(
     const workspaceId = workspaceManager.id
     return projectApplicationSnapshot({
       workspace: workspaceManager.snapshotState(),
-      run: runService?.output(workspaceId ?? '') ?? null,
+      run: runService?.output(workspaceId ?? '', workspaceManager.packageName()) ?? null,
       build: buildService?.snapshot(workspaceId) ?? null,
       canRerun: Boolean(runService?.lastKind(workspaceId ?? '')),
       tests: testingService?.snapshot(workspaceId) ?? null,
@@ -375,7 +376,8 @@ export function createApplication(
     onChange: () => {
       onChange()
       void devtoolsService?.syncTooling().catch(() => {})
-    }
+    },
+    copyToClipboard: (value) => copyToClipboard(value)
   }
   runService = createRunService(runPorts)
 
@@ -518,6 +520,25 @@ export function createApplication(
     screenshot: devtoolsService.screenshot,
     rerun,
     copyUri: devtoolsService.copyUri,
+    async openLogEditor(input: RunLogClearInput) {
+      const ws = await workspaceManager.focusedWorkspace()
+      const current = () => ws.id === input.workspaceId && workspaceManager.id === ws.id && packageName() === input.packageName && runService.output(ws.id, input.packageName)?.history.id === input.runId
+      if (!current() || !ws.path || !ws.workspaceRoot) throw new Error('Flutter session changed. Try again.')
+      const marker = logEditorMarker(ws.id, input.packageName)
+      const target = await prepareLogEditor(ws.workspaceRoot, ws.path, marker)
+      if (!current()) throw new Error('Flutter session changed. Try again.')
+      await openEditorFile(orca, ws.id, target.file, target.relativePath)
+    },
+    logEditorContext(marker: string) {
+      const workspaceId = workspaceManager.id
+      const name = packageName()
+      const history = workspaceId && marker === logEditorMarker(workspaceId, name) ? runService.output(workspaceId, name)?.history : null
+      const bounds = history?.bounds()
+      return { scope: history && workspaceId ? { workspaceId, packageName: name, runId: history.id } : null, clearRevision: bounds?.clearRevision ?? 0, lastId: bounds?.lastId ?? null }
+    },
+    runLogs: runService.runLogs,
+    clearRunLogs: async (input: RunLogClearInput) => { await runService.clearRunLogs(input); return snapshot() },
+    copyRunLogs: runService.copyRunLogs,
     allProjects: projectsService.allProjects,
     openInXcode: projectsService.openInXcode,
     openInAndroidStudio: projectsService.openInAndroidStudio,

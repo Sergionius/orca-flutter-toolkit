@@ -6,6 +6,19 @@ const record = (value: unknown): value is RecordInput => typeof value === 'objec
 const optionalString = (value: unknown): boolean => value === undefined || value === null || typeof value === 'string'
 const optionalBoolean = (value: unknown): boolean => value === undefined || typeof value === 'boolean'
 const hasString = (value: RecordInput, key: string): boolean => typeof value[key] === 'string'
+const runLogInput = (value: unknown, copy = false): boolean => {
+  if (!record(value) || !hasString(value, 'workspaceId') || !hasString(value, 'runId') || (value.packageName !== null && !optionalString(value.packageName))) return false
+  if (value.limit !== undefined && (typeof value.limit !== 'number' || !Number.isInteger(value.limit) || value.limit < 1 || value.limit > 100)) return false
+  for (const key of ['beforeId', 'afterId', 'fromId', 'toId']) if (value[key] !== undefined && (!Number.isInteger(value[key]) || (value[key] as number) < (key === 'afterId' ? 0 : 1))) return false
+  if (copy && (typeof value.fromId !== 'number' || typeof value.toId !== 'number' || value.fromId > value.toId)) return false
+  if (value.filter !== undefined) {
+    if (!record(value.filter)) return false
+    if (value.filter.level !== undefined && !['info', 'warning', 'error'].includes(String(value.filter.level))) return false
+    for (const key of ['text']) if (value.filter[key] !== undefined && typeof value.filter[key] !== 'string') return false
+    for (const key of ['since', 'until']) if (value.filter[key] !== undefined && (!Number.isFinite(value.filter[key]) || (value.filter[key] as number) < 0)) return false
+  }
+  return true
+}
 
 const inputChecks: Record<CommandName, (value: unknown) => boolean> = {
   'flutter.do': (v) => record(v) && hasString(v, 'id') && optionalString(v.workspaceId),
@@ -41,7 +54,12 @@ const inputChecks: Record<CommandName, (value: unknown) => boolean> = {
   'flutter.project': (v) => record(v) && (v.platformTypes === undefined || (Array.isArray(v.platformTypes) && v.platformTypes.every((p) => typeof p === 'string'))),
   'flutter.enablePlatform': (v) => record(v) && optionalString(v.platform),
   'flutter.analyze': (v) => record(v),
-  'flutter.openFile': (v) => record(v) && hasString(v, 'path')
+  'flutter.openFile': (v) => record(v) && hasString(v, 'path'),
+  'flutter.openLogEditor': (v) => runLogInput(v),
+  'flutter.logEditorContext': (v) => record(v) && typeof v.marker === 'string' && /^[a-f0-9]{64}$/.test(v.marker),
+  'flutter.runLogs': (v) => runLogInput(v),
+  'flutter.clearRunLogs': (v) => runLogInput(v),
+  'flutter.copyRunLogs': (v) => runLogInput(v, true)
 }
 
 export function assertCommandInput<K extends CommandName>(name: K, value: unknown): asserts value is CommandInput<K> {

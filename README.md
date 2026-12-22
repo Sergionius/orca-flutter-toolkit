@@ -1,166 +1,224 @@
 # Flutter Toolkit for Orca
 
-![Flutter Toolkit: run, reload and build in your workspace](assets/cover.webp)
+Run Flutter apps, inspect widgets, read live logs and build locally in [Orca](https://orca.dev). Each workspace owns its Flutter session, so you can switch branches in separate worktrees without stopping either app. No VS Code or AI account required.
 
-![The Flutter panel in Orca: a debug session running on an iOS simulator](docs/media/panel-run.png)
+![Flutter Toolkit for Orca — Run. Debug. Inspect. Build.](assets/cover.webp)
 
-Run Flutter apps in separate [Orca](https://orca.dev) workspaces, switch between them without losing a debug session, and see whether Flutter confirmed a reload or restart. Inspect apps with DevTools, [build locally](#local-build), or let a [local coding agent](#local-agents-macos-and-linux) request a refresh. No VS Code or AI account required.
-
-**Verification.** Tested on macOS: two managed app sessions, iOS Simulator and Android emulator runs with confirmed reload and restart, a physical iPhone run, local APK/App Bundle and Web builds, and emulator GPS commands. Windows and Linux builds, signed IPA export, and a successful macOS build on this Xcode installation are not verified; `flutter build macos --debug` failed with a conflicting deployment-target error in a temporary project.
-
-## What it does
-
-| Area | Features |
-| --- | --- |
-| Run | One managed `flutter run --machine` or `flutter attach --machine` process per local workspace. Switching workspaces changes the controls without stopping the other apps. Recent output and build progress appear in the panel. |
-| Hot reload | Reload and restart use the running app ID and wait for a successful `app.restart` result. Stop waits for process exit. Optional reload on save. |
-| Debug tools | Widget inspector (and cancel), debug paint, repaint rainbow, slow animations, debug banner, baselines, performance overlay, platform, brightness, screenshot, widget and render tree dumps. Debug toggles use the VM service; screenshots use the Flutter CLI. The DevTools tab also shows a read-only widget summary tree of the running app; opening a node opens its source file (files of the SDK or packages keep their location but never open). |
-| Flutter sidebar | `Flutter: Open Sidebar` opens the same sidebar the VS Code extension shows (Debug Sessions, Devices, DevTools, DevTools Extensions) in a browser tab inside Orca, split to the right. DevTools draws it; the plugin provides the `Editor` service in the Dart Tooling Daemon (devices, debug sessions, select device, enable platform, hot reload and restart, open DevTools page, navigate to code). |
-| DevTools | Inspector, Performance, CPU Profiler, Memory, Network, Logging, App Size, Deep Links, DTD Tools and the extensions of your packages (`/<name>_ext`) open in a tab inside Orca, connected to the running app. The plugin starts its own DTD and DevTools server, and registers the app's VM service in DTD. |
-| Widget Preview | `Flutter: Start Widget Preview` runs `flutter widget-preview start --machine --web-server` wired to the same DTD and DevTools server, and opens it in a tab inside Orca. |
-| Devices | Device list from `flutter devices --machine` with the selected one marked, "Enable web/macos/android for this project" for the platforms of your devices and emulators that the project lacks (`flutter config --enable-<p>` if disabled, then `flutter create --platforms <p> --empty .`, as Dart-Code does), emulator list and launch. Installed Android system images, AVD creation command prepared for explicit terminal confirmation, and GPS presets for the selected emulator. Native errors of the selected emulator can be read on demand or streamed live until you stop it; device logs may include other apps and are never sent to an agent. Read-only SDK facts (Flutter, Dart, DevTools versions and the FVM pin) are shown in the Tools tab; upgrades stay in your terminal. Pressing the device in the status bar switches to the next one. |
-| Status bar | Selected device and run state (idle, starting, running, reloading, restarting). |
-| Problems | `dart analyze` results in a list. Clicking a problem opens the file. Dart Fix and Dart Format buttons. |
-| Project | Pub get, upgrade, outdated and add (and add dev), build_runner, gen-l10n, clean, get and clean for all projects, dart doc, tests and coverage, Flutter doctor, upgrade and create, open in Xcode and Android Studio, copy the VM service and DTD URIs. |
-| Files | Dart syntax highlighting; files and widgets can be created through the editor, CLI or an agent without duplicate plugin shortcuts. |
-
-## FVM
-
-Every command runs through `fvm flutter` and `fvm dart` when the project pins a version with `.fvmrc` (or the legacy `.fvm/fvm_config.json`) in the project or a parent folder. Otherwise it uses the optional `flutterSdkPath` setting (SDK root containing `bin/flutter`), then `FLUTTER_ROOT`, PATH, then conventional local install locations. Set the SDK path in the panel if Orca's worker cannot see the PATH of your terminal. The `sdkMode` setting forces FVM or direct Flutter.
+[Install](#install) · [First run](#first-run) · [Flutter Logs](#flutter-logs) · [DevTools](#devtools) · [Build](#local-build) · [Tests](#tests) · [AI agents](#ai-agent-integration) · [Troubleshooting](#troubleshooting)
 
 ## Install
 
-Install Orca 1.4.259 or newer and provide Flutter via an SDK path, `FLUTTER_ROOT`, a conventional local install or PATH (FVM must be on PATH when selected). If switching from Orca Flutter, stop all managed apps and builds and unload the old plugin first: the plugins share command names, while their settings are separate.
+You need **Orca 1.4.259+**, a local Flutter project and a working Flutter SDK or FVM setup. Install [Flutter Toolkit from the Orca directory](https://orca.dev/plugins/sergionius/orca-flutter-toolkit), find it under **Settings → Plugins**, or run:
 
 ```sh
 orca plugin install Sergionius/orca-flutter-toolkit
 ```
 
-Or find **Flutter Toolkit** in Settings → Plugins, or on its [directory page](https://orca.dev/plugins/sergionius/orca-flutter-toolkit). Review the access Orca lists and approve it: the plugin runs its worker under your account to start Flutter, read your project and write `.vscode/launch.json` from the configuration editor. Only use it in trusted workspaces.
+Review the permissions and follow Orca’s approval prompt. The worker runs as your OS user. It can start processes, read project files, run terminal commands and write launch configurations. Only use it in trusted workspaces.
 
-To run a development checkout instead:
+Switching from Orca Flutter? Stop managed apps and builds and unload the old plugin first. The plugins share command names but not settings.
+
+## First run
+
+1. Open a local folder or Git worktree in Orca. Select **Flutter** in the right sidebar.
+2. In **Run**, choose a package if the workspace has more than one. Select a configuration, device and mode. To start a simulator or emulator, expand **Emulators and platforms**.
+3. Press **Run**. Edit a Dart widget and save it, or press **Reload**. The plugin waits for Flutter to confirm a reload or restart.
+4. Open **Logs** to inspect the output, or use **↗** next to the trash button to open the full editor.
+
+![Flutter Toolkit running the Atlas demo on an iPhone simulator with hot reload controls and recent output](docs/media/panel-run.png)
+
+The gallery uses demonstration data. The controls above **Run · Build · Tests · Logs** stay available as you switch tabs. **Attach** connects to an existing app; **Rerun** repeats the last launch. Stop the app before reloading the plugin: the worker owns the process and cannot restore a session after it restarts.
+
+| Where | What you can do |
+| --- | --- |
+| **Run → Tools** | Get packages or clean the selected project in one click. Expand **Project** for actions across packages, `build_runner`, `gen-l10n` and `dart doc`. |
+| **Run → Emulators and platforms** | Pick a device, start an emulator, inspect installed Android images, prepare an AVD creation command or set a GPS preset. Adding a platform can change project files. |
+| **Run → Tools → Native logs** | Read or stream native errors from the selected emulator. These may include other apps. They are separate from application logs and never sent to agents. |
+| **Header → Packages** | Compare locked and available dependency versions, inspect advisories, add, upgrade or remove packages. Pub commands run in a terminal. |
+| **Header → Problems** | Filter `dart analyze` results, open a source file, run Dart Fix or format code. |
+| **Header → Settings** | Choose Flutter or FVM, configure save actions, set the interface language and manage local agent access. |
+
+The three expandable Run sections remember their state independently per workspace. Collapsing one does not stop a running operation. Click the device in the status bar to cycle through devices.
+
+## Flutter Logs
+
+**Run output** previews the last 200 messages, up to 400 characters each. **Logs** shows all retained messages in one scrollable list. For large histories, select a row to read the full text. Search and copy use the full messages, not the previews.
+
+![Flutter Logs showing a request, a formatted JSON response and a warning in the editor](docs/media/flutter-logs.webp)
+
+Choose **Open logs in editor** (↗) in either view for live output in the main editor area. Scroll up to stop following, press **↓ Latest** to return to the bottom, or **Pause** while reading. Filter by level, toggle JSON formatting, open HTTP(S) links and copy matching messages with timestamps. The sidebar scrolls manually.
+
+| Editor shortcut | Action |
+| --- | --- |
+| `Cmd/Ctrl+F` | Focus **Search logs** and select the current query. |
+| `Esc` | Clear the search text and return focus to the log. |
+| `Cmd/Ctrl+A` | Select the displayed log, or the query when editing it. |
+
+**Clear** immediately clears the shared history, including what the CLI can read. It does not stop the app. A completed run can remain visible in the panel until the run or context changes. Each run keeps up to **2,000 messages or 2 MiB** in memory, whichever comes first. Individual messages are capped at 64 KiB. Oldest entries are evicted first.
+
+Orca requires a file for a custom editor. `.dart_tool/Flutter Logs-*.flutterlogs` stores only a workspace/package fingerprint, never log content. If `flutter clean` removes it, reopen the editor from the sidebar.
+
+Local logs show HTTP(S) addresses with user info and common credential parameters masked. Other sensitive content may remain. Review logs before sharing them.
+
+## DevTools
+
+Expand **Run → DevTools** to open Flutter Inspector, Performance, CPU Profiler, Memory, Network, Logging, App Size, Deep Links, DTD Tools or a package extension. **Widget tree** loads a read-only summary from the running app. Select a node to see its source location and open files inside the workspace.
+
+![DevTools shortcuts and the running app’s widget tree with a source location](docs/media/devtools.webp)
+
+- **Tools → Debug** provides debug paint, repaint rainbow, slow animations, baselines, performance overlay, platform and brightness overrides, screenshots and tree dumps.
+- **Flutter: Open Sidebar** opens the Flutter DevTools sidebar beside your work. **Flutter: Start Widget Preview** opens a preview in its own tab.
+- DevTools and Preview use embedded browser tabs, not the Flutter Logs editor. The plugin starts the local Dart Tooling Daemon and DevTools server and connects the app’s VM service. These processes stop with the worker.
+
+## Local build
+
+Stop the running app, select the launch configuration you want and open **Build**. Choose an artifact and press **Start build**. The available targets depend on the host and project: APK, Android App Bundle, IPA, iOS app, Web, macOS, Linux and Windows.
+
+![Build panel with an Android App Bundle selected, signing checks and recent artifacts](docs/media/build.webp)
+
+- Release checks inspect Android and iOS project settings for common signing problems. They do not read key passwords or prove store eligibility.
+- Builds use the configuration’s working directory, environment, pre-launch task, target, flavor, Dart defines, build name and number. Device and debugger flags are ignored.
+- **Recent builds** is scoped to the workspace and package. Select a past target to prepare another build with the **current** configuration, or open a verified artifact folder. Selecting a result does not run anything.
+- Build history excludes raw logs and defines. The plugin does not upload or publish artifacts.
+
+## Tests
+
+**Tests → Run all tests** streams `flutter test --machine` into a tree of files, groups and cases. Select a test to inspect output, open its source or run matching cases in its file. Use **Rerun failed** after a fix.
+
+![Test suite grouped by file and test group with durations and per-file line coverage](docs/media/tests.webp)
+
+When `integration_test/` files are present, choose **Run host tests** or select a device and **Run integration tests**. Enable **Collect coverage** for a fresh LCOV report with line coverage by file.
+
+## AI agent integration
+
+A local agent or a shell script can inspect a managed session, follow application logs and request a hot reload or restart. The CLI uses a private Unix socket on **macOS and Linux**. No agent configuration, TCP listener or cloud service is required.
+
+![A local Flutter Toolkit CLI session checking status, reading application logs and requesting a reload](docs/media/agents.webp)
+
+### Connect a local client
+
+Use Node.js 22.18+ with native TypeScript support. From a checkout of this repository, put the CLI on your `PATH` once. Loading a development plugin is not necessary.
 
 ```sh
 git clone https://github.com/Sergionius/orca-flutter-toolkit.git
 cd orca-flutter-toolkit
-orca plugin dev load .
-```
-
-Orca prints an approval fingerprint on the first call; after a change that adds access, reload with `orca plugin dev reload . --approve <fingerprint>`.
-
-## Use
-
-Select a local Flutter workspace, a Git worktree or a plain folder. The state and the **Run**, **Reload**, **Restart** and **Stop** controls stay at the top of the panel; everything else is in tabs:
-
-- **Run**: package (in a monorepo), configuration, device and mode, Attach and Rerun, recent output in **Run output**, emulators and platforms.
-- **Build**: local APK, App Bundle, IPA, iOS app, Web, macOS, Linux and Windows builds where the host and project support them, with recent build history per workspace and package. A past target must be started explicitly; verified output folders can be opened.
-- **Tests**: the test files of the package; **Run all tests** streams `flutter test --machine` into a tree of files, groups and tests with pass/fail/skip marks, durations, messages and stack traces. Select a test to run the tests whose full name contains its name (its file limits the run), open its file, or rerun what failed. When the package has `integration_test/` files, **Run host tests** and **Run integration tests** replace **Run all tests**, and integration tests need a device you pick first. With **Collect coverage** the run also shows line coverage per file (a fresh LCOV report each time). Integration tests run on a device you pick.
-- **DevTools**: DevTools pages and the DevTools extensions of your packages.
-- **Tools**: debug, project, test and SDK actions; audit of missing ARB localization keys, and on-demand native error snapshots for the selected emulator (device-wide on Android, not exported to agents).
-
-**Packages** (your direct and dev dependencies as `pub outdated` sees them: the version in the lockfile, the latest, whether `pub upgrade` can reach it or only `--major-versions`, discontinued, retracted or advisory flags; upgrade, remove and add run `pub` in a terminal), **Problems** (analyzer results with a filter for errors, warnings and info) and **Settings** (the plugin settings below, applied immediately) open from the icons in the header.
-
-The panel follows the Orca interface language (English or Russian); `panelLanguage` forces one. The managed processes belong to the plugin worker, not a terminal: stop them before reloading the plugin. Sessions are not restored across worker restarts.
-
-The sidebar icon is global. In workspaces without a Flutter SDK dependency the plugin hides the status items and skips device discovery. **Check again** rescans after creating a project. Discovery checks up to 500 directories, four levels deep, skipping hidden, generated and symlinked directories.
-
-Controls:
-
-- The Flutter panel in the right sidebar, with a button for every action.
-- The command palette (`Ctrl+Shift+J`): type `Flutter`.
-- Shortcuts: Run `Ctrl+Shift+X`, Hot Reload `Ctrl+Shift+L`, Hot Restart `Ctrl+Shift+K`, Doctor `Ctrl+Shift+S`, Run Tests `Ctrl+Shift+U`, Create Project `Ctrl+Shift+P`. They are Cmd on macOS.
-
-Settings, in the panel's **Settings** tab or under the plugin in Orca's Settings:
-
-| Setting | Default | Effect |
-| --- | --- | --- |
-| `agentBridge` | on | Exposes a private Unix socket for your local account while a package runs. Re-launch after changing this setting. |
-| `agentRefresh` | on | Handles Flutter Agent Refresh v1 requests during managed debug sessions. Requires `agentBridge`. |
-| `hotReloadOnSave` | on | Reloads or restarts the matching debug app after an explicit save of a Dart file within its root. Autosave does not trigger it. |
-| `formatOnSave` | off | Runs `dart format` on a Dart file before an explicit save. |
-| `sdkMode` | auto | `auto` follows the FVM pin, `fvm` always uses FVM, `flutter` never does. |
-| `flutterSdkPath` | empty | Optional absolute SDK root. Used for direct Flutter/Dart, not FVM. |
-| `panelLanguage` | auto | Panel language: `auto` follows the Orca interface, `en` or `ru` forces one. |
-
-## Local agents (macOS and Linux)
-
-Start a debug app in Orca. From a development checkout, put the CLI on PATH once (Node 20+):
-
-```sh
 mkdir -p ~/.local/bin
 ln -s "$PWD/bin/flutter-toolkit.ts" ~/.local/bin/flutter-toolkit
 ```
 
-Run inside the Flutter package or pass `--project /path/to/package`. No VS Code, TCP server, agent account or cloud API is needed. The CLI resolves the nearest `pubspec.yaml` and only contacts that package, even when a different Orca tab is active.
+Start a debug app in Orca. In the **Flutter package**, run:
 
 ```sh
 flutter-toolkit status --json
+flutter-toolkit logs --since 5m --level error --tail 50
+flutter-toolkit logs --follow
+# Ctrl+C stops following, not the app.
+flutter-toolkit refresh lib/widgets/header.dart --json
+```
+
+The client resolves the nearest `pubspec.yaml`. Use `--project /path/to/package` to target a different package explicitly. It never follows the active tab into another project. The CLI needs a live session, even if the panel still shows a completed run.
+
+**Privacy:** local processes running as your user can access the bridge while it is enabled. The bridge replaces URLs with `[link]` and excludes native device logs. Application messages may still contain sensitive data. Disable `agentBridge` and relaunch the app to opt out.
+
+<details>
+<summary>CLI options, automation and Flutter Agent Refresh</summary>
+
+```sh
 flutter-toolkit logs
+flutter-toolkit logs --tail 100
+flutter-toolkit logs --since 10m --level warning
+flutter-toolkit logs --tail 50 --follow --json
+flutter-toolkit logs --project /path/to/package --tail 200 --json
 flutter-toolkit reload
 flutter-toolkit restart
 flutter-toolkit refresh lib/widgets/header.dart lib/models/user.dart --json
 ```
 
-`refresh` takes an explicit list of changed files relative to the current directory (or `--project`). It skips unrelated files, prefers restart for startup, DI, routing, models, generated code, assets, localization and pubspec changes, and otherwise reloads Dart UI code. It does not inspect arbitrary diffs, run pub get, regenerate code, or rebuild native plugins. Use `restart` explicitly for structural changes and a fresh Run after native changes. Restart resets app state. Exit 0 = success or skipped, 2 = usage, 3 = no session, 6 = failure. `logs` is the recent app output and may contain sensitive application data; do not share it blindly.
+- Plain `logs` returns the last 60 messages. `--since` accepts intervals such as `30s`, `5m`, `2h` or `1d`, measured from command start. Time and level (`info`, `warning`, `error`) are applied before `--tail` (1–2,000).
+- `--follow` checks for new record IDs every 500 ms, reports gaps and stops when the session ends. It does not silently attach to a later run. Identical messages are preserved.
+- `--json` returns one object, including `logs` and, for extended reads, structured records and history metadata. `--follow --json` emits NDJSON events for data, skipped history and completion.
+- `refresh` takes explicit paths relative to the current directory or `--project`. It skips unrelated files, prefers restart for startup, DI, routing, models, generated code, assets and pubspec changes, and otherwise reloads Dart UI code. It does not inspect arbitrary diffs, run pub get or regenerate code. Restart resets app state. Use a fresh Run after native changes.
+- Exit codes: `0` success or skipped, `2` usage, `3` no session, `6` failure.
 
-The optional [Flutter Agent Refresh](https://github.com/Sergionius/flutter-agent-refresh) client already decides when a Pi, Claude Code or Codex turn is complete and which operation to request. Its default sender writes `.dart_tool/pi_flutter_refresh/request.json`; the plugin checks the request ID, age, package and mode, then replies under `responses` only after a Flutter response. No agent configuration is installed automatically. Use a single responder per project: close the VS Code workspace or turn off its bridge if Orca is managing the session. Sender output may still refer to Dart-Code. Do not schedule an extra CLI refresh in a turn already covered by automatic refresh. Agents without that client can invoke `flutter-toolkit refresh` once after editing. Only the signal directory is watched, not all project files.
+The optional [Flutter Agent Refresh](https://github.com/Sergionius/flutter-agent-refresh) client can choose the operation after a Pi, Claude Code or Codex turn. It writes `.dart_tool/pi_flutter_refresh/request.json`. The plugin checks the request ID, age, package and mode, then replies under `responses` after Flutter responds. Only the signal directory is watched. Use one responder per project: close the VS Code workspace or disable its bridge when Orca manages the session. Do not schedule an extra CLI refresh for a turn already covered by automatic refresh.
 
-## Local build
+</details>
 
-Stop the current app, select a launch configuration if needed, and open the **Build** tab. Choose APK (debug/release), Android App Bundle or IPA (release), Web, iOS app, or a supported desktop target. Only targets available on this host are offered, and the project's platform folder must exist. Before a release APK, App Bundle or IPA, the tab shows read-only signing checks: a release build type signed with the debug keystore, a missing `android/key.properties` or keystore file (common in fresh worktrees), signing values that come from the environment, or no iOS development team for the Release configuration. They read the Gradle and Xcode files only, never key passwords; a warning does not block the build and a pass does not prove that the artifact can be published. Click **Start build**, or **Cancel** while running. The configuration supplies cwd, environment, pre-launch task, target, flavor, dart defines, build name and number; debugger and device flags are ignored. Pre-launch tasks receive that environment and stop after 10 minutes. Recent results are stored per workspace and package, without defines or raw logs; select a past target and press **Start build** to repeat using the *current* configuration, or open a verified output folder. Review project scripts before building. Flutter uses the project's signing settings. A successful local build does not verify store eligibility, upload anything or invoke CDT.
+## Configuration
 
-## Launch configurations
+### Flutter SDK and FVM
 
-Run reads the selected package's `.vscode/launch.json` and
-`.vscode/tasks.json`, like Dart-Code:
+In `auto` mode, a `.fvmrc` or legacy `.fvm/fvm_config.json` in the project or a parent directory selects `fvm flutter` and `fvm dart`. Otherwise the plugin checks `flutterSdkPath`, `FLUTTER_ROOT`, `PATH` and conventional SDK locations. **Run → Tools → SDK info** shows SDK versions and the FVM pin.
 
-- The **Configuration** selector on the **Run** tab lists every `dart`/`flutter` entry. Pick one to
-  select it. Device and configuration choices are stored per workspace and resolved again on each run.
-- The pencil next to it opens an editor for the selected entry (name, entry point, mode, launch or attach,
-  device, working directory, pre-launch task, Flutter and app arguments one per line, `KEY=value`
-  environment); the plus adds one, and an existing entry can be duplicated or removed. **Show changes**
-  returns the whole `launch.json` as it will be written; **Write file** is enabled only after that. A file
-  edited on disk meanwhile is never overwritten. Rewriting drops comments and trailing commas, which the
-  preview says; other entries and fields the editor does not show are kept. `env` values are stored in
-  plain text, as in VS Code.
-- Run, Profile, Release and Attach append that entry's `args` (`--flavor uat --no-dds` …) and run its
-  `preLaunchTask` command separately before starting Flutter. A nonzero task exit cancels the launch.
-- `preLaunchTask` matches a `label` in `.vscode/tasks.json`; a task with no `command` is skipped.
-- No entry selected: `flutter run --machine` with the selected mode and device.
-- Supports `program` (Flutter target), `cwd` inside the workspace, `toolArgs`, `deviceId`, `flutterMode`, `request: attach`, and string task arguments. Explicit target/device flags take precedence over configuration fields, then the panel device. Run honors `flutterMode`; dedicated Profile/Release actions override it.
-- `${workspaceFolder}`, `${workspaceRoot}` and `${workspaceFolderBasename}` expand in launch paths, arguments and environment values. VS Code commands, inputs and task dependency graphs are not implemented.
-- `env` and arguments are passed directly to the Flutter child process, not through terminal history. The `preLaunchTask` command itself runs in a separate shell. Review it before starting a project and use trusted repositories only.
-- A `launch.json` or `tasks.json` that does not parse fails Run with the parse error instead of falling back to plain `flutter run`.
+### Launch configurations
 
-SSH workspaces have no local files, so the list is empty there.
+The selected package’s `.vscode/launch.json` and `.vscode/tasks.json` work without VS Code. **Configuration** lists `dart` and `flutter` entries. The default runs `flutter run --machine` with the selected device and mode. Selections are stored per workspace and resolved again on launch.
 
-## Limits
+Use **+** to add a profile or the pencil to edit, duplicate or remove one. **Show changes** previews the entire file before **Write file**. The editor refuses to overwrite a file changed on disk. It preserves unknown fields and other entries, but rewriting removes comments and trailing commas. `env` values are plain text: keep secrets out of shared configuration files.
 
-Orca has no contribution point for these, so they are not part of the plugin:
+<details>
+<summary>Supported fields and pre-launch tasks</summary>
 
-- Breakpoints and stepping in the editor. DevTools has a debugger page, and it opens in a tab.
-- Completion, hover and quick fixes (no language server support).
-- Inline snippets and new-file templates. Create files directly or ask an agent instead.
-- Commands on the active editor file (go to super, imports, tests, sort members, toggle comment kind, fix all in workspace).
-- The Flutter Property Editor. The page needs the cursor position of the active editor (`Editor.getActiveLocation`) and the analysis server over DTD. Orca gives plugins no cursor events, so it loads and never shows a widget.
-- Panels inside the Orca sidebar for DevTools. A panel frame cannot embed a page (`frame-src 'none'`, no network), so DevTools, the sidebar and the widget preview are browser tabs opened with `orca tab create`. This needs the `orca` CLI; the plugin looks for `ORCA_CLI`, the macOS app bundle and `orca` on PATH.
-- DevTools pages and the sidebar need a local workspace, since the plugin starts `dart tooling-daemon` and `dart devtools` there. They stop when the worker restarts; pids are kept in plugin storage and stopped on the next start.
+- `program`, `cwd` inside the workspace, `args`, `toolArgs`, `env`, `deviceId`, `flutterMode`, `request: attach` and string task arguments. Explicit target and device flags take precedence over configuration fields, then the panel device. Profile and Release commands override `flutterMode`.
+- `${workspaceFolder}`, `${workspaceRoot}` and `${workspaceFolderBasename}` expand in paths, arguments and environment values. VS Code commands, inputs and task dependency graphs are not implemented.
+- `preLaunchTask` matches a task `label`. A task without `command` is skipped. The task runs in its own shell with a 10-minute timeout. A nonzero exit cancels launch. Review project scripts before running or building.
+- Arguments and environment variables go directly to the Flutter process. Invalid configuration files surface a parse error rather than falling back to a plain run.
 
-Also not implemented: creating emulators, opening in Android Studio or Xcode. An explicit SDK path is supported; Windows `.bat` launchers remain untested.
+</details>
 
-Managed sessions, device discovery and FVM detection require local workspaces. The worker must be able to start Flutter from a configured or discoverable SDK, or FVM from PATH. Tested on macOS, not with Windows `.bat` launchers.
+### Settings and shortcuts
+
+Open the gear in the Flutter header or use Orca’s plugin settings. The panel supports English and Russian.
+
+| Setting | Default | Effect |
+| --- | --- | --- |
+| `agentBridge` | on | Expose the local session to clients running as your user. Applies on next launch. |
+| `agentRefresh` | on | Handle Flutter Agent Refresh v1 requests during managed debug sessions. Requires `agentBridge`. |
+| `hotReloadOnSave` | on | Reload or restart on explicit Dart saves inside the matching debug app. Autosave is excluded. |
+| `formatOnSave` | off | Run `dart format` before an explicit save. |
+| `sdkMode` | auto | `auto` follows the FVM pin; `fvm` forces FVM; `flutter` uses the SDK directly. |
+| `flutterSdkPath` | empty | SDK root containing `bin/flutter`, not the executable. Ignored in FVM mode. |
+| `panelLanguage` | auto | Follow Orca’s interface language or force `en` or `ru`. |
+
+Type `Flutter` in the command palette. Use **Cmd** on macOS and **Ctrl** elsewhere with **Shift** and one of these keys: **X** Run, **L** Hot Reload, **K** Hot Restart, **S** Doctor, **U** Run Tests, **P** Create Project.
+
+## Troubleshooting
+
+| Symptom | What to check |
+| --- | --- |
+| No project or device list | Open a local workspace with a Flutter SDK dependency in `pubspec.yaml`. Click **Check again** after creating the project. Discovery checks up to 500 directories, four levels deep, skipping hidden, generated and symlinked directories. |
+| Flutter works in a terminal but not in Orca | Set `flutterSdkPath` to the SDK root or make FVM available to the worker. Run **Flutter: Run Flutter Doctor**. |
+| Run is disabled | Select a device or start one under **Emulators and platforms**. Check for an active session or build. |
+| CLI reports no session | Confirm the package root, enable `agentBridge`, then start a fresh Run. A completed run has no socket. |
+| DevTools does not open | Use a local workspace and check the `orca` CLI. The plugin looks for `ORCA_CLI`, the macOS app bundle and `orca` on `PATH`. |
+| App stops when editing plugin files | A development folder reloads the worker on file changes. Use an installed copy when testing an app. |
+
+### Platform support and limits
+
+Managed sessions, device discovery, FVM and DevTools require a local workspace, not SSH. The plugin provides Dart syntax highlighting, not a language server. Editor breakpoints, stepping, completions, hover, quick fixes, cursor-based commands, inline snippets and the Flutter Property Editor are not provided. Use DevTools for debugging. Create new files directly or through an agent.
+
+Tested on macOS with multiple managed sessions, iOS Simulator, an Android emulator and a physical iPhone, confirmed reload and restart, local APK, App Bundle and Web builds, and emulator GPS. Windows and Linux builds, Windows `.bat` launchers, signed IPA export and a successful macOS build have not been verified. A macOS debug build encountered a deployment-target conflict in the test project.
 
 ## Development
 
-```
-orca plugin test .
+From the repository root, install dependencies and run the checks:
+
+```sh
+npm ci
+npm run typecheck
+npm run check:architecture
+npm run test:architecture
+npm test
 orca plugin check .
 orca plugin validate .
+orca plugin test .
 ```
 
-The tests check the parsers against real CLI output, `dart format` through the real `dart`, and that the manifest, the worker and the panel agree on command and request names.
+`npm test` runs the worker suite without Orca. `orca plugin test .` also exercises the components panel. Tests include real Dart formatting, Flutter CLI output parsers and consistency checks for the manifest, worker and panel. `npm run typecheck:worker` and `npm run typecheck:panel` can run separately. Local `.orca/types/` declarations take precedence over the vendored Orca MIT types in `types/`.
 
-Run `npm test` for the worker tests without Orca; test files under `src/` are discovered recursively (except the Orca-only `src/panel.test.ts`). Run `npm run typecheck:worker` for the worker typecheck, `npm run typecheck:panel` for the panel typecheck, or `npm run typecheck` for both. Orca author declarations are vendored under `types/` (generated by `orca plugin types`, Orca MIT); when available, the local `.orca/types/` takes precedence. Run `npm run check:architecture` to verify the production dependency graph. Its single role matrix is: serializable `contracts`; pure `domain`; `application` over domain/application/contracts; infrastructure-facing `adapters` over domain, adapters, contracts and type-only application ports; `presentation/shared` over contracts/shared; panel presentation over contracts/shared/domain and Orca; worker presentation over contracts/shared types. `composition`, the worker entrypoint and CLI are assembly roles. The checker applies these boundaries to direct, transitive, dynamic, type-only and re-exported imports, resolves extensionless/index/JavaScript-specifier TypeScript modules, rejects infrastructure globals in clean layers, and detects cycles. `npm run test:architecture` runs reason-specific negative fixtures and positive fixtures for the allowed directions; each negative assertion checks the reported source path and violation reason. The worker composition root is `src/composition.ts`; `main.ts`, `src/panel.tsx`, `src/panel.test.ts`, `src/panel.check.ts`, and `bin/flutter-toolkit.ts` remain the stable entry paths. Use `orca plugin release-entry .` to check the committed install tree without publishing a release. The repository includes the required Dart grammar directly.
+Use `orca plugin dev load .` for local plugin development. Review the approval fingerprint Orca prints. Stop managed apps before changing plugin code. To leave development mode, run `orca plugin dev unload .`.
+
+The worker entry point is `main.ts`, assembled in `src/composition.ts`. `src/panel.tsx` and `src/panel.check.ts` define the panel and its check scenarios. `bin/flutter-toolkit.ts` is the CLI. `scripts/check-architecture.mjs` enforces import boundaries between serializable contracts, pure domain code, application services, adapters and presentation. `orca plugin release-entry .` checks the committed install tree without publishing it.
 
 ## Credits and license
 

@@ -1,8 +1,10 @@
 import { spawn, type ChildProcessWithoutNullStreams, type SpawnOptions } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { createInterface } from 'node:readline'
 import { vmWsUrl } from '../devtools/vm.ts'
-import { cleanMachineText, completedRestartState, interpretMachineMessage, restartState, type MachineMessage, type MachineState } from '../../domain/run/machine-state.ts'
+import { cleanApplicationLog, cleanMachineText, completedRestartState, interpretMachineMessage, restartState, type MachineMessage, type MachineState } from '../../domain/run/machine-state.ts'
 import { machineRequest, restartSucceeded, type RestartResult } from '../../domain/run/requests.ts'
+import { classifyRunLog, createRunLogHistory } from '../../domain/run/logs.ts'
 import type { ManagedRun } from '../../application/run/ports.ts'
 
 type SpawnFn = typeof spawn
@@ -15,6 +17,8 @@ export type MachinePlan = {
   cwd: string
   env: Record<string, string | undefined>
   mode: string
+  workspaceId?: string
+  packageName?: string | null
   deviceId: string | null | undefined
   device?: string | null
   attach?: boolean
@@ -23,6 +27,9 @@ export type MachinePlan = {
 }
 
 type PendingEntry = { resolve: (value: unknown) => void; reject: (error: Error) => void; timer: NodeJS.Timeout }
+
+// Flutter also forwards application output as plain stdout or daemon.logMessage.
+const isFlutterOutput = (text: unknown) => typeof text === 'string' && /^\s*(?:flutter|I\/flutter\s*\(\s*\d+\))\s*:/i.test(text)
 
 // One child, request sequence and app ID per workspace. Plain text is output only, never state.
 export class FlutterMachine implements ManagedRun {
@@ -34,12 +41,15 @@ export class FlutterMachine implements ManagedRun {
   root: string
   executable: string
   mode: string
+  workspaceId?: string
+  packageName?: string | null
   title: string
   deviceId: string | null
   device: string | null
   state: MachineState
   progress: string
-  logs: string[]
+  readonly history = createRunLogHistory(randomUUID())
+  get logs(): readonly string[] { return this.history.logs }
   links: { vmService?: string; vmServiceSource?: string }
   error: string
   sequence: number
@@ -66,12 +76,13 @@ export class FlutterMachine implements ManagedRun {
     this.root = plan.cwd
     this.executable = plan.file
     this.mode = plan.mode
+    this.workspaceId = plan.workspaceId
+    this.packageName = plan.packageName ?? null
     this.title = plan.attach ? 'Attach' : 'Run'
     this.deviceId = plan.deviceId ?? null
     this.device = plan.device ?? plan.deviceId ?? null
     this.state = 'starting'
     this.progress = plan.preCommand ? 'Preparing project' : 'Starting Flutter'
-    this.logs = []
     this.links = {}
     this.error = ''
     this.sequence = 0
@@ -120,7 +131,7 @@ export class FlutterMachine implements ManagedRun {
             return
           }
         }
-        this.log(line)
+        this.log(line, false, !preparing && isFlutterOutput(line))
       })
     }
     child.once('close', (code, signal) => {
@@ -134,12 +145,11 @@ export class FlutterMachine implements ManagedRun {
     })
   }
 
-  log(text: unknown, error = false): void {
-    const line = cleanMachineText(text)
+  log(text: unknown, error = false, application = false): void {
+    const line = application ? cleanApplicationLog(text, this.links.vmService) : cleanMachineText(text)
     if (!line) return
-    if (error) this.lastError = line
-    this.logs.push(line)
-    if (this.logs.length > 60) this.logs.shift()
+    if (error) this.lastError = cleanMachineText(line)
+    this.history.add(line, classifyRunLog(line, error))
     if (!this.logTimer) this.logTimer = setTimeout(() => { this.logTimer = null; this.notify() }, 300)
   }
 
@@ -180,7 +190,7 @@ export class FlutterMachine implements ManagedRun {
         this.progress = ''
         break
       case 'app.progress': this.progress = event.progress; break
-      case 'app.log': this.log(event.text, event.error); return
+      case 'app.log': this.log(event.text, event.error, message.event === 'app.log' || isFlutterOutput(event.text)); return
       case 'app.stop':
         this.stopError = event.error || (!this.started && this.state !== 'stopping' ? this.lastError || 'Flutter stopped before launch' : '')
         this.state = 'stopping'
