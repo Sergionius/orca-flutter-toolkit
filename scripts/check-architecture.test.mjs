@@ -263,3 +263,113 @@ test('deduplicates entrypoints, normalizes path separators and detects runtime c
     assert.equal(result.match(/cyclic dependency/g)?.length, 1)
   } finally { rmSync(root, { recursive: true, force: true }) }
 })
+
+test('enforces clean-layer dependency reasons', () => {
+  const result = errors({
+    'src/domain/value.ts': [
+      "import { application } from '../application/service.ts'",
+      "import { contract } from '../contracts/item.ts'",
+      "import { adapter } from '../adapters/fs.ts'",
+      "import { root } from '../composition.ts'",
+      "import { view } from '../presentation/panel/view.tsx'",
+      'export const value = application + contract + adapter + root + view',
+    ].join('\n'),
+    'src/application/service.ts': 'export const application = 1\n',
+    'src/contracts/item.ts': 'export const contract = 1\n',
+    'src/adapters/fs.ts': 'export const adapter = 1\n',
+    'src/composition.ts': 'export const root = 1\n',
+    'src/presentation/panel/view.tsx': 'export const view = 1\n',
+  })
+  for (const role of ['application', 'contracts', 'adapters', 'composition', 'panel']) {
+    assert.match(result, new RegExp(`src/domain/value\\\.ts:\\\d+:\\\d+ domain may not import ${role}`))
+  }
+})
+
+test('enforces application infrastructure and presentation boundaries', () => {
+  const result = errors({
+    'src/application/service.ts': [
+      "import { adapter } from '../adapters/fs.ts'",
+      "import { view } from '../presentation/panel/view.tsx'",
+      "import { root } from '../composition.ts'",
+      "import { request } from '../presentation/worker/requests.ts'",
+      "import fs from 'node:fs'",
+      'export const service = adapter + view + root + request + fs',
+    ].join('\n'),
+    'src/adapters/fs.ts': 'export const adapter = 1\n',
+    'src/presentation/panel/view.tsx': 'export const view = 1\n',
+    'src/composition.ts': 'export const root = 1\n',
+    'src/presentation/worker/requests.ts': 'export const request = 1\n',
+  })
+  for (const role of ['adapters', 'panel', 'composition', 'worker-presentation']) {
+    assert.match(result, new RegExp(`src/application/service\\\.ts:\\\d+:\\\d+ application may not import ${role}`))
+  }
+  assert.match(result, /application.*service.*infrastructure import node:fs is not allowed in application/)
+})
+
+test('rejects infrastructure in clean layers and executable contracts', () => {
+  const result = errors({
+    'src/domain/value.ts': 'export const value = process.pid + Buffer.byteLength(\'x\')\n',
+    'src/application/service.ts': "import { read } from 'orca'\nexport const service = read + WebSocket\n",
+    'src/presentation/shared/validation.ts': "import fs from 'node:fs'\nexport const value = fs + __dirname\n",
+    'src/contracts/bad.ts': 'export interface Bad { created: Date; load(): Promise<string> }\nexport const runtime = 1\n',
+  })
+  assert.match(result, /domain.*value.*infrastructure global process/)
+  assert.match(result, /application.*service.*infrastructure import orca/)
+  assert.match(result, /presentation.*validation.*infrastructure import node:fs/)
+  assert.match(result, /contracts.*bad.*contracts may contain only type/)
+  assert.match(result, /contracts.*bad.*contracts may not declare executable or callback-shaped members/)
+})
+
+test('requires adapter dependencies on application ports to be type-only and rejects composition or presentation', () => {
+  const result = errors({
+    'src/adapters/bad.ts': [
+      "import { service } from '../application/service.ts'",
+      "import type { Service } from '../application/service.ts'",
+      "import { root } from '../composition.ts'",
+      "import { panel } from '../presentation/panel/view.tsx'",
+      "import { worker } from '../presentation/worker/requests.ts'",
+      'export const value = service + root + panel + worker as Service',
+    ].join('\n'),
+    'src/application/service.ts': 'export interface Service { value: number }\nexport const service = 1\n',
+    'src/composition.ts': 'export const root = 1\n',
+    'src/presentation/panel/view.tsx': 'export const panel = 1\n',
+    'src/presentation/worker/requests.ts': 'export const worker = 1\n',
+  })
+  assert.match(result, /adapters.*bad.*adapters may import application only as types through ports or interfaces/)
+  assert.match(result, /adapters.*bad.*adapters may import only typed application ports or interfaces/)
+  for (const role of ['composition', 'panel', 'worker-presentation']) {
+    assert.match(result, new RegExp(`src/adapters/bad\\\.ts:\\\d+:\\\d+ adapters may not import ${role}`))
+  }
+})
+
+test('checks UI and worker boundaries through transitive and re-exported dependencies', () => {
+  const result = errors({
+    'src/panel.tsx': "import { value } from './bridge.ts'\nexport const panel = value\n",
+    'src/bridge.ts': "export { value } from './presentation/worker/reexport.ts'\n",
+    'src/presentation/worker/reexport.ts': "export { value } from '../../adapters/fs.ts'\n",
+    'src/adapters/fs.ts': 'export const value = 1\n',
+    'src/presentation/panel/direct.tsx': "import { value } from '../../presentation/worker/reexport.ts'\nexport const direct = value\n",
+    'src/presentation/worker/back.ts': "import { panel } from '../panel/direct.tsx'\nexport const back = panel\n",
+  })
+  assert.match(result, /panel.*dependency chain reaches forbidden adapters/)
+  assert.match(result, /presentation.*direct.*panel may not import worker-presentation/)
+  assert.match(result, /presentation.*back.*worker presentation may not import panel/)
+})
+
+test('accepts positive fixtures for each allowed layer direction', () => {
+  const root = fixture({
+    'main.ts': "import { app } from './src/composition.ts'\nimport { request } from './src/presentation/worker/requests.ts'\nexport const main = app + request\n",
+    'bin/flutter-toolkit.ts': "import { adapter } from '../src/adapters/fs.ts'\nexport const cli = adapter\n",
+    'src/panel.tsx': "import { value } from './presentation/panel/view.tsx'\nimport type { Item } from './contracts/item.ts'\nexport const panel = value as unknown as Item\n",
+    'src/composition.ts': "import { domain } from './domain/value.ts'\nimport { service } from './application/service.ts'\nimport { adapter } from './adapters/fs.ts'\nexport const app = domain + service + adapter\n",
+    'src/contracts/item.ts': 'export interface Item { value: number }\n',
+    'src/domain/value.ts': 'export const domain = 1\n',
+    'src/application/ports.ts': 'export interface Port { value: number }\n',
+    'src/application/service.ts': "import { domain } from '../domain/value.ts'\nimport type { Item } from '../contracts/item.ts'\nexport const service = domain as unknown as Item\n",
+    'src/adapters/fs.ts': "import type { Port } from '../application/ports.ts'\nimport { domain } from '../domain/value.ts'\nexport const adapter = domain as unknown as Port\n",
+    'src/presentation/shared/validation.ts': "import type { Item } from '../../contracts/item.ts'\nexport const valid = (value: Item) => value.value > 0\n",
+    'src/presentation/worker/requests.ts': "import { valid } from '../shared/validation.ts'\nexport const request = valid\n",
+    'src/presentation/panel/view.tsx': "import { valid } from '../shared/validation.ts'\nimport { domain } from '../../domain/value.ts'\nexport const value = valid({ value: domain })\n",
+  })
+  try { assert.deepEqual(checkArchitecture(root), []) } finally { rmSync(root, { recursive: true, force: true }) }
+})

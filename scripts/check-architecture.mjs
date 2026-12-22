@@ -184,12 +184,63 @@ function checkSerializableContracts(sourceFile, errors) {
   for (const statement of sourceFile.statements) ts.forEachChild(statement, visit)
 }
 
+const ROLE_POLICIES = Object.freeze({
+  contracts: { allowed: ['contracts'], external: false, infrastructure: false },
+  domain: { allowed: ['domain'], external: false, infrastructure: false },
+  application: { allowed: ['domain', 'application', 'contracts'], external: false, infrastructure: false },
+  adapters: { allowed: ['domain', 'adapters', 'contracts', 'application', 'shared-types'], external: true, infrastructure: true, applicationTypesOnly: true },
+  'presentation-shared': { allowed: ['contracts', 'presentation-shared'], external: false, infrastructure: false },
+  'panel-shared': { allowed: ['panel-shared', 'contracts'], external: false, infrastructure: false },
+  panel: { allowed: ['panel', 'panel-entrypoint', 'presentation-shared', 'panel-shared', 'contracts', 'domain'], external: true, infrastructure: false, externalModules: new Set(['orca']) },
+  'panel-entrypoint': { allowed: ['panel', 'panel-entrypoint', 'presentation-shared', 'panel-shared', 'contracts', 'domain'], external: true, infrastructure: false, externalModules: new Set(['orca']) },
+  'worker-presentation': { allowed: ['worker-presentation', 'presentation-shared', 'contracts', 'shared-types'], external: true, infrastructure: false, externalModules: new Set(['orca']) },
+  composition: { allowed: ['composition', 'worker', 'domain', 'application', 'adapters', 'contracts', 'shared-types'], external: true, infrastructure: true },
+  'worker-entrypoint': { allowed: ['worker-entrypoint', 'composition', 'worker', 'domain', 'application', 'adapters', 'contracts', 'presentation-shared', 'worker-presentation', 'shared-types'], external: false, infrastructure: true },
+  cli: { allowed: ['cli', 'domain', 'application', 'adapters', 'contracts', 'shared-types'], external: true, infrastructure: true },
+  worker: { allowed: ['worker', 'domain', 'application', 'adapters', 'contracts', 'presentation-shared', 'worker-presentation', 'shared-types'], external: true, infrastructure: true },
+})
+
 function panelRole(role) {
   return role === 'panel' || role === 'panel-entrypoint'
 }
 
 function workerRole(role) {
   return ['worker', 'worker-presentation', 'worker-entrypoint', 'composition', 'cli'].includes(role)
+}
+
+function boundaryViolation(from, to, specifier, kind, target, root) {
+  const policy = ROLE_POLICIES[from]
+  if (!policy) return null
+  if (!specifier.startsWith('.')) {
+    if (!policy.external || (policy.externalModules && !policy.externalModules.has(specifier))) {
+      return `external import ${specifier} is not allowed in ${from}`
+    }
+    return null
+  }
+  if (!target) return null
+  if (to === 'unknown') return 'internal production dependency has unknown architecture role'
+  if (!policy.allowed.includes(to)) {
+    if (panelRole(from)) return `panel may not import ${to}${to === 'adapters' ? ' directly' : ''}`
+    if (from === 'worker-presentation') return `worker presentation may not import ${to}`
+    if (from === 'presentation-shared') return 'presentation/shared may depend only on contracts or presentation/shared'
+    return `${from} may not import ${to}`
+  }
+  if (from === 'adapters' && to === 'application') {
+    if (kind !== 'import-type') return 'adapters may import application only as types through ports or interfaces'
+    const targetPath = path.relative(root, target).split(path.sep).join('/')
+    if (!targetPath.endsWith('/ports.ts') && !targetPath.endsWith('/editor.ts')) return 'adapters may import only typed application ports or interfaces'
+  }
+  return null
+}
+
+function checkInfrastructureGlobals(sourceFile, role, errors) {
+  if (!['domain', 'application', 'presentation-shared', 'panel', 'panel-entrypoint'].includes(role)) return
+  function visit(node) {
+    if (ts.isIdentifier(node) && ['process', 'Buffer', 'WebSocket', 'require', '__dirname', '__filename'].includes(node.text)) report(errors, sourceFile, node, `infrastructure global ${node.text} is not allowed in ${role}`)
+    if (ts.isQualifiedName(node) && node.left.getText(sourceFile) === 'NodeJS') report(errors, sourceFile, node, `NodeJS type is not allowed in ${role}`)
+    ts.forEachChild(node, visit)
+  }
+  visit(sourceFile)
 }
 
 function checkDependency(source, target, entry, sourceFile, root, errors, standaloneProduction) {
@@ -200,29 +251,15 @@ function checkDependency(source, target, entry, sourceFile, root, errors, standa
   if (standaloneProduction && target && EXCLUDED(target) && !target.endsWith('.d.ts')) {
     report(errors, sourceFile, entry.node, 'production code may not import test, check, or support files')
   }
-  if (from === 'contracts' && (!specifier.startsWith('.') || !target || to !== 'contracts')) report(errors, sourceFile, entry.node, 'contracts may depend only on contracts')
-  if (from === 'presentation-shared' && (!specifier.startsWith('.') || !target || !['contracts', 'presentation-shared'].includes(to))) report(errors, sourceFile, entry.node, 'presentation/shared may depend only on contracts or presentation/shared')
-  if (['domain', 'application'].includes(from)) {
-    if (isInfrastructureSpecifier(specifier)) report(errors, sourceFile, entry.node, `infrastructure import ${specifier} is not allowed in ${from}`)
-    if (!specifier.startsWith('.')) report(errors, sourceFile, entry.node, `external import ${specifier} is not allowed in ${from}`)
-    if (target && from === 'domain' && to !== 'domain') report(errors, sourceFile, entry.node, `domain may not import ${to}`)
-    if (target && from === 'application' && ['adapters', 'panel', 'panel-entrypoint', 'worker-presentation', 'composition', 'worker-entrypoint', 'cli'].includes(to)) report(errors, sourceFile, entry.node, `application may not import ${to}`)
+  const violation = boundaryViolation(from, to, specifier, entry.kind, target, root)
+  if (violation) report(errors, sourceFile, entry.node, violation)
+  const policy = ROLE_POLICIES[from]
+  if (policy && !policy.infrastructure && isInfrastructureSpecifier(specifier) && !policy.externalModules?.has(specifier)) {
+    const message = panelRole(from) && isNodeInfrastructure(specifier)
+      ? `Node.js import ${specifier} is not allowed in panel UI`
+      : `infrastructure import ${specifier} is not allowed in ${from}`
+    report(errors, sourceFile, entry.node, message)
   }
-  if (panelRole(from)) {
-    if (to === 'adapters') report(errors, sourceFile, entry.node, 'panel may not import adapters directly')
-    if (['application', 'composition', 'worker-entrypoint', 'worker', 'worker-presentation'].includes(to)) report(errors, sourceFile, entry.node, `panel may not import ${to}`)
-    if (isNodeInfrastructure(specifier)) report(errors, sourceFile, entry.node, `Node.js import ${specifier} is not allowed in panel UI`)
-  }
-  if (from === 'worker-presentation' && ['panel', 'panel-entrypoint', 'adapters'].includes(to)) report(errors, sourceFile, entry.node, `worker presentation may not import ${to}`)
-  if (workerRole(from) && ['panel', 'panel-entrypoint'].includes(to)) report(errors, sourceFile, entry.node, `worker production code may not import ${to}`)
-  if (from === 'adapters' && ['panel', 'panel-entrypoint', 'composition', 'worker-presentation', 'worker-entrypoint'].includes(to)) report(errors, sourceFile, entry.node, `adapters may not import ${to}`)
-  if (from === 'adapters' && to === 'application' && entry.kind !== 'import-type') report(errors, sourceFile, entry.node, 'adapters may import application only as types through ports or interfaces')
-  if (from === 'adapters' && to === 'application' && entry.kind === 'import-type') {
-    const targetPath = target ? path.relative(root, target).split(path.sep).join('/') : ''
-    if (!targetPath.endsWith('/ports.ts') && !targetPath.endsWith('/editor.ts')) report(errors, sourceFile, entry.node, 'adapters may import only typed application ports or interfaces')
-  }
-  if (target && to === 'unknown') report(errors, sourceFile, entry.node, 'internal production dependency has unknown architecture role')
-  if (['domain', 'application', 'panel', 'panel-entrypoint'].includes(from) && isNodeInfrastructure(specifier)) report(errors, sourceFile, entry.node, `Node.js import ${specifier} is not allowed in ${from} UI or clean layer`)
 }
 
 export function checkArchitecture(root = process.cwd()) {
@@ -276,15 +313,10 @@ export function checkArchitecture(root = process.cwd()) {
     }
     graph.set(file, edges)
     runtimeGraph.set(file, runtimeEdges)
-    if (standaloneProduction.has(file) && roleOf(file, root) === 'contracts') checkSerializableContracts(sourceFile, errors)
-    const role = roleOf(file, root)
-    if (standaloneProduction.has(file) && ['domain', 'application', 'panel', 'panel-entrypoint'].includes(role)) {
-      function visit(node) {
-        if (ts.isIdentifier(node) && ['process', 'Buffer', 'WebSocket', 'require', '__dirname', '__filename'].includes(node.text)) report(errors, sourceFile, node, `infrastructure global ${node.text} is not allowed in ${role}`)
-        if (ts.isQualifiedName(node) && node.left.getText(sourceFile) === 'NodeJS') report(errors, sourceFile, node, `NodeJS type is not allowed in ${role}`)
-        ts.forEachChild(node, visit)
-      }
-      visit(sourceFile)
+    if (standaloneProduction.has(file)) {
+      const role = roleOf(file, root)
+      if (role === 'contracts') checkSerializableContracts(sourceFile, errors)
+      checkInfrastructureGlobals(sourceFile, role, errors)
     }
   }
 
@@ -301,14 +333,13 @@ export function checkArchitecture(root = process.cwd()) {
       seen.add(target)
       const to = roleOf(target, root)
       const through = path.relative(root, target).split(path.sep).join('/')
-      if (to === 'unknown') report(errors, origin, origin, `dependency chain reaches unknown architecture role through ${through}`)
-      if (panelRole(from) && ['adapters', 'application', 'composition', 'worker', 'worker-presentation', 'worker-entrypoint'].includes(to)) report(errors, origin, origin, `dependency chain reaches forbidden ${to} through ${through}`)
-      if (from === 'worker-presentation' && ['panel', 'panel-entrypoint', 'adapters'].includes(to)) report(errors, origin, origin, `dependency chain reaches forbidden ${to} through ${through}`)
-      if (workerRole(from) && ['panel', 'panel-entrypoint'].includes(to)) report(errors, origin, origin, `dependency chain reaches forbidden ${to} through ${through}`)
-      if (from === 'adapters' && ['panel', 'panel-entrypoint', 'composition', 'worker-presentation'].includes(to)) report(errors, origin, origin, `dependency chain reaches ${to}`)
-      if (from === 'domain' && to !== 'domain') report(errors, origin, origin, `dependency chain reaches ${to}`)
-      if (from === 'presentation-shared' && !['contracts', 'presentation-shared'].includes(to)) report(errors, origin, origin, `dependency chain reaches ${to}`)
-      if (from === 'application' && ['adapters', 'panel', 'panel-entrypoint', 'worker-presentation', 'composition', 'worker-entrypoint', 'cli'].includes(to)) report(errors, origin, origin, `dependency chain reaches ${to}`)
+      const policy = ROLE_POLICIES[from]
+      if (policy && !policy.allowed.includes(to)) {
+        const prefix = panelRole(from) || from === 'worker-presentation' || workerRole(from)
+          ? 'dependency chain reaches forbidden'
+          : 'dependency chain reaches'
+        report(errors, origin, origin, `${prefix} ${to} through ${through}`)
+      }
       queue.push(...(runtimeGraph.get(target) ?? []))
     }
   }
