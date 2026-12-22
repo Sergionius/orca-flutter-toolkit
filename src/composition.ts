@@ -31,6 +31,7 @@ import { createDeviceToolsService } from './application/devices/tools.ts'
 import { createLogsService, type LogsService } from './application/logs/service.ts'
 import { createManagedPidStore } from './adapters/storage/managed-pids.ts'
 import { fetchWidgetTree } from './adapters/devtools/widgets.ts'
+import type { VmClient } from './adapters/devtools/vm.ts'
 import { takeScreenshot } from './adapters/devtools/screenshot.ts'
 import { copyToClipboard } from './adapters/node/clipboard.ts'
 import { avdCreatePlan, createAndroidSdkAdapter } from './adapters/flutter/avd.ts'
@@ -98,7 +99,7 @@ export type ApplicationOptions = {
   spawnFlutter?: typeof spawn
   onLaunch?: ((run: ManagedRun) => void | Promise<void>) | null
   deviceCommands?: DeviceCommands
-  widgetConnect?: unknown
+  widgetConnect?: (uri: string) => Promise<VmClient>
   activity?: ActivityCoordinator
   devtools?: DevToolsOptions
 }
@@ -109,20 +110,13 @@ const commands = createFlutterCommands()
 export function createApplication(
   orca: OrcaAPI,
   onChange: () => void,
-  optionsOrSpawn: ApplicationOptions | typeof spawn = spawn,
-  onLaunch: ((run: ManagedRun) => void | Promise<void>) | null = null,
-  deviceCommands: DeviceCommands = {},
-  widgetConnect: unknown = null,
-  activities: ActivityCoordinator = createActivityCoordinator()
+  options: ApplicationOptions = {}
 ) {
-  const options = typeof optionsOrSpawn === 'function'
-    ? { spawnFlutter: optionsOrSpawn, onLaunch, deviceCommands, widgetConnect, activity: activities }
-    : optionsOrSpawn
   const spawnFlutter = options.spawnFlutter ?? spawn
   const launchCallback = options.onLaunch ?? null
   const commandOverrides = options.deviceCommands ?? {}
-  const widgetConnection = options.widgetConnect ?? null
-  const activityCoordinator = options.activity ?? activities
+  const widgetConnection = options.widgetConnect
+  const activityCoordinator = options.activity ?? createActivityCoordinator()
   let logsService: LogsService
   let deviceToolsService: ReturnType<typeof createDeviceToolsService>
   const workspaceHost = createOrcaWorkspaceHost(orca)
@@ -280,20 +274,13 @@ export function createApplication(
     onChange
   })
 
-  const configurations = () => configurationService.configurations()
-  const writeLaunchConfiguration = (input: Parameters<typeof configurationService.writeLaunchConfiguration>[0]) => configurationService.writeLaunchConfiguration(input)
-  const selectConfiguration = (name: string, expectedId?: string) => configurationService.selectConfiguration(name, expectedId)
-
   const selectDevice = (id: string, expectedId?: string) => devicesService.selectDevice(id, expectedId)
-  const nextDevice = () => devicesService.nextDevice()
-  const emulators = () => devicesService.emulators()
   const sdkService = createSdkService({
     workspace: async () => { const ws = await workspaceManager.focusedWorkspace(); return { id: ws.id, path: ws.path, flutter: ws.flutter } },
     runVersion: async (ws) => (await commands.flutter({ ...ws, dart: ws.flutter }, ['--version', '--machine'], 90_000)).stdout,
     fvmPin
   })
 
-  const launchEmulator = (id: string) => devicesService.launchEmulator(id)
   const sdkAdapter = createAndroidSdkAdapter({ override: commandOverrides.sdkRoot })
   const avdService = createAvdService({
     workspace: async () => {
@@ -342,7 +329,6 @@ export function createApplication(
   const stopLogStream = (id: string | undefined) => logsService.stop(id ?? workspaceManager.id ?? undefined)
 
   // Read-only SDK facts for the Tools tab; upgrade and doctor stay terminal commands.
-  const sdkInfo = () => sdkService.info()
 
   const qualityPorts = {
     workspace: async () => {
@@ -362,19 +348,12 @@ export function createApplication(
   // Read-only signing checks for a store release target; a warning, not a certificate.
   const releaseChecks = (target: string, expectedId?: string) => releaseChecksService.check(target, expectedId)
 
-  const tests = () => testingService.tests()
   const startTests = (input: { workspaceId?: string; packageName?: string; scope: unknown; coverage?: boolean; device?: string | null }) => testingService.start(input)
-  const cancelTests = (id: string | undefined) => testingService.cancel(id)
 
   // Dependencies as pub sees them; commands that change them run in a terminal the person watches.
-  const pubOutdated = () => packagesService.outdated()
   const pub = (action: string, input: unknown) => packagesService.command(action, input as { names?: unknown; name?: unknown; dev?: unknown })
-  const localizations = () => localizationsService.audit()
 
-  const buildOptions = () => buildService.options()
   const startBuild = (input: { workspaceId: string; packageName: string; target: string; mode: string; configuration: string | null }) => buildService.start(input)
-  const cancelBuild = (id: string | undefined) => buildService.cancel(id)
-  const openBuildDirectory = (opts: { workspaceId?: string; packageName?: string; target?: string; mode?: string } = {}) => buildService.openDirectory(opts)
 
   const runPorts: RunServicePorts = {
     workspace: {
@@ -404,9 +383,6 @@ export function createApplication(
   const control = (action: string, id = workspaceManager.id) => runService.control(action, id)
   const reloadForSave = (input: { workspaceId: string | null; path: string }) => runService.reloadForSave(input)
 
-  const analyze = () => projectAnalysis.analyze()
-  const openFile = (file: string) => projectsService.openFile(file)
-  const project = (platformTypes: string[] = []) => projectsService.project(platformTypes)
   const enablePlatform = (platform: string) => projectsService.enablePlatform(platform)
 
   const debugSessions = createDebugSessions({
@@ -473,7 +449,6 @@ export function createApplication(
     killPreview: options.devtools?.killPreview
   })
 
-  // DevTools application facade. The remaining Run integration is migrated separately.
   devtoolsService = createDevToolsService({
     workspace: async () => { const ws = await workspaceManager.focusedWorkspace(); return { id: ws.id, path: ws.path, workspaceRoot: ws.workspaceRoot, dart: ws.dart, flutter: ws.flutter } },
     currentDevice: () => workspaceManager.preference()?.device?.id ?? null,
@@ -484,7 +459,7 @@ export function createApplication(
     currentRun: (id) => activeRun(id),
     vm: { callExtension, toggle: async (uri, name) => String(await toggleVm(uri, name)), cancelInspect },
     widgetTree: async (uri) => {
-      const tree = await fetchWidgetTree(uri, widgetConnection ? { connect: widgetConnection as (uri: string) => Promise<import('./adapters/devtools/vm.ts').VmClient> } : {})
+      const tree = await fetchWidgetTree(uri, widgetConnection ? { connect: widgetConnection } : {})
       return { workspaceId: null, truncated: tree.truncated, nodes: tree.nodes, root: tree.root }
     },
     isInside,
@@ -492,10 +467,6 @@ export function createApplication(
     screenshot: (file, root, deviceId) => takeScreenshot(file, root, deviceId),
     copyUri: options.devtools?.copyUri ?? ((value) => copyToClipboard(value))
   })
-
-  const allProjects = (task: string) => projectsService.allProjects(task)
-  const openInXcode = () => projectsService.openInXcode()
-  const openInAndroidStudio = () => projectsService.openInAndroidStudio()
 
   const dispose = () => lifecycle.dispose()
 
@@ -507,12 +478,12 @@ export function createApplication(
     snapshot,
     runCommand,
     devices,
-    launchConfigurations: configurations,
-    selectConfiguration,
+    launchConfigurations: configurationService.configurations,
+    selectConfiguration: configurationService.selectConfiguration,
     selectDevice,
-    nextDevice,
-    emulators,
-    launchEmulator,
+    nextDevice: devicesService.nextDevice,
+    emulators: devicesService.emulators,
+    launchEmulator: devicesService.launchEmulator,
     androidImages: avdService.androidImages,
     prepareAvd: avdService.prepareAvd,
     setGps,
@@ -520,25 +491,25 @@ export function createApplication(
     widgetTree: devtoolsService.widgetTree,
     startLogStream,
     stopLogStream,
-    sdkInfo,
+    sdkInfo: sdkService.info,
     startRun,
     startBuild,
-    cancelBuild,
-    buildOptions,
-    openBuildDirectory,
-    localizations,
+    cancelBuild: buildService.cancel,
+    buildOptions: buildService.options,
+    openBuildDirectory: buildService.openDirectory,
+    localizations: localizationsService.audit,
     releaseChecks,
-    tests,
+    tests: testingService.tests,
     startTests,
-    cancelTests,
-    pubOutdated,
+    cancelTests: testingService.cancel,
+    pubOutdated: packagesService.outdated,
     pub,
-    writeLaunchConfiguration,
+    writeLaunchConfiguration: configurationService.writeLaunchConfiguration,
     control,
     reloadForSave,
-    analyze,
-    openFile,
-    project,
+    analyze: projectAnalysis.analyze,
+    openFile: projectsService.openFile,
+    project: projectsService.project,
     enablePlatform,
     widgetPreview: devtoolsService.widgetPreview,
     openSidebar: devtoolsService.openSidebar,
@@ -547,9 +518,9 @@ export function createApplication(
     screenshot: devtoolsService.screenshot,
     rerun,
     copyUri: devtoolsService.copyUri,
-    allProjects,
-    openInXcode,
-    openInAndroidStudio,
+    allProjects: projectsService.allProjects,
+    openInXcode: projectsService.openInXcode,
+    openInAndroidStudio: projectsService.openInAndroidStudio,
     dispose
   }
 }
