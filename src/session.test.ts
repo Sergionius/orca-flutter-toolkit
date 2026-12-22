@@ -14,7 +14,7 @@ import { installTestSdk } from './test-sdk-fixture.ts'
 installTestSdk()
 
 function child() {
-  const proc = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), sent: [], events: [] })
+  const proc = Object.assign(new EventEmitter(), { pid: undefined as number | undefined, stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), sent: [], events: [] })
   proc.stdin.on('data', (data) => proc.sent.push(JSON.parse(data)[0]))
   proc.event = (event, params = {}) => { proc.events.push({ event, params }); proc.stdout.write(`${JSON.stringify([{ event, params }])}\n`) }
   proc.reply = (result, id = proc.sent.at(-1).id) => proc.stdout.write(`${JSON.stringify([{ id, result }])}\n`)
@@ -276,6 +276,80 @@ test('DevTools resources and Editor callbacks follow workspace and package chang
   await assert.rejects(pending, /changed|cancelled|disposed/)
   assert.equal(devtools.openedTabs.length, openedBeforePending)
   session.dispose()
+})
+
+test('createApplication releases owned Run, DevTools, Preview and Log Stream resources exactly once', async (t) => {
+  const devtools = createDevToolsTestSupport()
+  const logChildren: Array<ReturnType<typeof child>> = []
+  const logKills: number[] = []
+  const { session, children, focus } = await fixture(t, {
+    devtools,
+    deviceCommands: {
+      listDevices: async () => [{ id: 'emulator-1', name: 'Test emulator', platformType: 'android' }],
+      execFile: async () => ({ stdout: '1' }),
+      spawn: () => {
+        const stream = child()
+        logChildren.push(stream)
+        return Object.assign(stream, { pid: 8000 + logChildren.length })
+      },
+      killStream: (pid) => {
+        if (typeof pid === 'number') logKills.push(pid)
+        const stream = logChildren.find((candidate) => candidate.pid === pid)
+        stream?.emit('exit')
+      }
+    }
+  })
+
+  await session.startRun()
+  const run = children[0]
+  run.ready('app-A')
+  run.event('app.debugPort', { appId: 'app-A', wsUri: 'http://127.0.0.1:1234/a/' })
+  await session.selectDevice('emulator-1', 'A')
+  await session.startLogStream({ workspaceId: 'A', id: 'emulator-1' })
+  await session.openSidebar()
+  const previews = await Promise.all([session.widgetPreview(), session.widgetPreview(), session.widgetPreview()])
+  assert.equal(previews.length, 3)
+  assert.equal(devtools.toolingSessions.length, 1)
+  assert.equal(devtools.previewChildren.length, 1)
+  assert.equal(logChildren.length, 1)
+  assert.deepEqual(devtools.toolingSessions[0].pids, [7000, 7100])
+  assert.equal(devtools.previewChildren[0].pid, 7200)
+  assert.equal(logChildren[0].pid, 8001)
+  assert.deepEqual(devtools.activeResources(), { tooling: [0], preview: [7200] })
+
+  const firstClient = devtools.dtds[0]
+  const oldEditorDevices = firstClient.handlers.get('Editor.getDevices')!
+  firstClient.setOpen(false)
+  await session.openSidebar()
+  assert.equal(devtools.toolingSessions.length, 2)
+  assert.deepEqual(devtools.toolingStops, [0])
+  assert.deepEqual(devtools.previewKills, [7200])
+  assert.deepEqual(devtools.activeResources(), { tooling: [1], preview: [] })
+  assert.equal(session.snapshot().logStream.state, 'running')
+  assert.equal(run.sent.some((frame) => frame.method === 'app.stop'), false)
+
+  focus('B')
+  await session.context()
+  await assert.rejects(() => oldEditorDevices({}), /Workspace changed|cancelled/i)
+  assert.deepEqual(devtools.activeResources(), { tooling: [], preview: [] })
+  assert.equal(session.snapshot().logStream, null)
+  assert.equal(run.sent.some((frame) => frame.method === 'app.stop'), false)
+  focus('A')
+  assert.equal(session.snapshot().logStream.state, 'running')
+  assert.equal(session.snapshot().session?.device, 'app-A')
+  focus('B')
+  const tabsBeforeDispose = devtools.openedTabs.length
+  session.dispose()
+  session.dispose()
+  const eventsAfterDispose = devtools.dtds.reduce((total, client) => total + client.events.length, 0)
+  assert.deepEqual(devtools.activeResources(), { tooling: [], preview: [] })
+  assert.equal(devtools.toolingStops.length, 2)
+  assert.deepEqual(devtools.previewKills, [7200])
+  assert.deepEqual(logKills, [8001])
+  await assert.rejects(session.openSidebar(), /disposed|cancelled/i)
+  await flush()
+  assert.equal(devtools.openedTabs.length, tabsBeforeDispose)
+  assert.equal(devtools.dtds.reduce((total, client) => total + client.events.length, 0), eventsAfterDispose)
 })
 
 test('DevTools can open before Run and Run remains independent when DevTools is absent', async (t) => {

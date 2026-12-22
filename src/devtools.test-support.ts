@@ -38,6 +38,7 @@ export type DevToolsTestSupport = DevToolsOptions & {
   openedTabs: Array<{ url: string; options: { split?: string; worktree?: string | null; title?: string } }>
   copiedUris: string[]
   delayTooling: (gate: Promise<void>) => void
+  activeResources: () => { tooling: number[]; preview: number[] }
 }
 
 function fakeChild(pid: number): FakeChild {
@@ -105,7 +106,12 @@ export function createDevToolsTestSupport(): DevToolsTestSupport {
       dtd: { uri: `ws://127.0.0.1:${4040 + index}/dtd`, secret: 'test-secret' },
       baseUrl: `http://127.0.0.1:${4041 + index}/`,
       pids: [7000 + index, 7100 + index],
-      stop: () => { toolingStops.push(index); operations.push(`tooling:stop:${index}`); client.close() }
+      stop: () => {
+        if (toolingStops.includes(index)) return
+        toolingStops.push(index)
+        operations.push(`tooling:stop:${index}`)
+        client.close()
+      }
     }
     toolingSessions.push(session)
     return session
@@ -128,8 +134,21 @@ export function createDevToolsTestSupport(): DevToolsTestSupport {
     delayTooling(gate) { toolingGate = gate },
     startTooling,
     startPreview,
-    killPreview(pid) { if (typeof pid === 'number') { previewKills.push(pid); operations.push(`preview:stop:${pid}`) } },
+    killPreview(pid) {
+      if (typeof pid !== 'number') return
+      const child = previewChildren.find((candidate) => candidate.pid === pid)
+      if (!child || child.killed) return
+      child.killed = true
+      previewKills.push(pid)
+      operations.push(`preview:stop:${pid}`)
+    },
     async openTab(url, options) { openedTabs.push({ url, options }); operations.push(`tab:${url}`) },
-    async copyUri(value) { copiedUris.push(value) }
+    async copyUri(value) { copiedUris.push(value) },
+    activeResources() {
+      return {
+        tooling: toolingSessions.map((_, index) => index).filter((index) => !toolingStops.includes(index)),
+        preview: previewChildren.map((child) => child.pid).filter((pid) => !previewKills.includes(pid))
+      }
+    }
   }
 }

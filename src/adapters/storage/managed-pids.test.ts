@@ -24,6 +24,15 @@ test('managed pid store keeps independent tooling, preview and log pids isolated
   assert.deepEqual(value, [403])
 })
 
+test('managed pid store retains a process until exit is confirmed', async () => {
+  let value: unknown = []
+  const store = createManagedPidStore({ get: async () => value, set: async (_key, next) => { value = next } })
+  await store.add(909)
+  assert.deepEqual(value, [909])
+  await store.remove(909)
+  assert.deepEqual(value, [])
+})
+
 test('managed pid store accepts legacy arrays and clears them for stale recovery', async () => {
   let value: unknown = [11, 'bad', 11, undefined]
   const killed: unknown[] = []

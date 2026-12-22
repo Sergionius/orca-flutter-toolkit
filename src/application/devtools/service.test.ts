@@ -133,6 +133,26 @@ test('devtools service coalesces concurrent tooling and restarts after connectio
   service.dispose()
 })
 
+test('startup and cleanup failures remain handled across repeated dispose', async () => {
+  const fixture = createDevToolsFixture({ toolingStart: 'controlled' })
+  const service = createDevToolsService(fixture.ports)
+  const pending = service.ensureTooling()
+  while (!fixture.toolingGate) await new Promise((resolve) => setImmediate(resolve))
+  fixture.rejectTooling(new Error('startup failed'))
+  await assert.rejects(pending, /startup failed/)
+  service.dispose()
+  service.dispose()
+
+  const cleanupFixture = createDevToolsFixture()
+  const cleanupService = createDevToolsService(cleanupFixture.ports)
+  const tooling = await cleanupService.ensureTooling()
+  tooling.stop = () => { throw new Error('cleanup failed') }
+  cleanupService.dispose()
+  cleanupService.dispose()
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(cleanupFixture.toolingStops.size, 0)
+})
+
 test('closed tooling can fail once and recover on a later request', async () => {
   const fixture = createDevToolsFixture({ toolingStart: 'controlled' })
   const service = createDevToolsService(fixture.ports)
