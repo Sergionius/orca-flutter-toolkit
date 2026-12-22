@@ -4,8 +4,8 @@
   "execution": "trusted-worker",
   "id": "flutter-toolkit",
   "name": "Flutter Toolkit",
-  "version": "1.5.0",
-  "description": "Run Flutter apps per workspace, hot reload or restart, inspect with DevTools, build locally and connect coding agents.",
+  "version": "1.6.0",
+  "description": "Run and hot reload Flutter apps, search live logs, inspect widgets, test, build and connect local AI agents in Orca.",
   "author": {
     "name": "Sergio Malkin (Sergionius)"
   },
@@ -13,8 +13,40 @@
   "icon": "assets/icon.png",
   "cover": {
     "path": "assets/cover.webp",
-    "alt": "Flutter Toolkit for Orca with an illustration of the run controls and device selector"
+    "alt": "Flutter Toolkit for Orca with hot reload controls and the Flutter Logs editor"
   },
+  "screenshots": [
+    {
+      "path": "docs/media/panel-run.png",
+      "alt": "A debug session on an iPhone simulator with Reload, Restart and recent application output",
+      "caption": "Run a Flutter app and hot reload changes in the current workspace."
+    },
+    {
+      "path": "docs/media/flutter-logs.webp",
+      "alt": "Flutter Logs with a formatted JSON response, a slow frame warning and a weather request timeout",
+      "caption": "Search live application logs and inspect JSON in a full editor tab."
+    },
+    {
+      "path": "docs/media/devtools.webp",
+      "alt": "Expanded DevTools section with Inspector, Performance, Network and a widget tree",
+      "caption": "Inspect the widget tree or open a DevTools page."
+    },
+    {
+      "path": "docs/media/build.webp",
+      "alt": "Release Android App Bundle selected with signing checks and recent builds",
+      "caption": "Check signing settings and find local build artifacts."
+    },
+    {
+      "path": "docs/media/tests.webp",
+      "alt": "Six passing tests grouped by file and a coverage report showing 94 percent of lines covered",
+      "caption": "Review test results, timings and coverage by file."
+    },
+    {
+      "path": "docs/media/agents.webp",
+      "alt": "Flutter Toolkit CLI output for session status, filtered errors, hot reload and recent messages",
+      "caption": "Give a local coding agent access to the running app through the CLI."
+    }
+  ],
   "engines": {
     "orca": ">=1.4.259"
   },
@@ -50,6 +82,15 @@
         "icon": "layers",
         "entry": "src/panel.tsx",
         "ui": "components"
+      }
+    ],
+    "customEditors": [
+      {
+        "id": "flutter-logs",
+        "title": "Flutter Logs",
+        "extensions": [".flutterlogs"],
+        "entry": "src/presentation/panel/log-editor.ts",
+        "frame": "isolated"
       }
     ],
     "commands": [
