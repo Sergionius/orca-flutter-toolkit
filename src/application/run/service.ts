@@ -139,7 +139,7 @@ export function createRunService(ports: RunServicePorts): RunService {
     const run = checkedRun(input)
     const limit = Math.min(100, Math.max(1, Math.floor(input.limit ?? 100)))
     const page = run.history.page({ limit, beforeId: input.beforeId, afterId: input.afterId, filter: input.filter })
-    return { historyId: run.history.id, ...run.history.bounds(), records: page.records, pageFirstId: page.firstId, pageLastId: page.lastId, hasPrevious: page.hasPrevious, hasNext: page.hasNext }
+    return { historyId: run.history.id, ...run.history.bounds(), records: page.records, pageFirstId: page.firstId, pageLastId: page.lastId, hasPrevious: page.hasPrevious, hasNext: page.hasNext, matchingCount: page.matchingCount }
   }
 
   async function clearRunLogs(input: RunLogClearInput) {

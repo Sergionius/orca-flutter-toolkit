@@ -11,7 +11,7 @@ export type RunLogHistory = {
   after(id: number): readonly RunLogRecord[]
   latest(limit: number): readonly RunLogRecord[]
   bounds(): { firstId: number | null; lastId: number | null; count: number; evicted: number; clearRevision: number }
-  page(options: { limit: number; beforeId?: number; afterId?: number; filter?: RunLogFilter }): { records: RunLogRecord[]; firstId: number | null; lastId: number | null; hasPrevious: boolean; hasNext: boolean }
+  page(options: { limit: number; beforeId?: number; afterId?: number; filter?: RunLogFilter }): { records: RunLogRecord[]; firstId: number | null; lastId: number | null; hasPrevious: boolean; hasNext: boolean; matchingCount: number }
   clear(): void
 }
 
@@ -110,7 +110,8 @@ export function createRunLogHistory(historyId = `run-${Date.now().toString(36)}-
         firstId: recordsPage[0]?.id ?? null,
         lastId: recordsPage.at(-1)?.id ?? null,
         hasPrevious: beforeId == null ? scoped.length > recordsPage.length : matching.some((record) => record.id < (recordsPage[0]?.id ?? beforeId)),
-        hasNext: afterId == null ? matching.some((record) => record.id > (recordsPage.at(-1)?.id ?? 0)) : scoped.length > recordsPage.length
+        hasNext: afterId == null ? matching.some((record) => record.id > (recordsPage.at(-1)?.id ?? 0)) : scoped.length > recordsPage.length,
+        matchingCount: matching.length
       }
     },
     clear() { records = []; bytes = 0; clearRevision++ }

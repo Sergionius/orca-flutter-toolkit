@@ -33,6 +33,7 @@ export type RunLogPage = RunLogHistorySnapshot & {
   pageLastId: number | null
   hasPrevious: boolean
   hasNext: boolean
+  matchingCount: number
 }
 
 export type RunLogClearInput = { workspaceId: string; packageName: string | null; runId: string }
