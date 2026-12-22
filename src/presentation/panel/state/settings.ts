@@ -1,0 +1,11 @@
+import { atom } from 'orca'
+import type { Language } from '../../../i18n.ts'
+
+export const settings = atom<Record<string, unknown> | null>(null)
+export const sdkPathDraft = atom('')
+export const language = atom<Language>('en')
+
+export const SDK_MODES: string[] = ['auto', 'fvm', 'flutter']
+export const LANGUAGES: string[] = ['auto', 'en', 'ru']
+export const BOOLEAN_SETTINGS: string[] = ['hotReloadOnSave', 'formatOnSave', 'agentBridge', 'agentRefresh']
+export const OFF_BY_DEFAULT = new Set<string>(['formatOnSave'])

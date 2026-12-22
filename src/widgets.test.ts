@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { DISPOSE_GROUP, SUMMARY_TREE, TREE_READY, fetchWidgetTree, normalizeTree, parseTreeJson, sourceOf, widgetName } from './widgets.ts'
+import { DISPOSE_GROUP, SUMMARY_TREE, TREE_READY, fetchWidgetTree, normalizeTree, parseTreeJson, sourceOf, widgetName } from './adapters/devtools/widgets.ts'
 
 // Recorded verbatim from a live app on Flutter 3.50.1: the VM service wraps the tree in {"result": …}.
 const liveTree = readFileSync(new URL('./widgets.tree.fixture.json', import.meta.url), 'utf8')

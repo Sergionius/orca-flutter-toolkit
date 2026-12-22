@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { launchConfigurations, normalizeConfiguration, parseJsonc, stripJsonc, updateLaunchDocument } from './launch.ts'
+import { launchConfigurations, normalizeConfiguration, parseJsonc, shellQuote, stripJsonc, updateLaunchDocument } from './domain/configuration/document.ts'
+import { configuredDevice, validDeviceId } from './domain/configuration/launch.ts'
 
 const LAUNCH = `{
   // Per-environment entries, like mobile-indigo's .vscode/launch.json

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { configurationFromForm, emptyForm, formFromEntry } from './config-form.ts'
+import { configurationFromForm, emptyForm, formFromEntry } from './domain/configuration/form.ts'
 
 test('the form shows an entry as editable lines and rebuilds it without the empty fields', () => {
   const form = formFromEntry({

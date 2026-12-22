@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { openOrcaTab, TabUnavailable } from './session.ts'
+import { openOrcaTab, TabUnavailable } from './adapters/orca/tabs.ts'
 
 const local = 'http://127.0.0.1:9102/shared_preferences_ext?uri=private-token'
 

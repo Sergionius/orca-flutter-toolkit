@@ -24,33 +24,14 @@
   },
   "include": [
     "main.ts",
-    "src/orca-ambient.ts",
-    "src/orca-ambient.d.ts",
-    "src/agent.ts",
-    "src/arb.ts",
-    "src/avd.ts",
-    "src/build.ts",
-    "src/config-form.ts",
-    "src/device-logs.ts",
-    "src/device-tools.ts",
-    "src/dtd.ts",
-    "src/format.ts",
-    "src/i18n.ts",
-    "src/launch-plan.ts",
-    "src/launch.ts",
-    "src/log-stream.ts",
-    "src/machine.ts",
-    "src/projects.ts",
-    "src/pub.ts",
-    "src/refresh-bridge.ts",
-    "src/run.ts",
-    "src/sdk-info.ts",
-    "src/sdk.ts",
-    "src/session.ts",
-    "src/signing.ts",
-    "src/test-sdk-fixture.ts",
-    "src/tests.ts",
-    "src/vm.ts",
-    "src/widgets.ts"
+    "src/**/*.ts"
+  ],
+  "exclude": [
+    "src/**/*.test.ts",
+    "src/*test-support.ts",
+    "src/panel.check.ts",
+    "src/panel.test.ts",
+    "src/panel.tsx",
+    "src/presentation/panel/**/*.tsx"
   ]
 }

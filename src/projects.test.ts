@@ -3,7 +3,74 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
-import { flutterProjects, flutterProjectNames } from './projects.ts'
+import { discoverFlutterProjects, discoverProjectNames } from './adapters/node/project-discovery.ts'
+const flutterProjects = discoverFlutterProjects
+const flutterProjectNames = discoverProjectNames
+import { createProjectsService } from './application/projects/service.ts'
+import { workspaceCommand } from './adapters/orca/terminal.ts'
+
+test('project service preserves Problems file opening and IDE actions', async () => {
+  const opened: string[] = []
+  const xcode: string[] = []
+  const androidStudio: string[] = []
+  const service = createProjectsService({
+    workspace: async () => ({ id: 'ws', path: '/workspace/app', workspaceRoot: '/workspace', flutter: 'flutter', dart: 'dart' }),
+    run: async () => ({ stdout: '{"android-studio-dir":"/opt/android-studio"}' }),
+    terminal: async () => '', command: async () => '',
+    openFile: async (_id, absolute, relative) => opened.push(`${absolute}|${relative}`),
+    project: () => ({ present: [], extensions: [] }),
+    exists: (path) => path === '/workspace/app/ios/Runner.xcworkspace' || path === '/workspace/app/android',
+    folders: () => [],
+    isFlutterProject: () => false,
+    openXcode: async (path) => xcode.push(path),
+    openAndroidStudio: async (dir, android, platform) => androidStudio.push(`${dir}|${android}|${platform}`),
+    platform: 'darwin'
+  })
+
+  assert.equal(await service.openFile('lib/main.dart'), 'Opened lib/main.dart')
+  assert.deepEqual(opened, ['/workspace/app/lib/main.dart|lib/main.dart'])
+  assert.equal(await service.openInXcode(), 'Opened ios/Runner.xcworkspace')
+  assert.deepEqual(xcode, ['/workspace/app/ios/Runner.xcworkspace'])
+  assert.equal(await service.openInAndroidStudio(), 'Opened android in Android Studio')
+  assert.deepEqual(androidStudio, ['/opt/android-studio|/workspace/app/android|darwin'])
+})
+
+test('runCommand selects only the workspace Flutter or Dart executable', async () => {
+  const terminals: unknown[] = []
+  const service = createProjectsService({
+    workspace: async () => ({ id: 'ws', path: '/workspace/app', workspaceRoot: '/workspace', flutter: 'fvm flutter', dart: 'fvm dart' }),
+    run: async () => ({ stdout: '' }),
+    terminal: async () => '',
+    command: async (request) => { terminals.push(request); return 'terminal' },
+    openFile: async () => {}, project: () => ({ present: [], extensions: [] }),
+    exists: () => false, folders: () => [], isFlutterProject: () => false,
+    openXcode: async () => {}, openAndroidStudio: async () => {}, platform: 'darwin'
+  })
+
+  assert.equal(await service.runCommand({ tool: 'flutter', title: 'Flutter: Test', args: 'test', enter: false }), 'terminal')
+  assert.deepEqual(terminals, [{ workspaceId: 'ws', workspaceRoot: '/workspace', path: '/workspace/app', title: 'Flutter: Test', tool: 'fvm flutter', args: 'test', enter: false }])
+  await assert.rejects(service.runCommand({ tool: 'node', title: 'Node', args: 'script' }), /Unknown project tool/)
+  assert.equal(workspaceCommand({ workspaceId: 'ws', workspaceRoot: '/workspace', path: '/workspace/my app', title: 'Test', tool: 'flutter', args: 'test' }), "cd '/workspace/my app' && flutter test")
+  assert.equal(workspaceCommand({ workspaceId: 'ws', workspaceRoot: '/workspace', path: '/workspace', title: 'Test', tool: 'fvm flutter', args: 'test' }), 'fvm flutter test')
+})
+
+test('enablePlatform does not fall back to a terminal after context changes', async () => {
+  let current = true
+  let release!: () => void
+  const config = new Promise<void>((resolve) => { release = resolve })
+  let terminals = 0
+  const service = createProjectsService({
+    workspace: async () => ({ id: 'ws', path: '/workspace/app', workspaceRoot: '/workspace', flutter: 'flutter', dart: 'dart' }),
+    run: async () => { await config; return { stdout: '{}' } },
+    terminal: async () => { terminals++; return '' }, command: async () => '', openFile: async () => {}, project: () => ({ present: [], extensions: [] }),
+    exists: () => false, folders: () => [], isFlutterProject: () => false, openXcode: async () => {}, openAndroidStudio: async () => {}, platform: 'darwin'
+  })
+  const request = service.enablePlatform('ios', { workspaceId: 'ws', isCurrent: () => current })
+  current = false
+  release()
+  await assert.rejects(request, /Workspace changed/)
+  assert.equal(terminals, 0)
+})
 
 test('discovery ignores pure Dart, generated packages and links; nested apps precede libraries', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'projects-'))

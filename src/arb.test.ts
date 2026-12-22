@@ -3,7 +3,7 @@ import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { auditArb } from './arb.ts'
+import { auditArb } from './adapters/node/localizations.ts'
 
 test('l10n.yaml selects a package-local template and ignores ARB metadata', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'arb-audit-'))

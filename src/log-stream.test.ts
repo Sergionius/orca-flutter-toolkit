@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
 import test from 'node:test'
-import { MAX_STREAM_LINES, NativeLogStream, logStreamPlan } from './log-stream.ts'
+import { MAX_STREAM_LINES, NativeLogStream, logStreamPlan } from './adapters/flutter/log-stream.ts'
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 

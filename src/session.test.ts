@@ -6,16 +6,17 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { PassThrough } from 'node:stream'
 import test from 'node:test'
-import { createSession } from './session.ts'
-import { FlutterMachine } from './machine.ts'
+import { createApplication } from './composition.ts'
+import { createDevToolsTestSupport } from './devtools.test-support.ts'
+import { FlutterMachine } from './adapters/flutter/machine.ts'
 import { installTestSdk } from './test-sdk-fixture.ts'
 
 installTestSdk()
 
 function child() {
-  const proc = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), sent: [] })
+  const proc = Object.assign(new EventEmitter(), { pid: undefined as number | undefined, stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), sent: [], events: [] })
   proc.stdin.on('data', (data) => proc.sent.push(JSON.parse(data)[0]))
-  proc.event = (event, params = {}) => proc.stdout.write(`${JSON.stringify([{ event, params }])}\n`)
+  proc.event = (event, params = {}) => { proc.events.push({ event, params }); proc.stdout.write(`${JSON.stringify([{ event, params }])}\n`) }
   proc.reply = (result, id = proc.sent.at(-1).id) => proc.stdout.write(`${JSON.stringify([{ id, result }])}\n`)
   proc.ready = (appId, mode = 'debug') => {
     proc.event('app.start', { appId, mode, deviceId: appId })
@@ -31,7 +32,7 @@ async function fixture(t, options = {}) {
   writeFileSync(join(root, 'pubspec.yaml'), 'dependencies:\n  flutter:\n    sdk: flutter\n')
   const children = []
   let workspaceId = 'A'
-  const session = createSession({
+  const session = createApplication({
     storage: options.storage ?? { get: async () => null, set: async () => {} }, settings: { get: async (key) => key === 'sdkMode' ? 'flutter' : undefined },
     host: { call: async (method, input) => {
       if (method === 'workspace.readContext') return { workspaceId }
@@ -39,21 +40,335 @@ async function fixture(t, options = {}) {
       if (options.hostCall) return options.hostCall(method, input)
       throw new Error(`Unexpected host method: ${method}`)
     } }
-  }, () => {}, (file, argv) => {
-    if (!options.buildSpawn) {
-      assert.equal(file, 'flutter')
-      assert.ok(argv.includes('--machine'))
-    }
-    const proc = child()
-    children.push(proc)
-    return proc
-  }, null, options.deviceCommands, options.widgetConnect ?? null)
+  }, () => {}, {
+    spawnFlutter: (file, argv) => {
+      if (!options.buildSpawn) {
+        assert.equal(file, 'flutter')
+        assert.ok(argv.includes('--machine'))
+      }
+      const proc = child()
+      children.push(proc)
+      return proc
+    },
+    deviceCommands: options.deviceCommands,
+    widgetConnect: options.widgetConnect ?? null,
+    devtools: options.devtools
+  })
   await session.init()
   t.after(() => children.forEach((c) => c.close()))
   return { session, children, root, focus(id) { workspaceId = id; session.focus(id) } }
 }
 
 const flush = () => new Promise((resolve) => setImmediate(resolve))
+
+test('public VM dump actions reject when no Run is active', async (t) => {
+  const { session } = await fixture(t)
+  await assert.rejects(session.vm('dumpWidgets'), /Nothing is running/)
+  await assert.rejects(session.vm('dumpRenderTree'), /Nothing is running/)
+})
+
+test('session snapshot has one stable transport shape across workspace changes', async (t) => {
+  const { session, focus } = await fixture(t)
+  const idle = session.snapshot()
+  assert.deepEqual(Object.keys(idle).sort(), ['build', 'canRerun', 'configuration', 'device', 'error', 'logStream', 'logs', 'packageName', 'progress', 'projectNames', 'projects', 'session', 'state', 'tests', 'workspaceId'])
+  assert.equal(idle.workspaceId, 'A')
+  assert.equal(idle.build, null)
+  assert.equal(idle.tests, null)
+  assert.equal(idle.logStream, null)
+  assert.equal(idle.device, null)
+  focus('B')
+  await flush()
+  const switched = session.snapshot()
+  assert.equal(switched.workspaceId, 'B')
+  assert.equal(switched.build, null)
+  assert.equal(switched.tests, null)
+  assert.equal(switched.logStream, null)
+})
+
+test('createApplication keeps the public Run lifecycle wired to its fake process', async (t) => {
+  const { session, children } = await fixture(t)
+  await session.startRun()
+  const run = children[0]
+  run.ready('app-A')
+  run.event('app.debugPort', { appId: 'app-A', wsUri: 'http://127.0.0.1:1234/token=/' })
+  assert.equal(session.snapshot().state, 'running')
+
+  const restart = session.control('restart')
+  await flush()
+  assert.equal(run.sent.at(-1).method, 'app.restart')
+  run.reply({ code: 0 })
+  await restart
+
+  const stop = session.control('stop')
+  await flush()
+  assert.equal(run.sent.at(-1).method, 'app.stop')
+  run.reply(true)
+  run.event('app.stop', { appId: 'app-A' })
+  run.close()
+  await stop
+  assert.equal(session.snapshot().state, 'idle')
+})
+
+test('Run → DevTools → VM → Restart → Stop uses the public application path', async (t) => {
+  const devtools = createDevToolsTestSupport()
+  const { session, children, root } = await fixture(t, { devtools })
+  await session.startRun()
+  const run = children[0]
+  run.ready('app-A')
+  const sourceUri = 'http://127.0.0.1:1234/token/'
+  run.event('app.debugPort', { appId: 'app-A', wsUri: sourceUri })
+  assert.deepEqual(run.events.map(({ event }) => event), ['app.start', 'app.started', 'app.debugPort'])
+  assert.equal(session.snapshot().state, 'running')
+
+  await session.openDevToolsPage({ page: 'inspector', requiresDebugSession: true })
+  await flush()
+  await flush()
+  assert.equal(devtools.toolingSessions.length, 1)
+  assert.equal(devtools.dtd.closeCount, 0)
+  assert.ok(devtools.dtd.handlers.has('Editor.getDevices'))
+  assert.ok(devtools.dtd.handlers.has('Editor.getDebugSessions'))
+  assert.deepEqual(devtools.dtd.workspaceRoots, [[pathToFileURL(root).toString()]])
+  assert.ok(devtools.dtd.events.some(({ kind }) => kind === 'debugSessionStarted'))
+
+  const sessions = await devtools.dtd.invoke('Editor', 'getDebugSessions')
+  assert.equal(sessions.debugSessions[0].vmServiceUri, 'ws://127.0.0.1:1234/token/ws')
+  assert.equal(devtools.dtd.vmRegistrations[0].action, 'register')
+  assert.equal(devtools.dtd.vmRegistrations[0].uri, sourceUri)
+
+  const restart = session.control('restart')
+  await flush()
+  assert.equal(run.sent.at(-1).method, 'app.restart')
+  run.reply({ code: 0 })
+  await restart
+  run.event('app.debugPort', { appId: 'app-A', wsUri: sourceUri })
+  await flush()
+  assert.equal(devtools.dtd.vmRegistrations.filter(({ action }) => action === 'register').length, 1)
+
+  const nextUri = 'http://127.0.0.1:5678/next/'
+  run.event('app.debugPort', { appId: 'app-A', wsUri: nextUri })
+  await flush()
+  await flush()
+  assert.deepEqual(devtools.dtd.vmRegistrations.slice(-2).map(({ action, uri }) => `${action}:${uri}`), [
+    `unregister:${sourceUri}`, `register:${nextUri}`
+  ])
+  assert.ok(devtools.dtd.events.some(({ kind, data }) => kind === 'debugSessionChanged' && data.debugSession.vmServiceUri === 'ws://127.0.0.1:5678/next/ws'))
+
+  const stop = session.control('stop')
+  await flush()
+  assert.equal(run.sent.at(-1).method, 'app.stop')
+  run.reply(true)
+  run.event('app.stop', { appId: 'app-A' })
+  run.close()
+  await stop
+  await flush()
+  await flush()
+  assert.equal(session.snapshot().state, 'idle')
+  assert.ok(devtools.dtd.events.some(({ kind, data }) => kind === 'debugSessionStopped' && data.debugSessionId === 'app-A'))
+  assert.equal(devtools.dtd.vmRegistrations.at(-1)?.action, 'unregister')
+  assert.equal((await devtools.dtd.invoke('Editor', 'getDebugSessions')).debugSessions.length, 0)
+  session.dispose()
+  await flush()
+  assert.equal(devtools.toolingStops.length, 1)
+})
+
+test('DevTools resources and Editor callbacks follow workspace and package changes', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'devtools-context-'))
+  t.after(() => rmSync(root, { force: true, recursive: true }))
+  const paths = { A: join(root, 'workspace-a'), B: join(root, 'workspace-b') }
+  for (const path of Object.values(paths)) mkdirSync(path, { recursive: true })
+  writeFileSync(join(paths.A, 'pubspec.yaml'), 'name: app_a\ndependencies:\n  flutter:\n    sdk: flutter\n')
+  mkdirSync(join(paths.A, 'lib'), { recursive: true })
+  writeFileSync(join(paths.A, 'lib', 'main.dart'), 'void main() {}')
+  for (const packageName of ['one', 'two']) {
+    mkdirSync(join(paths.A, 'packages', packageName), { recursive: true })
+    writeFileSync(join(paths.A, 'packages', packageName, 'pubspec.yaml'), `name: ${packageName}\ndependencies:\n  flutter:\n    sdk: flutter\n`)
+  }
+  writeFileSync(join(paths.B, 'pubspec.yaml'), 'name: app_b\ndependencies:\n  flutter:\n    sdk: flutter\n')
+  mkdirSync(join(paths.B, 'lib'), { recursive: true })
+  writeFileSync(join(paths.B, 'lib', 'main.dart'), 'void main() {}')
+  let workspaceId = 'A'
+  const children: ReturnType<typeof child>[] = []
+  const devtools = createDevToolsTestSupport()
+  const workspaces = Object.entries(paths).map(([id, path]) => ({ id, path, hostId: 'local' }))
+  const orca = {
+    storage: { get: async () => null, set: async () => {} },
+    settings: { get: async (key) => key === 'sdkMode' ? 'flutter' : undefined },
+    host: { call: async (method) => {
+      if (method === 'workspace.readContext') return { workspaceId }
+      if (method === 'workspace.list') return { workspaces }
+      throw new Error(`Unexpected host method: ${method}`)
+    } }
+  }
+  const session = createApplication(orca, () => {}, {
+    devtools,
+    spawnFlutter: () => { const proc = child(); children.push(proc); return proc }
+  })
+  await session.init()
+  await session.startRun()
+  const runA = children[0]
+  runA.ready('app-A')
+  runA.event('app.debugPort', { appId: 'app-A', wsUri: 'http://127.0.0.1:1234/a/' })
+  await session.openSidebar()
+  await session.widgetPreview()
+  assert.equal(devtools.toolingSessions.length, 1)
+  assert.equal(devtools.previewChildren.length, 1)
+  const oldEditorDevices = devtools.dtds[0].handlers.get('Editor.getDevices')!
+
+  workspaceId = 'B'
+  session.focus('B')
+  await session.context()
+  await flush()
+  assert.equal(devtools.toolingStops.length, 1)
+  assert.deepEqual(devtools.previewKills, [7200])
+  assert.equal(devtools.dtds[0].closeCount, 1)
+  assert.equal(runA.sent.some((frame) => frame.method === 'app.stop'), false)
+  assert.equal(devtools.toolingSessions.length, 1)
+  await assert.rejects(() => oldEditorDevices({}), /Workspace changed/)
+
+  await session.openSidebar()
+  assert.equal(devtools.toolingSessions.length, 2)
+  assert.notEqual(devtools.toolingSessions[0].client, devtools.toolingSessions[1].client)
+  assert.equal(devtools.dtds[1].events.some(({ kind }) => kind === 'debugSessionStarted'), false)
+
+  workspaceId = 'A'
+  session.focus('A')
+  await session.context()
+  assert.equal(session.snapshot().session?.device, 'app-A')
+  await session.openSidebar()
+  await flush()
+  await flush()
+  assert.equal(devtools.toolingSessions.length, 3)
+  assert.ok(devtools.dtds[2].events.some(({ kind }) => kind === 'debugSessionStarted'))
+  const oldPackageEditorDevices = devtools.dtds[2].handlers.get('Editor.getDevices')!
+
+  const stop = session.control('stop')
+  await flush()
+  runA.reply(true)
+  runA.event('app.stop', { appId: 'app-A' })
+  runA.close()
+  await stop
+  await session.selectPackage('packages/one', 'A')
+  await session.widgetPreview()
+  const previewBeforePackageChange = devtools.previewChildren.length
+  await session.selectPackage('packages/two', 'A')
+  assert.equal(devtools.previewKills.length, 2)
+  assert.equal(devtools.previewChildren.length, previewBeforePackageChange)
+  await assert.rejects(() => oldPackageEditorDevices({}), /Workspace changed/)
+  await session.selectPackage('packages/one', 'A')
+  await session.openSidebar()
+  const toolingCount = devtools.toolingSessions.length
+  await session.selectPackage('packages/one', 'A')
+  assert.equal(devtools.toolingSessions.length, toolingCount)
+
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => { release = resolve })
+  devtools.delayTooling(gate)
+  workspaceId = 'B'
+  session.focus('B')
+  await session.context()
+  const openedBeforePending = devtools.openedTabs.length
+  const pending = session.openSidebar()
+  await new Promise((resolve) => setImmediate(resolve))
+  workspaceId = 'A'
+  session.focus('A')
+  await session.context()
+  release()
+  await assert.rejects(pending, /changed|cancelled|disposed/)
+  assert.equal(devtools.openedTabs.length, openedBeforePending)
+  session.dispose()
+})
+
+test('createApplication releases owned Run, DevTools, Preview and Log Stream resources exactly once', async (t) => {
+  const devtools = createDevToolsTestSupport()
+  const logChildren: Array<ReturnType<typeof child>> = []
+  const logKills: number[] = []
+  const { session, children, focus } = await fixture(t, {
+    devtools,
+    deviceCommands: {
+      listDevices: async () => [{ id: 'emulator-1', name: 'Test emulator', platformType: 'android' }],
+      execFile: async () => ({ stdout: '1' }),
+      spawn: () => {
+        const stream = child()
+        logChildren.push(stream)
+        return Object.assign(stream, { pid: 8000 + logChildren.length })
+      },
+      killStream: (pid) => {
+        if (typeof pid === 'number') logKills.push(pid)
+        const stream = logChildren.find((candidate) => candidate.pid === pid)
+        stream?.emit('exit')
+      }
+    }
+  })
+
+  await session.startRun()
+  const run = children[0]
+  run.ready('app-A')
+  run.event('app.debugPort', { appId: 'app-A', wsUri: 'http://127.0.0.1:1234/a/' })
+  await session.selectDevice('emulator-1', 'A')
+  await session.startLogStream({ workspaceId: 'A', id: 'emulator-1' })
+  await session.openSidebar()
+  const previews = await Promise.all([session.widgetPreview(), session.widgetPreview(), session.widgetPreview()])
+  assert.equal(previews.length, 3)
+  assert.equal(devtools.toolingSessions.length, 1)
+  assert.equal(devtools.previewChildren.length, 1)
+  assert.equal(logChildren.length, 1)
+  assert.deepEqual(devtools.toolingSessions[0].pids, [7000, 7100])
+  assert.equal(devtools.previewChildren[0].pid, 7200)
+  assert.equal(logChildren[0].pid, 8001)
+  assert.deepEqual(devtools.activeResources(), { tooling: [0], preview: [7200] })
+
+  const firstClient = devtools.dtds[0]
+  const oldEditorDevices = firstClient.handlers.get('Editor.getDevices')!
+  firstClient.setOpen(false)
+  await session.openSidebar()
+  assert.equal(devtools.toolingSessions.length, 2)
+  assert.deepEqual(devtools.toolingStops, [0])
+  assert.deepEqual(devtools.previewKills, [7200])
+  assert.deepEqual(devtools.activeResources(), { tooling: [1], preview: [] })
+  assert.equal(session.snapshot().logStream.state, 'running')
+  assert.equal(run.sent.some((frame) => frame.method === 'app.stop'), false)
+
+  focus('B')
+  await session.context()
+  await assert.rejects(() => oldEditorDevices({}), /Workspace changed|cancelled/i)
+  assert.deepEqual(devtools.activeResources(), { tooling: [], preview: [] })
+  assert.equal(session.snapshot().logStream, null)
+  assert.equal(run.sent.some((frame) => frame.method === 'app.stop'), false)
+  focus('A')
+  assert.equal(session.snapshot().logStream.state, 'running')
+  assert.equal(session.snapshot().session?.device, 'app-A')
+  focus('B')
+  const tabsBeforeDispose = devtools.openedTabs.length
+  session.dispose()
+  session.dispose()
+  const eventsAfterDispose = devtools.dtds.reduce((total, client) => total + client.events.length, 0)
+  assert.deepEqual(devtools.activeResources(), { tooling: [], preview: [] })
+  assert.equal(devtools.toolingStops.length, 2)
+  assert.deepEqual(devtools.previewKills, [7200])
+  assert.deepEqual(logKills, [8001])
+  await assert.rejects(session.openSidebar(), /disposed|cancelled/i)
+  await flush()
+  assert.equal(devtools.openedTabs.length, tabsBeforeDispose)
+  assert.equal(devtools.dtds.reduce((total, client) => total + client.events.length, 0), eventsAfterDispose)
+})
+
+test('DevTools can open before Run and Run remains independent when DevTools is absent', async (t) => {
+  const devtools = createDevToolsTestSupport()
+  const first = await fixture(t, { devtools })
+  await first.session.openDevToolsPage({ page: 'editorSidebar' })
+  await flush()
+  assert.equal(devtools.toolingSessions.length, 1)
+  await first.session.startRun()
+  first.children[0].ready('app-before')
+  first.children[0].close()
+
+  const secondTools = createDevToolsTestSupport()
+  const second = await fixture(t, { devtools: secondTools })
+  await second.session.startRun()
+  second.children[0].ready('app-without-devtools')
+  assert.equal(secondTools.toolingSessions.length, 0)
+  assert.equal(second.session.snapshot().state, 'running')
+})
 
 test('Run refuses a selected macOS device when the project has no macos platform', async (t) => {
   const { session } = await fixture(t, { deviceCommands: { listDevices: async () => [{ id: 'macos', name: 'macOS', platformType: 'macos' }] } })
@@ -227,6 +542,19 @@ test('opening a remembered build folder revalidates the path and refuses a retar
   assert.equal(calls.length, 1)
 })
 
+test('Build uses the selected launch configuration and rejects a removed one', async (t) => {
+  const { session, children, root } = await fixture(t, { buildSpawn: true })
+  mkdirSync(join(root, 'android'))
+  mkdirSync(join(root, '.vscode'))
+  writeFileSync(join(root, '.vscode', 'launch.json'), JSON.stringify({ configurations: [{ name: 'Release', type: 'dart', args: ['--flavor', 'release'] }] }))
+  await session.selectConfiguration('Release', 'A')
+  await session.startBuild({ workspaceId: 'A', packageName: '.', configuration: 'Release', target: 'apk', mode: 'debug' })
+  assert.equal(children.length, 1)
+  children[0].close(1)
+  await flush()
+  await assert.rejects(session.startBuild({ workspaceId: 'A', packageName: '.', configuration: 'Removed', target: 'apk', mode: 'debug' }), /Project or configuration changed/)
+})
+
 test('concurrent workspace builds keep independent history keys', async (t) => {
   const entries = new Map()
   const storage = { get: async (key) => entries.get(key), set: async (key, value) => {
@@ -283,6 +611,20 @@ test('double Run is guarded and failed builds free the slot without parsing logs
   assert.equal(session.snapshot().state, 'running')
 })
 
+test('Run and Build reserve one workspace while allowing another workspace to proceed', async (t) => {
+  const { session, children, focus, root } = await fixture(t, { buildSpawn: true })
+  mkdirSync(join(root, 'android'))
+  await session.startBuild({ workspaceId: 'A', packageName: '.', configuration: null, target: 'apk', mode: 'debug' })
+  await assert.rejects(session.startRun(), /local build/)
+  focus('B')
+  await session.context()
+  await session.startRun()
+  assert.equal(children.length, 2)
+  await assert.rejects(session.startBuild({ workspaceId: 'B', packageName: '.', configuration: null, target: 'apk', mode: 'debug' }), /current run or build/)
+  children[0].close(1)
+  children[1].close(1)
+})
+
 test('the widget summary tree comes from the focused running app only', async (t) => {
   // A scripted VM service connection, in the shape recorded on a live app.
   const calls = []
@@ -335,6 +677,8 @@ test('two workspaces can run and acknowledge reload and restart independently', 
   await session.startRun('attach')
   const b = children[1]
   b.ready('app-B')
+  assert.equal(session.snapshot().workspaceId, 'B')
+  assert.equal(session.snapshot().session.device, 'app-B')
   const restart = session.control('restart')
   await flush()
   assert.equal(a.sent[0].params.appId, 'app-A')
@@ -350,6 +694,7 @@ test('two workspaces can run and acknowledge reload and restart independently', 
   assert.equal(session.snapshot().error, 'Compile error')
   focus('A')
   assert.equal(session.snapshot().error, '')
+  assert.equal(session.snapshot().state, 'running')
   const stop = session.control('stop')
   await flush()
   assert.equal(a.sent.at(-1).method, 'app.stop')
@@ -359,6 +704,7 @@ test('two workspaces can run and acknowledge reload and restart independently', 
   await stop
   focus('B')
   assert.equal(session.snapshot().state, 'running')
+  assert.equal(session.snapshot().session.device, 'app-B')
 })
 
 test('save follows workspace, root and original process; release cannot reload', async (t) => {

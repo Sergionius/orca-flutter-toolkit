@@ -3,7 +3,7 @@ import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { avdCreatePlan, installedImages } from './avd.ts'
+import { androidSdkRoot, avdCreatePlan, installedImages } from './adapters/flutter/avd.ts'
 
 test('only installed, package-backed images are offered and creation is a validated plan, not execution', (t) => {
   const sdk = mkdtempSync(join(tmpdir(), 'avd-sdk-'))
@@ -28,6 +28,16 @@ test('only installed, package-backed images are offered and creation is a valida
   mkdirSync(join(home, '.android/avd'), { recursive: true })
   writeFileSync(join(home, '.android/avd/Demo_35.ini'), '')
   assert.throws(() => avdCreatePlan('Demo_35', image.id, images, sdk, home), /already exists/)
+})
+
+test('SDK root preserves override and environment priority', (t) => {
+  const sdk = mkdtempSync(join(tmpdir(), 'avd-sdk-'))
+  t.after(() => rmSync(sdk, { recursive: true, force: true }))
+  mkdirSync(join(sdk, 'system-images'), { recursive: true })
+  const envRoot = join(sdk, 'env')
+  mkdirSync(join(envRoot, 'system-images'), { recursive: true })
+  assert.equal(androidSdkRoot({ override: () => sdk, env: { ANDROID_SDK_ROOT: envRoot }, platform: 'linux', home: '/missing' }), sdk)
+  assert.equal(androidSdkRoot({ env: { ANDROID_SDK_ROOT: envRoot }, platform: 'linux', home: '/missing' }), envRoot)
 })
 
 test('images outside the SDK are not followed through symlinks', (t) => {

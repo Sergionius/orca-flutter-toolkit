@@ -3,7 +3,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { createSession } from './session.ts'
+import { createApplication } from './composition.ts'
 import { installTestSdk } from './test-sdk-fixture.ts'
 
 installTestSdk()
@@ -20,7 +20,7 @@ async function fixture(t) {
       'workspace.readContext': { workspaceId: 'A' }, 'workspace.list': { workspaces: [{ id: 'A', path: root }] }
     })[method] }
   }
-  const session = createSession(orca, () => {})
+  const session = createApplication(orca, () => {})
   await session.init()
   return { session, root, file: join(root, '.vscode', 'launch.json'), write: (text) => writeFileSync(join(root, '.vscode', 'launch.json'), text) }
 }
@@ -39,6 +39,17 @@ test('the editor previews without writing, then creates the file and selects the
   assert.deepEqual(saved.configurations[0].env, { STAGE: 'dev' })
   assert.equal(saved.text, preview.text)
   assert.equal((await session.launchConfigurations()).selected, 'Dev')
+})
+
+test('a file changed between preview and write is refused without overwriting the external change', async (t) => {
+  const { session, file, write } = await fixture(t)
+  const preview = await session.writeLaunchConfiguration({ workspaceId: 'A', expected: null, configuration: DEV, dryRun: true })
+  mkdirSync(join(file, '..'), { recursive: true })
+  const external = '{ "configurations": [{ "type": "dart", "name": "External" }] }'
+  write(external)
+  await assert.rejects(session.writeLaunchConfiguration({ workspaceId: 'A', expected: null, configuration: DEV }), /changed on disk/)
+  assert.equal(readFileSync(file, 'utf8'), external)
+  assert.equal(preview.created, true)
 })
 
 test('a file changed since the editor opened, an invalid entry and a commented file are refused until confirmed', async (t) => {

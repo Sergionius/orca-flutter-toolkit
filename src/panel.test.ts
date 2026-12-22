@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
 import { hostError, mockHost, mount, test } from 'orca/testing'
 import * as panel from './panel'
+import { formFromEntry } from './domain/configuration/form.ts'
+import { openConfigurationEditor } from './presentation/panel/configuration/state.ts'
+import { requests } from './presentation/panel/state/workspace.ts'
 
 const snapshot = { workspaceId: 'app', projects: ['.'], packageName: '.', state: 'idle', session: null, device: null, configuration: null }
 const context = { workspaceId: 'app', branch: 'main', displayName: 'App', terminals: [] }
@@ -32,6 +35,18 @@ function hostWith(requests: Record<string, unknown>, settings?: Record<string, u
   }]))
   return { host: mockHost({ settings, requests: replies }), calls }
 }
+
+test('panel remount keeps extracted reactive state and setup subscriptions without duplicating the root view', async () => {
+  const { host } = hostWith({})
+  const first = await mount(panel, { host })
+  first.unmount()
+  const second = await mount(panel, { host })
+  try {
+    await second.emit('workspace.changed', { context })
+    assert.ok(second.find({ type: 'Button', text: 'Run' }))
+    assert.deepEqual(second.errors, [])
+  } finally { second.unmount() }
+})
 
 test('panel keeps the run controls above tabs and only draws the selected tab', async () => {
   let current = snapshot
@@ -435,15 +450,88 @@ test('the configuration editor previews the resulting launch.json and writes onl
   } finally { ui.unmount() }
 })
 
+test('configuration responses cannot change a newly identified form or generation', async () => {
+  const entry = { name: 'Development', program: 'lib/main.dart', preCommand: null, deviceId: null, flutterMode: 'debug', request: 'launch', cwd: null, preLaunchTask: null, toolArgs: [], args: [], env: {} }
+  const text = '{ "configurations": [{ "type": "dart", "name": "Development" }] }'
+  const { host } = hostWith({
+    'flutter.devices': () => ({ ...snapshot, configuration: 'Development', devices: [] }),
+    'flutter.launchConfigurations': { workspaceId: 'app', configurations: [entry], selected: 'Development', text },
+    'flutter.writeLaunchConfiguration': (input: { dryRun?: boolean }) => {
+      if (!input.dryRun) {
+        requests.next()
+        openConfigurationEditor('Development', entry, formFromEntry, text, requests.get())
+      }
+      return input.dryRun
+        ? { text, jsonc: false, created: false, count: 1 }
+        : { message: 'old form', workspaceId: 'app', configurations: [], selected: null, text }
+    }
+  })
+  const ui = await mount(panel, { host })
+  try {
+    await ui.emit('workspace.changed', { context })
+    await ui.press({ type: 'IconButton', label: 'Edit configurations' })
+    await ui.type({ type: 'Input', label: 'Name' }, 'Changed', { replace: true })
+    await ui.press({ type: 'Button', text: 'Show changes' })
+    await ui.press({ type: 'Button', text: 'Write file' })
+    assert.equal(ui.find({ type: 'Input', label: 'Name' })?.props.value, 'Development')
+    assert.equal(ui.find({ text: 'old form' }), null)
+    assert.equal(ui.find({ type: 'Select', label: 'Configuration' })?.props.value, 'Development')
+    assert.deepEqual(ui.errors, [])
+  } finally { ui.unmount() }
+})
+
+test('a failed configuration write is observable in the Orca panel runner', async () => {
+  const entry = { name: 'Development', program: 'lib/main.dart', preCommand: null, deviceId: null, flutterMode: 'debug', request: 'launch', cwd: null, preLaunchTask: null, toolArgs: [], args: [], env: {} }
+  const text = '{ "configurations": [{ "type": "dart", "name": "Development" }] }'
+  const { host } = hostWith({
+    'flutter.devices': () => ({ ...snapshot, configuration: 'Development', devices: [] }),
+    'flutter.launchConfigurations': { workspaceId: 'app', configurations: [entry], selected: 'Development', text },
+    'flutter.writeLaunchConfiguration': (input: { dryRun?: boolean }) => input.dryRun
+      ? { text, jsonc: false, created: false, count: 1 }
+      : (() => { throw hostError('write_failed', 'launch.json is locked') })()
+  })
+  const ui = await mount(panel, { host })
+  try {
+    await ui.emit('workspace.changed', { context })
+    await ui.press({ type: 'IconButton', label: 'Edit configurations' })
+    await ui.type({ type: 'Input', label: 'Name' }, 'Staging', { replace: true })
+    await ui.press({ type: 'Button', text: 'Show changes' })
+    await ui.press({ type: 'Button', text: 'Write file' })
+    assert.equal(ui.find({ type: 'Input', label: 'Name' })?.props.value, 'Staging')
+    assert.ok(ui.find({ text: 'launch.json is locked' }))
+  } finally { ui.unmount() }
+})
+
+test('a failed configuration preview keeps the form open, clears the preview and reports the error', async () => {
+  const entry = { name: 'Development', program: 'lib/main.dart', preCommand: null, deviceId: null, flutterMode: 'debug', request: 'launch', cwd: null, preLaunchTask: null, toolArgs: [], args: [], env: {} }
+  const text = '{ "configurations": [{ "type": "dart", "name": "Development" }] }'
+  const { host, calls } = hostWith({
+    'flutter.devices': () => ({ ...snapshot, configuration: 'Development', devices: [] }),
+    'flutter.launchConfigurations': { workspaceId: 'app', configurations: [entry], selected: 'Development', text },
+    'flutter.writeLaunchConfiguration': () => { throw hostError('preview_failed', 'launch.json changed on disk') }
+  })
+  const ui = await mount(panel, { host })
+  try {
+    await ui.emit('workspace.changed', { context })
+    await ui.press({ type: 'IconButton', label: 'Edit configurations' })
+    await ui.type({ type: 'Input', label: 'Name' }, 'Staging', { replace: true })
+    await ui.press({ type: 'Button', text: 'Show changes' })
+    assert.ok(ui.find({ type: 'Input', label: 'Name' }))
+    assert.equal(ui.find({ type: 'Button', text: 'Write file' })?.props.disabled, true)
+    assert.ok(ui.find({ text: 'launch.json changed on disk' }))
+    assert.equal(calls.filter((call) => call.name === 'flutter.writeLaunchConfiguration').length, 1)
+  } finally { ui.unmount() }
+})
+
 test('a new configuration starts empty, a removal needs its preview, and Cancel closes the editor', async () => {
   const entry = { name: 'Development', program: null, preCommand: null, deviceId: null, flutterMode: null, request: 'launch', cwd: null, preLaunchTask: null, toolArgs: [], args: [], env: {} }
   const text = '{ "configurations": [{ "type": "dart", "name": "Development" }] }'
   const { host, calls } = hostWith({
     'flutter.devices': () => ({ ...snapshot, configuration: 'Development', devices: [] }),
     'flutter.launchConfigurations': { workspaceId: 'app', configurations: [entry], selected: 'Development', text },
-    'flutter.writeLaunchConfiguration': (input: { remove?: boolean }) => (input.remove
-      ? { message: 'Removed Development from launch.json', workspaceId: 'app', configurations: [], selected: null, text: '{ "configurations": [] }' }
-      : { text: '{}', jsonc: false, created: false, count: 1 })
+    'flutter.writeLaunchConfiguration': (input: { remove?: boolean; dryRun?: boolean }) => (input.dryRun
+      ? { text: '{ "configurations": [] }', jsonc: false, created: false, count: 0 }
+      : { message: 'Removed Development from launch.json', workspaceId: 'app', configurations: [], selected: null, text: '{ "configurations": [] }' })
   })
   const ui = await mount(panel, { host })
   try {
@@ -459,6 +547,7 @@ test('a new configuration starts empty, a removal needs its preview, and Cancel 
     assert.equal(ui.find({ type: 'Input', label: 'Name' }), null)
     assert.equal(ui.find({ type: 'Button', text: 'Write file' })?.props.disabled, true)
     await ui.press({ type: 'Button', text: 'Show changes' })
+    await ui.settled()
     await ui.press({ type: 'Button', text: 'Write file' })
     assert.deepEqual(calls.filter((call) => call.name === 'flutter.writeLaunchConfiguration').map((call) => ({ remove: call.input.remove, originalName: call.input.originalName, dryRun: call.input.dryRun })), [
       { remove: true, originalName: 'Development', dryRun: true },
