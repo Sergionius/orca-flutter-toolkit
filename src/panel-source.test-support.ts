@@ -22,10 +22,10 @@ function filesUnder(directory: string): string[] {
 }
 
 function isPanelModule(path: string): boolean {
-  return /\.tsx?$/.test(path) && !/(?:\.test|\.check)\.[^.]+$/.test(path)
+  return /\.tsx?$/.test(path) && !/\.(?:test|check|test-support)\.[^.]+$/.test(path)
 }
 
-/** Production panel sources only; tests, dictionaries and worker helpers are deliberately excluded. */
+/** Production panel sources only; tests, checks, dictionaries and worker helpers are deliberately excluded. */
 export function panelSources(): PanelSource[] {
   const paths = [entry, ...filesUnder(presentation)].filter(isPanelModule)
   return paths.map((path) => ({ path, text: readFileSync(path, 'utf8') }))

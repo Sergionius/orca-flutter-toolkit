@@ -11,29 +11,36 @@ const SOURCE_EXTENSIONS = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs',
 const ROOT_FILES = ['main.ts', 'bin/flutter-toolkit.ts', 'src/panel.tsx', 'src/composition.ts']
 const EXCLUDED = (file) => (
   file.endsWith('.d.ts') ||
-  file.endsWith('.test.ts') ||
-  file.endsWith('.test.tsx') ||
-  file.endsWith('.check.ts') ||
-  file.endsWith('.check.tsx') ||
-  file.endsWith('.test-support.ts') ||
-  file.endsWith('.test-support.tsx')
+  /\.(?:test|check|test-support)\.(?:ts|tsx)$/.test(file)
 )
 
-function sourceFiles(directory) {
+function sourceFiles(directory, includeExcluded = false) {
   if (!fs.existsSync(directory)) return []
   const result = []
   for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
     const fullPath = path.join(directory, entry.name)
-    if (entry.isDirectory()) result.push(...sourceFiles(fullPath))
-    else if (SOURCE_EXTENSIONS.includes(path.extname(entry.name)) && !EXCLUDED(fullPath)) result.push(fullPath)
+    if (entry.isDirectory()) result.push(...sourceFiles(fullPath, includeExcluded))
+    else if (SOURCE_EXTENSIONS.includes(path.extname(entry.name)) && (includeExcluded || !EXCLUDED(fullPath))) result.push(fullPath)
   }
   return result
 }
 
+function uniqueFiles(files) {
+  return [...new Set(files.filter((file) => fs.existsSync(file)).map((file) => path.resolve(file)))]
+}
+
 function productionFiles(root) {
-  return [...ROOT_FILES.map((file) => path.join(root, file)), ...sourceFiles(path.join(root, 'src'))]
-    .filter((file) => fs.existsSync(file) && !EXCLUDED(file))
-    .map((file) => path.resolve(file))
+  return uniqueFiles([
+    ...ROOT_FILES.map((file) => path.join(root, file)),
+    ...sourceFiles(path.join(root, 'src')),
+  ].filter((file) => !EXCLUDED(file)))
+}
+
+function analysisFiles(root) {
+  return uniqueFiles([
+    ...ROOT_FILES.map((file) => path.join(root, file)),
+    ...sourceFiles(path.join(root, 'src'), true),
+  ])
 }
 
 function roleOf(file, root) {
@@ -85,7 +92,19 @@ function moduleSpecifiers(sourceFile) {
     if (ts.isImportDeclaration(statement) || ts.isExportDeclaration(statement)) {
       const moduleSpecifier = statement.moduleSpecifier
       if (moduleSpecifier && ts.isStringLiteral(moduleSpecifier)) {
-        const kind = ts.isImportDeclaration(statement) && statement.importClause?.isTypeOnly ? 'import-type' : (ts.isImportDeclaration(statement) ? 'import' : 'export')
+        let kind = 'export'
+        if (ts.isImportDeclaration(statement)) {
+          const clause = statement.importClause
+          const namedBindings = clause?.namedBindings
+          const typeOnlyNamedImport = namedBindings && ts.isNamedImports(namedBindings) &&
+            namedBindings.elements.length > 0 && namedBindings.elements.every((element) => element.isTypeOnly)
+          kind = clause?.isTypeOnly || typeOnlyNamedImport ? 'import-type' : 'import'
+        } else {
+          const exportClause = statement.exportClause
+          const typeOnlyNamedExport = exportClause && ts.isNamedExports(exportClause) &&
+            exportClause.elements.length > 0 && exportClause.elements.every((element) => element.isTypeOnly)
+          kind = statement.isTypeOnly || typeOnlyNamedExport ? 'import-type' : 'export'
+        }
         add(statement, moduleSpecifier.text, kind)
       }
     }
@@ -152,10 +171,14 @@ function workerRole(role) {
   return ['worker', 'worker-presentation', 'worker-entrypoint', 'composition', 'cli'].includes(role)
 }
 
-function checkDependency(source, target, entry, sourceFile, root, errors) {
+function checkDependency(source, target, entry, sourceFile, root, errors, standaloneProduction) {
+  if (target?.endsWith('.d.ts')) return
   const from = roleOf(source, root)
   const to = target ? roleOf(target, root) : null
   const specifier = entry.specifier
+  if (standaloneProduction && target && EXCLUDED(target) && !target.endsWith('.d.ts')) {
+    report(errors, sourceFile, entry.node, 'production code may not import test, check, or support files')
+  }
   if (from === 'contracts' && (!specifier.startsWith('.') || !target || to !== 'contracts')) report(errors, sourceFile, entry.node, 'contracts may depend only on contracts')
   if (from === 'presentation-shared' && (!specifier.startsWith('.') || !target || !['contracts', 'presentation-shared'].includes(to))) report(errors, sourceFile, entry.node, 'presentation/shared may depend only on contracts or presentation/shared')
   if (['domain', 'application'].includes(from)) {
@@ -182,13 +205,15 @@ function checkDependency(source, target, entry, sourceFile, root, errors) {
 
 export function checkArchitecture(root = process.cwd()) {
   const files = productionFiles(root)
-  const fileSet = new Set(files)
+  const allFiles = analysisFiles(root)
+  const fileSet = new Set(allFiles)
+  const standaloneProduction = new Set(files)
   const errors = []
   const graph = new Map()
   const sourceByPath = new Map()
-  const program = ts.createProgram(files, { allowJs: true, noResolve: true })
+  const program = ts.createProgram(allFiles, { allowJs: true, noResolve: true })
 
-  for (const file of files) {
+  for (const file of allFiles) {
     const sourceFile = program.getSourceFile(file)
     if (!sourceFile) continue
     sourceByPath.set(file, sourceFile)
@@ -197,14 +222,15 @@ export function checkArchitecture(root = process.cwd()) {
     for (const entry of imports) {
       const resolved = resolveImport(file, entry.specifier)
       const isInternal = entry.specifier.startsWith('.')
-      if (isInternal && !resolved) report(errors, sourceFile, entry.node, `unresolved internal dependency ${entry.specifier}`)
-      if (resolved && fileSet.has(path.resolve(resolved))) edges.push(path.resolve(resolved))
-      checkDependency(file, resolved, entry, sourceFile, root, errors)
+      if (standaloneProduction.has(file) && isInternal && !resolved) report(errors, sourceFile, entry.node, `unresolved internal dependency ${entry.specifier}`)
+      const resolvedPath = resolved && path.resolve(resolved)
+      if (resolvedPath && fileSet.has(resolvedPath) && !resolvedPath.endsWith('.d.ts')) edges.push(resolvedPath)
+      if (standaloneProduction.has(file)) checkDependency(file, resolved, entry, sourceFile, root, errors, true)
     }
     graph.set(file, edges)
-    if (roleOf(file, root) === 'contracts') checkSerializableContracts(sourceFile, errors)
+    if (standaloneProduction.has(file) && roleOf(file, root) === 'contracts') checkSerializableContracts(sourceFile, errors)
     const role = roleOf(file, root)
-    if (['domain', 'application', 'panel', 'panel-entrypoint'].includes(role)) {
+    if (standaloneProduction.has(file) && ['domain', 'application', 'panel', 'panel-entrypoint'].includes(role)) {
       function visit(node) {
         if (ts.isIdentifier(node) && ['process', 'Buffer', 'WebSocket', 'require', '__dirname', '__filename'].includes(node.text)) report(errors, sourceFile, node, `infrastructure global ${node.text} is not allowed in ${role}`)
         if (ts.isQualifiedName(node) && node.left.getText(sourceFile) === 'NodeJS') report(errors, sourceFile, node, `NodeJS type is not allowed in ${role}`)
@@ -214,9 +240,11 @@ export function checkArchitecture(root = process.cwd()) {
     }
   }
 
-  // Check every production graph path, including re-exports and shared utilities.
+  // Check every path reachable from independent production files, including
+  // re-exports, dynamic imports and excluded test/support intermediaries.
   for (const file of files) {
     const from = roleOf(file, root)
+    const origin = sourceByPath.get(file)
     const seen = new Set([file])
     const queue = [...(graph.get(file) ?? [])]
     while (queue.length) {
@@ -224,15 +252,16 @@ export function checkArchitecture(root = process.cwd()) {
       if (seen.has(target)) continue
       seen.add(target)
       const to = roleOf(target, root)
+      const through = path.relative(root, target).split(path.sep).join('/')
       if (panelRole(from) && ['adapters', 'application', 'composition', 'worker', 'worker-presentation', 'worker-entrypoint'].includes(to)) {
-        report(errors, sourceByPath.get(file), sourceByPath.get(file), `dependency chain reaches forbidden ${to}`)
+        report(errors, origin, origin, `dependency chain reaches forbidden ${to} through ${through}`)
       }
-      if (from === 'worker-presentation' && ['panel', 'panel-entrypoint', 'adapters'].includes(to)) report(errors, sourceByPath.get(file), sourceByPath.get(file), `dependency chain reaches forbidden ${to}`)
-      if (workerRole(from) && ['panel', 'panel-entrypoint'].includes(to)) report(errors, sourceByPath.get(file), sourceByPath.get(file), `dependency chain reaches forbidden ${to}`)
-      if (from === 'adapters' && ['panel', 'panel-entrypoint', 'composition', 'worker-presentation'].includes(to)) report(errors, sourceByPath.get(file), sourceByPath.get(file), `dependency chain reaches forbidden ${to}`)
-      if (from === 'domain' && to !== 'domain') report(errors, sourceByPath.get(file), sourceByPath.get(file), `dependency chain reaches ${to}`)
-      if (from === 'presentation-shared' && !['contracts', 'presentation-shared'].includes(to)) report(errors, sourceByPath.get(file), sourceByPath.get(file), `dependency chain reaches ${to}`)
-      if (from === 'application' && ['adapters', 'panel', 'panel-entrypoint', 'worker-presentation', 'composition', 'worker-entrypoint', 'cli'].includes(to)) report(errors, sourceByPath.get(file), sourceByPath.get(file), `dependency chain reaches ${to}`)
+      if (from === 'worker-presentation' && ['panel', 'panel-entrypoint', 'adapters'].includes(to)) report(errors, origin, origin, `dependency chain reaches forbidden ${to} through ${through}`)
+      if (workerRole(from) && ['panel', 'panel-entrypoint'].includes(to)) report(errors, origin, origin, `dependency chain reaches forbidden ${to} through ${through}`)
+      if (from === 'adapters' && ['panel', 'panel-entrypoint', 'composition', 'worker-presentation'].includes(to)) report(errors, origin, origin, `dependency chain reaches ${to}`)
+      if (from === 'domain' && to !== 'domain') report(errors, origin, origin, `dependency chain reaches ${to}`)
+      if (from === 'presentation-shared' && !['contracts', 'presentation-shared'].includes(to)) report(errors, origin, origin, `dependency chain reaches ${to}`)
+      if (from === 'application' && ['adapters', 'panel', 'panel-entrypoint', 'worker-presentation', 'composition', 'worker-entrypoint', 'cli'].includes(to)) report(errors, origin, origin, `dependency chain reaches ${to}`)
       queue.push(...(graph.get(target) ?? []))
     }
   }

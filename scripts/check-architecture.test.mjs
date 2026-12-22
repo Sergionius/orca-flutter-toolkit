@@ -160,3 +160,49 @@ test('accepts one clean shared validator used by worker and panel', () => {
   })
   try { assert.deepEqual(checkArchitecture(root), []) } finally { rmSync(root, { recursive: true, force: true }) }
 })
+
+test('rejects a panel dependency hidden behind a check file', () => {
+  const result = errors({
+    'src/panel.tsx': "import { view } from './presentation/panel/x.check.ts'\nexport const panel = view\n",
+    'src/presentation/panel/x.check.ts': "import { adapter } from '../../adapters/fs.ts'\nexport const view = adapter\n",
+    'src/adapters/fs.ts': 'export const adapter = 1\n',
+  })
+  assert.match(result, /src\/panel\.tsx:\d+:\d+ production code may not import test, check, or support files/)
+  assert.match(result, /src\/panel\.tsx:\d+:\d+ dependency chain reaches forbidden adapters through src\/adapters\/fs\.ts/)
+})
+
+test('rejects excluded test and support files in every supported suffix', () => {
+  for (const suffix of ['check.tsx', 'test.ts', 'test.tsx', 'test-support.ts', 'test-support.tsx']) {
+    const result = errors({
+      'src/panel.tsx': `import { view } from './presentation/panel/x.${suffix}'\nexport const panel = view\n`,
+      [`src/presentation/panel/x.${suffix}`]: "export { adapter as view } from '../../adapters/fs.ts'\n",
+      'src/adapters/fs.ts': 'export const adapter = 1\n',
+    })
+    assert.match(result, /production code may not import test, check, or support files/)
+    assert.match(result, /dependency chain reaches forbidden adapters/)
+  }
+})
+
+test('does not inspect standalone test fixtures but inspects them once production reaches them', () => {
+  const root = fixture({
+    'src/panel.test.ts': "import fs from 'node:fs'\nexport const test = fs\n",
+    'src/presentation/panel/x.check.ts': "import { adapter } from '../../adapters/fs.ts'\nexport const view = adapter\n",
+    'src/adapters/fs.ts': 'export const adapter = 1\n',
+  })
+  try { assert.deepEqual(checkArchitecture(root), []) } finally { rmSync(root, { recursive: true, force: true }) }
+
+  const result = errors({
+    'src/panel.tsx': "import { view } from './presentation/panel/x.check.ts'\nexport const panel = view\n",
+    'src/presentation/panel/x.check.ts': "export { adapter as view } from '../../adapters/fs.ts'\n",
+    'src/adapters/fs.ts': 'export const adapter = 1\n',
+  })
+  assert.match(result, /src\/panel\.tsx.*dependency chain reaches forbidden adapters/)
+})
+
+test('allows environment declarations as type-only dependencies', () => {
+  const root = fixture({
+    'src/panel.tsx': "import type { OrcaAPI } from './orca-ambient.d.ts'\nexport const panel = null as unknown as OrcaAPI\n",
+    'src/orca-ambient.d.ts': 'export interface OrcaAPI { panel: unknown }\n',
+  })
+  try { assert.deepEqual(checkArchitecture(root), []) } finally { rmSync(root, { recursive: true, force: true }) }
+})
