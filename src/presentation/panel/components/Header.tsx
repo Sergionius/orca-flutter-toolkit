@@ -1,4 +1,4 @@
-import { Badge, Button, Collapsible, Heading, IconButton, Row, Spinner, Stack, Text } from 'orca'
+import { Badge, Button, Collapsible, Heading, IconButton, Row, Stack, Text } from 'orca'
 import { read, set } from 'orca'
 import { pending } from '../state/operations.ts'
 import { loadingDevices, loadingEmulators } from '../state/workspace.ts'
@@ -36,7 +36,7 @@ export function Header({ t, busy, needsDevice, start, act, loadPackages, refresh
         <IconButton size="sm" icon="package" label={t('Packages')} tooltip={t('Packages')} variant={read(tab) === 'packages' ? 'solid' : 'ghost'} tone={read(tab) === 'packages' ? 'accent' : 'neutral'} onPress={() => { set(tab, 'packages'); loadPackages() }} />
         <IconButton size="sm" icon="warning" label={t('Problems')} tooltip={t('Problems')} variant={read(tab) === 'problems' ? 'solid' : 'ghost'} tone={read(tab) === 'problems' ? 'accent' : 'neutral'} onPress={() => set(tab, 'problems')} />
         <IconButton size="sm" icon="settings" label={t('Settings')} tooltip={t('Settings')} variant={read(tab) === 'settings' ? 'solid' : 'ghost'} tone={read(tab) === 'settings' ? 'accent' : 'neutral'} onPress={() => set(tab, 'settings')} />
-        {loading ? <Spinner label={t('Updating devices…')} labelHidden /> : <IconButton size="sm" icon="refresh" tooltip={t('Refresh devices and configurations')} label={t('Refresh')} disabled={busy} onPress={refresh} />}
+        <IconButton size="sm" icon="refresh" tooltip={t('Refresh devices and configurations')} label={t('Refresh')} disabled={busy} onPress={refresh} />
       </Row></Row>
     <Row gap="xs" wrap>
       <Button size="sm" icon="play" disabled={busy || needsDevice} onPress={start}>{t('Run')}</Button>
