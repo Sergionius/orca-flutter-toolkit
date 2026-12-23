@@ -45,3 +45,56 @@ export type AgentInstructionPreview = {
   paths: string[]
   files: AgentInstructionStatus[]
 }
+
+export type AgentSetupRequest = {
+  cli: boolean
+  agents: boolean
+  claude: boolean
+  location: AgentInstructionLocation
+}
+export type AgentSetupCheckInput = { workspaceId?: string | null; packageName?: string | null }
+export type AgentSetupApplyInput = AgentSetupCheckInput & { previewId: string }
+export type AgentSetupInstructionState = {
+  file: AgentInstructionFile
+  path: string | null
+  state: AgentInstructionStatus['state'] | 'not selected'
+  revision: string | null
+  preview: string | null
+}
+export type AgentSetupState = {
+  workspaceId: string
+  packageName: string | null
+  cli: {
+    state: string
+    version: string | null
+    expectedVersion: string
+    pathReady: boolean
+    commandPath: string
+    reason: string | null
+  }
+  agents: AgentSetupInstructionState
+  claude: AgentSetupInstructionState
+  location: AgentInstructionLocation
+  partial: boolean
+}
+export type AgentSetupPreview = {
+  id: string
+  workspaceId: string
+  packageName: string | null
+  request: AgentSetupRequest
+  cli: {
+    state: string
+    version: string | null
+    expectedVersion: string
+    commandPath: string
+    pathReady: boolean
+    reason?: string
+  } | null
+  instruction: AgentInstructionPreview | null
+}
+export type AgentSetupOperationResult = {
+  workspaceId: string
+  packageName: string | null
+  cli: { message: string; installed: boolean; state: string } | null
+  instructions: { applied: readonly string[]; rejected: readonly string[]; refreshRequired: readonly string[] } | null
+}

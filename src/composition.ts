@@ -56,6 +56,7 @@ import { createAgentAutoRefresh } from './application/agent/auto-refresh.ts'
 import { createCliInstallation } from './adapters/agent/cli-installation.ts'
 import { createCliSetup } from './application/agent/cli-setup.ts'
 import { createInstructionSetup } from './application/agent/instruction-setup.ts'
+import { createAgentSetup } from './application/agent/setup.ts'
 import { createInstructionFiles } from './adapters/agent/instruction-files.ts'
 import type { AgentActivity } from './application/agent/ports.ts'
 import { createApplicationLifecycle } from './application/session/lifecycle.ts'
@@ -142,6 +143,12 @@ export function createApplication(
     }
   })
   const packageName = () => workspaceManager.packageName() ?? null
+  const agentSetup = createAgentSetup({
+    cli: cliSetup,
+    instructions: instructionSetup,
+    workspace: () => workspaceManager.focusedWorkspace(),
+    packageName: () => workspaceManager.packageName()
+  })
 
 
   async function context(rescan = false) {
@@ -510,6 +517,7 @@ export function createApplication(
     agentIntegration,
     cliSetup,
     instructionSetup,
+    agentSetup,
     setAgentRefreshMode,
     context,
     selectPackage,

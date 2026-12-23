@@ -6,7 +6,7 @@ import type { SessionSnapshot } from './session.ts'
 import type { TestSnapshot } from './testing.ts'
 import type { WidgetTreeSnapshot } from './devtools.ts'
 import type { RunLogClearInput, RunLogCopyInput, RunLogPage, RunLogPageInput } from './run-logs.ts'
-import type { AgentIntegrationState, AgentAutoRefreshMode } from './agent.ts'
+import type { AgentIntegrationState, AgentAutoRefreshMode, AgentSetupApplyInput, AgentSetupCheckInput, AgentSetupOperationResult, AgentSetupPreview, AgentSetupRequest, AgentSetupState } from './agent.ts'
 
 export type PanelActionResult = { message: string | null; externalUrl?: string }
 export type MessageResult = { message: string | null }
@@ -69,6 +69,12 @@ export type CommandMap = {
   'flutter.copyRunLogs': { input: RunLogCopyInput; output: MessageResult }
   'agent.integration': { input: { workspaceId?: string | null; packageName?: string | null }; output: AgentIntegrationState }
   'agent.refreshMode': { input: { mode: AgentAutoRefreshMode; workspaceId?: string | null }; output: AgentIntegrationState }
+  'agent.setup': { input: { workspaceId?: string | null; packageName?: string | null }; output: AgentSetupState }
+  'agent.setup.prepare': { input: AgentSetupRequest & { workspaceId?: string | null; packageName?: string | null }; output: AgentSetupPreview }
+  'agent.setup.apply': { input: AgentSetupApplyInput; output: AgentSetupOperationResult }
+  'agent.setup.check': { input: AgentSetupCheckInput; output: AgentSetupState }
+  'agent.setup.update': { input: AgentSetupRequest & { workspaceId?: string | null; packageName?: string | null }; output: AgentSetupOperationResult }
+  'agent.setup.remove': { input: AgentSetupRequest & { workspaceId?: string | null; packageName?: string | null }; output: AgentSetupOperationResult }
 }
 
 

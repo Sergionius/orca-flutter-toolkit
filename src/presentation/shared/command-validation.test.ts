@@ -18,6 +18,8 @@ test('accepts valid inputs across panel command groups', () => {
   assert.doesNotThrow(() => assertCommandInput('flutter.runLogs', { workspaceId: 'workspace', packageName: '.', runId: 'run', afterId: 0 }))
   assert.doesNotThrow(() => assertCommandInput('flutter.clearRunLogs', { workspaceId: 'workspace', packageName: '.', runId: 'run' }))
   assert.doesNotThrow(() => assertCommandInput('flutter.copyRunLogs', { workspaceId: 'workspace', packageName: '.', runId: 'run', fromId: 1, toId: 2 }))
+  assert.doesNotThrow(() => assertCommandInput('agent.setup.prepare', { workspaceId: 'workspace', packageName: '.', cli: true, agents: true, claude: false, location: 'workspace' }))
+  assert.doesNotThrow(() => assertCommandInput('agent.setup.apply', { workspaceId: 'workspace', packageName: '.', previewId: 'preview' }))
 })
 
 test('rejects malformed inputs with the command-specific error', () => {
@@ -28,6 +30,8 @@ test('rejects malformed inputs with the command-specific error', () => {
   assert.throws(() => assertCommandInput('flutter.openDevToolsPage', { page: 42 }), /Invalid input for flutter\.openDevToolsPage/)
   assert.throws(() => assertCommandInput('flutter.runLogs', { workspaceId: 'workspace', packageName: '.', runId: 'run', limit: 101 }), /Invalid input for flutter\.runLogs/)
   assert.throws(() => assertCommandInput('flutter.copyRunLogs', { workspaceId: 'workspace', packageName: '.', runId: 'run', fromId: 3, toId: 2 }), /Invalid input for flutter\.copyRunLogs/)
+  assert.throws(() => assertCommandInput('agent.setup.prepare', { cli: true, agents: true, claude: false, location: '/tmp' }), /Invalid input for agent\.setup\.prepare/)
+  assert.throws(() => assertCommandInput('agent.setup.apply', { previewId: 42, workspaceId: 'workspace' }), /Invalid input for agent\.setup\.apply/)
 })
 
 test('preserves object and string output validation rules', () => {

@@ -1,19 +1,74 @@
-import { Button, Collapsible, Stack, Text } from 'orca'
-import type { AgentIntegrationState } from '../../../contracts/agent.ts'
+import { Button, Checkbox, Collapsible, Select, Stack, Text, read, set } from 'orca'
+import type { AgentIntegrationState, AgentSetupRequest } from '../../../contracts/agent.ts'
+import { agentSetup, agentSetupBusy, agentSetupPreview, agentSetupResult, agentSetupAgents, agentSetupClaude, agentSetupCli } from '../state/tools.ts'
+import { AgentSetupPreview } from './AgentSetupPreview.tsx'
 
-const labels: Record<string, string> = {
-  disabled: 'Disabled', unavailable: 'Unavailable', idle: 'Idle', tracking: 'Running', waiting: 'Waiting for this package’s Flutter session', refreshing: 'Reloading', 'reload complete': 'Reload', 'restart complete': 'Restart', 'manual action required': 'Restart', error: 'Error'
+function observationLabel(t: (text: string) => string, state: string): string {
+  if (state === 'disabled') return t('Disabled')
+  if (state === 'unavailable') return t('Unavailable')
+  if (state === 'waiting') return t('Waiting for this package’s Flutter session')
+  if (state === 'tracking') return t('Running')
+  if (state === 'refreshing') return t('Reloading')
+  if (state === 'reload complete') return t('Reload')
+  if (state === 'restart complete' || state === 'manual action required') return t('Restart')
+  if (state === 'error') return t('Error')
+  return t('Idle')
+}
+function cliLabel(t: (text: string) => string, state: string): string {
+  if (state === 'installed') return t('Installed')
+  if (state === 'absent') return t('Not installed')
+  if (state === 'manual') return t('manual')
+  if (state === 'outdated') return t('outdated')
+  if (state === 'damaged') return t('damaged')
+  if (state === 'conflict') return t('conflict')
+  if (state === 'node-unavailable') return t('node-unavailable')
+  if (state === 'unsupported') return t('unsupported')
+  return t('Unavailable')
+}
+function instructionLabel(t: (text: string) => string, state: string): string {
+  if (state === 'missing') return t('missing')
+  if (state === 'current') return t('current')
+  if (state === 'outdated') return t('outdated')
+  if (state === 'modified') return t('modified')
+  if (state === 'corrupt') return t('corrupt')
+  return t('not selected')
 }
 
-export function AgentIntegration({ t, state, refresh, restart }: { t: (text: string, vars?: Record<string, string | number | boolean | null | undefined>) => string; state: AgentIntegrationState | null; refresh: () => void; restart: () => void }) {
-  const value = state
+export function AgentIntegration({ t, state, refresh, restart, openSettings, setupActions }: { t: (text: string, vars?: Record<string, string | number | boolean | null | undefined>) => string; state: AgentIntegrationState | null; refresh: () => void; restart: () => void; openSettings: () => void; setupActions: { prepare(value: AgentSetupRequest): void; apply(): void; check(): void; update(value: AgentSetupRequest): void; remove(value: AgentSetupRequest): void } }) {
+  const setup = read(agentSetup)
+  const preview = read(agentSetupPreview)
+  const busy = read(agentSetupBusy)
+  const result = read(agentSetupResult)
+  const request = (cli: boolean, agents: boolean, claude: boolean, location: 'workspace' | 'package' = setup?.location ?? 'workspace'): AgentSetupRequest => ({ cli, agents, claude, location })
+  const selected = request(read(agentSetupCli), read(agentSetupAgents), read(agentSetupClaude))
   return <Collapsible title={t('Agent Integration')}><Stack gap="none">
-    <Text size="xs">{t('Automatic refresh')}: {value ? t(value.mode === 'reload' ? 'Reload only' : value.mode === 'off' ? 'Off' : 'Smart') : '—'}</Text>
-    <Text size="xs">{t('Observation')}: {value ? t(labels[value.status] ?? value.status) : t('Loading…')}</Text>
-    {value?.reason ? <Text tone="warning" size="xs">{value.reason}</Text> : null}
-    {value?.lastMessage ? <Text muted size="xs">{value.lastMessage}</Text> : null}
-    {value?.agentEvents === 'unavailable' ? <Text tone="warning" size="xs">{t('Agent event permission is unavailable.')}</Text> : null}
-    {value?.agentBridge === 'disabled' ? <Text muted size="xs">{t('Agent Bridge is disabled; automatic refresh still works.')}</Text> : null}
-    <Button size="sm" variant="outline" onPress={refresh}>{t('Refresh status')}</Button>{value?.status === 'manual action required' ? <Button size="sm" onPress={restart}>{t('Restart')}</Button> : null}
+    <Text size="xs">{t('Automatic refresh')}: {state ? t(state.mode === 'reload' ? 'Reload only' : state.mode === 'off' ? 'Off' : 'Smart') : '—'}</Text>
+    <Text size="xs">{t('Observation')}: {state ? observationLabel(t, state.status) : t('Loading…')}</Text>
+    {state?.reason ? <Text tone="warning" size="xs">{state.reason}</Text> : null}
+    {state?.lastMessage ? <Text muted size="xs">{state.lastMessage}</Text> : null}
+    {state?.agentEvents === 'unavailable' ? <Text tone="warning" size="xs">{t('Agent event permission is unavailable.')}</Text> : null}
+    {state?.agentBridge === 'disabled' ? <Text muted size="xs">{t('Agent Bridge is disabled; automatic refresh still works.')}</Text> : null}
+    <Text size="xs">{t('Agent Bridge')}: {state?.agentBridge === 'enabled' ? t('Connected') : state?.agentBridge === 'disabled' ? t('Disabled') : t('Unavailable')}</Text>
+    <Text size="xs">{t('Flutter CLI')}: {setup ? cliLabel(t, setup.cli.state) : t('Loading…')}</Text>
+    <Text size="xs">AGENTS.md: {setup ? instructionLabel(t, setup.agents.state) : t('Loading…')}</Text>
+    <Text size="xs">CLAUDE.md: {setup ? instructionLabel(t, setup.claude.state) : t('Loading…')}</Text>
+    {setup?.partial ? <Text tone="warning" size="xs">{t('Integration is partially configured.')}</Text> : null}
+    <Button size="sm" variant="outline" disabled={busy} onPress={refresh}>{t('Refresh status')}</Button>
+    <Button size="sm" variant="outline" onPress={openSettings}>{t('Configure automatic refresh in Settings')}</Button>
+    <Button size="sm" disabled={busy} onPress={() => setupActions.prepare(selected)}>{t('Set up agent integration')}</Button>
+    <Button size="sm" variant="outline" disabled={busy} onPress={setupActions.check}>{t('Check integration')}</Button>
+    {setup ? <Stack gap="none">
+      <Text muted size="xs">{t('CLI changes are made on this computer; instruction changes are made in the project.')}</Text>
+      <Text muted size="xs">{t('Choose computer and project changes independently.')}</Text>
+      <Checkbox label={t('Install or update Flutter CLI')} checked={read(agentSetupCli)} onChange={(v) => set(agentSetupCli, v)} />
+      <Checkbox label={t('Configure AGENTS.md')} checked={read(agentSetupAgents)} onChange={(v) => set(agentSetupAgents, v)} />
+      <Checkbox label={t('Configure CLAUDE.md')} checked={read(agentSetupClaude)} onChange={(v) => set(agentSetupClaude, v)} />
+      <Select label={t('Instruction file location')} value={setup.location} options={[{ value: 'workspace', label: t('Workspace root') }, { value: 'package', label: t('Flutter package') }]} onChange={(value) => { setupActions.prepare(request(selected.cli, selected.agents, selected.claude, value as 'workspace' | 'package')) }} />
+      {result ? <Stack gap="none"><Text size="xs">{result.cli ? result.cli.message : t('CLI was not selected.')}</Text>{result.instructions ? <Text size="xs">{t('Instructions')}: {result.instructions.applied.length} {t('applied')}, {result.instructions.rejected.length} {t('rejected')}{result.instructions.refreshRequired.length ? ` · ${t('Preview required again')}` : ''}</Text> : <Text size="xs">{t('Instructions were not selected.')}</Text>}</Stack> : null}
+      {preview ? <AgentSetupPreview t={t} preview={preview} apply={setupActions.apply} busy={busy} /> : null}
+      <Button size="sm" variant="outline" disabled={busy} onPress={() => setupActions.update(selected)}>{t('Update')}</Button>
+      <Button size="sm" variant="outline" disabled={busy} onPress={() => setupActions.remove(selected)}>{t('Remove integration')}</Button>
+    </Stack> : null}
+    {state?.status === 'manual action required' ? <Button size="sm" onPress={restart}>{t('Restart')}</Button> : null}
   </Stack></Collapsible>
 }
