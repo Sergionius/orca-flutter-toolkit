@@ -24,6 +24,7 @@ import { createReleaseChecksService } from './application/quality/release-checks
 import { createFlutterCommands, currentPlatform } from './adapters/flutter/commands.ts'
 import type { PubPlan } from './domain/quality/pub.ts'
 import { refreshMode } from './adapters/agent/refresh.ts'
+import { createChangeTracker } from './adapters/agent/change-tracker.ts'
 import { auditArb } from './adapters/node/localizations.ts'
 import { createDeviceToolsAdapter } from './adapters/flutter/device-tools.ts'
 import { createLogStreamAdapter } from './adapters/flutter/log-stream.ts'
@@ -50,6 +51,14 @@ import { createBuildArtifactsAdapter } from './adapters/node/build-artifacts.ts'
 import { buildPlan } from './adapters/flutter/build-plan.ts'
 import { LocalBuild } from './adapters/flutter/local-build.ts'
 import { createActivityCoordinator, type ActivityCoordinator } from './application/session/activity.ts'
+import { createAgentActivity } from './application/agent/activity.ts'
+import { createAgentAutoRefresh } from './application/agent/auto-refresh.ts'
+import { createCliInstallation } from './adapters/agent/cli-installation.ts'
+import { createCliSetup } from './application/agent/cli-setup.ts'
+import { createInstructionSetup } from './application/agent/instruction-setup.ts'
+import { createAgentSetup } from './application/agent/setup.ts'
+import { createInstructionFiles } from './adapters/agent/instruction-files.ts'
+import type { AgentActivity } from './application/agent/ports.ts'
 import { createApplicationLifecycle } from './application/session/lifecycle.ts'
 import { createProjectsService } from './application/projects/service.ts'
 import { createProjectAnalysis } from './application/projects/analysis.ts'
@@ -118,6 +127,9 @@ export function createApplication(
   const commandOverrides = options.deviceCommands ?? {}
   const widgetConnection = options.widgetConnect
   const activityCoordinator = options.activity ?? createActivityCoordinator()
+  const agentActivity: AgentActivity = createAgentActivity()
+  const cliSetup = createCliSetup(createCliInstallation())
+  const instructionSetup = createInstructionSetup(createInstructionFiles())
   let logsService: LogsService
   let deviceToolsService: ReturnType<typeof createDeviceToolsService>
   const workspaceHost = createOrcaWorkspaceHost(orca)
@@ -131,6 +143,12 @@ export function createApplication(
     }
   })
   const packageName = () => workspaceManager.packageName() ?? null
+  const agentSetup = createAgentSetup({
+    cli: cliSetup,
+    instructions: instructionSetup,
+    workspace: () => workspaceManager.focusedWorkspace(),
+    packageName: () => workspaceManager.packageName()
+  })
 
 
   async function context(rescan = false) {
@@ -176,7 +194,9 @@ export function createApplication(
       () => testingService?.dispose(),
       () => logsService?.dispose(),
       () => runService?.dispose(),
-      () => devtoolsService?.dispose()
+      () => agentAutoRefresh?.dispose(),
+      () => devtoolsService?.dispose(),
+      () => agentActivity.dispose()
     ]
   })
 
@@ -356,6 +376,7 @@ export function createApplication(
 
   const startBuild = (input: { workspaceId: string; packageName: string; target: string; mode: string; configuration: string | null }) => buildService.start(input)
 
+  let agentAutoRefresh: ReturnType<typeof createAgentAutoRefresh> | undefined
   const runPorts: RunServicePorts = {
     workspace: {
       id: () => workspaceManager.id,
@@ -372,7 +393,12 @@ export function createApplication(
     refreshMode,
     createRun: (plan, notify) => new FlutterMachine(plan as MachinePlan, notify, spawnFlutter),
     activities: activityCoordinator,
-    onLaunch: launchCallback ?? undefined,
+    onLaunch: async (run) => {
+      await launchCallback?.(run)
+      agentAutoRefresh?.attach(run)
+      const metadata = run as ManagedRun & { agentIntegration?: () => Promise<import('./contracts/agent.ts').AgentIntegrationState> }
+      metadata.agentIntegration = () => agentAutoRefresh!.state(run.workspaceId ?? null, run.packageName ?? null)
+    },
     onChange: () => {
       onChange()
       void devtoolsService?.syncTooling().catch(() => {})
@@ -380,8 +406,20 @@ export function createApplication(
     copyToClipboard: (value) => copyToClipboard(value)
   }
   runService = createRunService(runPorts)
+  agentAutoRefresh = createAgentAutoRefresh({
+    activity: agentActivity,
+    setting: () => orca.settings.get('agentAutoRefresh'),
+    tracker: (root) => createChangeTracker(root),
+    refresh: (input) => runService.refresh(input),
+    onChange: () => { orca.panels?.post?.('agent.changed', {}) },
+    log: (message) => orca.log(message),
+    agentEventsAvailable: typeof orca.host.has === 'function' && orca.host.has('agents.list'),
+    agentBridgeEnabled: async () => await orca.settings.get('agentBridge') !== false
+  })
 
   const startRun = (kindId = 'run') => runService.startRun(kindId)
+  const agentIntegration = (workspaceId: string | null, packageNameValue: string | null) => agentAutoRefresh?.state(workspaceId, packageNameValue) ?? Promise.resolve({ workspaceId, packageName: packageNameValue, mode: 'smart' as const, status: 'unavailable' as const, reason: 'Agent refresh is not initialized.', reasonCode: 'no_debug_session' as const, refreshAvailable: false, refreshExpected: false, currentOperation: null, lastOperation: null, lastMessage: null, agentEvents: 'unavailable' as const, agentBridge: 'unavailable' as const })
+  const setAgentRefreshMode = async (value: 'off' | 'reload' | 'smart', workspaceId: string | null) => { agentAutoRefresh?.setMode(value); return agentIntegration(workspaceId, packageName()) }
   const control = (action: string, id = workspaceManager.id) => runService.control(action, id)
   const reloadForSave = (input: { workspaceId: string | null; path: string }) => runService.reloadForSave(input)
 
@@ -475,6 +513,12 @@ export function createApplication(
   return {
     init,
     focus,
+    agentActivity,
+    agentIntegration,
+    cliSetup,
+    instructionSetup,
+    agentSetup,
+    setAgentRefreshMode,
     context,
     selectPackage,
     snapshot,

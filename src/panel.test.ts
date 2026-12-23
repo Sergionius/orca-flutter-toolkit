@@ -28,7 +28,10 @@ function hostWith(requests: Record<string, unknown>, settings?: Record<string, u
     'flutter.emulators': { emulators: [] },
     'flutter.androidImages': { workspaceId: 'app', images: [{ id: 'system-images;android-35;google_apis;arm64-v8a', label: 'android-35 · google_apis · arm64-v8a' }] },
     'flutter.prepareAvd': (input: unknown) => ({ message: 'Review the AVD command in the terminal.' }),
-    'flutter.project': { extensions: [], platforms: [] }
+    'flutter.project': { extensions: [], platforms: [] },
+    'agent.integration': { workspaceId: 'app', packageName: '.', mode: 'smart', status: 'idle', reason: null, reasonCode: null, refreshAvailable: false, refreshExpected: false, currentOperation: null, lastOperation: null, lastMessage: null, agentEvents: 'available', agentBridge: 'enabled' },
+    'agent.setup': { workspaceId: 'app', packageName: '.', cli: { state: 'absent', version: null, expectedVersion: '1.8.0', pathReady: false, commandPath: '/tmp/flutter-toolkit', reason: null }, agents: { file: 'AGENTS.md', path: null, state: 'missing', revision: null, preview: null }, claude: { file: 'CLAUDE.md', path: null, state: 'missing', revision: null, preview: null }, location: 'workspace', partial: true },
+    'agent.setup.check': { workspaceId: 'app', packageName: '.', cli: { state: 'absent', version: null, expectedVersion: '1.8.0', pathReady: false, commandPath: '/tmp/flutter-toolkit', reason: null }, agents: { file: 'AGENTS.md', path: null, state: 'missing', revision: null, preview: null }, claude: { file: 'CLAUDE.md', path: null, state: 'missing', revision: null, preview: null }, location: 'workspace', partial: true }
   }
   // A function reply is recorded and answers with what it returns; any other reply is returned as is.
   const replies = Object.fromEntries(Object.entries({ ...defaults, ...requests }).map(([name, reply]) => [name, typeof reply !== 'function' ? reply : (input: unknown) => {
@@ -448,6 +451,53 @@ test('settings tab shows and changes the plugin settings', async () => {
     assert.deepEqual(ui.errors, [])
     assert.deepEqual(ui.refusals, [])
   } finally { ui.unmount() }
+})
+
+test('Agent Integration previews selected components and applies only after confirmation', async () => {
+  const { host, calls } = hostWith({
+    'agent.setup.prepare': (input: { cli: boolean; agents: boolean; claude: boolean; location: string }) => ({ id: 'preview-1', workspaceId: 'app', packageName: '.', request: input, cli: input.cli ? { state: 'absent', version: null, expectedVersion: '1.8.0', commandPath: '/tmp/flutter-toolkit', pathReady: false } : null, instruction: input.agents ? { target: input.location, paths: ['/app/AGENTS.md'], files: [{ file: 'AGENTS.md', path: '/app/AGENTS.md', state: 'missing', revision: 'r', preview: 'managed' }] } : null }),
+    'agent.setup.apply': () => ({ workspaceId: 'app', packageName: '.', cli: { message: 'installed', installed: true, state: 'installed' }, instructions: { applied: ['/app/AGENTS.md'], rejected: [], refreshRequired: [] } })
+  })
+  const ui = await mount(panel, { host })
+  try {
+    await ui.emit('workspace.changed', { context })
+    await ui.toggle({ type: 'Collapsible', label: 'Tools' })
+    await ui.toggle({ type: 'Collapsible', label: 'Agent Integration' })
+    await ui.post('flutter.state', { ...snapshot, device: { id: 'android-01', name: 'Android' } })
+    await ui.press({ type: 'Button', text: 'Set up agent integration' })
+    assert.equal((calls.find(call => call.name === 'agent.setup.prepare')?.input as { packageName: string }).packageName, '.')
+    assert.equal(calls.some((call) => call.name === 'agent.setup.apply'), false)
+    assert.ok(ui.find({ text: 'Preview changes' }))
+    await ui.press({ type: 'Button', text: 'Apply selected changes' })
+    assert.equal(calls.filter((call) => call.name === 'agent.setup.apply').length, 1)
+    assert.ok(ui.find({ text: /installed/ }))
+    assert.deepEqual(ui.errors, [])
+  } finally { ui.unmount() }
+})
+
+test('Agent Integration shows absent, partial, complete and conflicting states', async () => {
+  const states = [
+    ['Not installed', 'missing', 'missing'],
+    ['Installed', 'current', 'missing'],
+    ['Installed', 'current', 'current'],
+    ['conflict', 'modified', 'corrupt']
+  ] as const
+  for (const [cli, agents, claude] of states) {
+    const { host } = hostWith({
+      'agent.setup': { workspaceId: 'app', packageName: '.', cli: { state: cli === 'Not installed' ? 'absent' : cli === 'conflict' ? 'conflict' : 'installed', version: null, expectedVersion: '1.8.0', pathReady: cli === 'Installed', commandPath: '/tmp/flutter-toolkit', reason: null }, agents: { file: 'AGENTS.md', path: '/app/AGENTS.md', state: agents, revision: 'r', preview: null }, claude: { file: 'CLAUDE.md', path: '/app/CLAUDE.md', state: claude, revision: 'r', preview: null }, location: 'workspace', partial: cli !== 'Installed' || agents !== 'current' || claude !== 'current' }
+    })
+    const ui = await mount(panel, { host })
+    try {
+      await ui.emit('workspace.changed', { context })
+      await ui.toggle({ type: 'Collapsible', label: 'Tools' })
+      await ui.toggle({ type: 'Collapsible', label: 'Agent Integration' })
+      const tree = JSON.stringify(ui.tree())
+      assert.ok(tree.includes(cli))
+      assert.ok(tree.includes(agents))
+      assert.ok(tree.includes(claude))
+      assert.deepEqual(ui.errors, [])
+    } finally { ui.unmount() }
+  }
 })
 
 test('the panel language follows Orca unless the setting forces one', async () => {

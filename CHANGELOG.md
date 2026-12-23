@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.8.0
+
+- **Automatic refresh after agent edits**: managed debug sessions watch the Flutter package and apply one confirmed hot reload (or hot restart in Smart mode) when AI agents finish their turn — no VS Code extension, file protocol, MCP server or skill needed. Smart picks reload vs restart from the changed files, batches several agents into a single update, waits out user input, and never resets app state on cancelled, failed or unconfirmed turns — those offer a one-click Restart instead. Choose Off / Reload only / Smart in Settings; observation states and reasons are visible in Run → Tools → Agent Integration. Updating grants the new `agent:read` permission.
+- **Agent Integration in Tools**: install, update, check or remove the bundled CLI and managed instruction blocks for `AGENTS.md` and `CLAUDE.md` from one collapsible section — with previews, explicit confirmation, stale-scope protection and byte-exact removal that preserves user content. Existing manual CLI links are detected and never replaced. Automatic refresh works without any of these components.
+- **Bundled CLI**: `flutter-toolkit` installs from the plugin into a private `~/.flutter-toolkit/cli` directory with a managed wrapper in `~/.local/bin`, verified in a temporary directory before switching, with rollback on failure, `--version` and `--help` that work without a project, and Node.js/PATH diagnostics.
+- **Hardened refresh pipeline**: agents are identified by terminal pane (Orca learns provider session ids mid-turn), applied versions are package-wide snapshots shared by the CLI and automation, file snapshots cover `pubspec`-declared asset roots while skipping nested packages and credential files, unreliable snapshots refuse to refresh, and queued refreshes are revalidated after an earlier operation lands.
+- **Removed the file-protocol bridge**: `.dart_tool/pi_flutter_refresh` handling and the `agentRefresh` setting are gone; the local Unix-socket bridge (`status`, `logs`, `reload`, `restart`, `refresh`) remains the single external channel.
+
 ## 1.7.0
 
 - **Visible loading**: opening the panel or refreshing no longer looks frozen — the header shows a Loading badge and an “Updating devices…” line while `flutter devices`/`emulators` run, and the device select reads “Loading devices…” until the first listing arrives. The “Select a device to run.” hint waits for it.

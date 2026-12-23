@@ -137,6 +137,25 @@ test('createApplication keeps the public Run lifecycle wired to its fake process
   assert.equal(session.snapshot().state, 'idle')
 })
 
+test('simultaneous Run refresh requests are serialized through one machine channel', async (t) => {
+  const { session, children } = await fixture(t)
+  await session.startRun()
+  const run = children[0]
+  run.ready('app-A')
+  const first = session.control('reload')
+  const second = session.control('restart')
+  await flush()
+  assert.equal(run.sent.filter((frame) => frame.method === 'app.restart').length, 1)
+  assert.equal(run.sent.at(-1).params.fullRestart, false)
+  run.reply({ code: 0 })
+  await first
+  await flush()
+  assert.equal(run.sent.filter((frame) => frame.method === 'app.restart').length, 2)
+  assert.equal(run.sent.at(-1).params.fullRestart, true)
+  run.reply({ code: 0 })
+  assert.equal(await second, 'Hot restart complete')
+})
+
 test('Run → DevTools → VM → Restart → Stop uses the public application path', async (t) => {
   const devtools = createDevToolsTestSupport()
   const { session, children, root } = await fixture(t, { devtools })

@@ -5,6 +5,7 @@ import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { hideLogLinks } from '../../domain/run/machine-state.ts'
 import type { ManagedRun } from '../../application/run/ports.ts'
+import type { AgentIntegrationState, AgentRefreshRequest } from '../../contracts/agent.ts'
 import type { AgentLogReadRequest, AgentLogReadResponse, RunLogLevel } from '../../contracts/run-logs.ts'
 
 export type AgentRun = ManagedRun
@@ -36,10 +37,27 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+function errorCode(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error)
+  if (message === 'Flutter session ended.') return 'session_ended'
+  if (message === 'Refresh is unavailable for this session.') return 'refresh_unavailable'
+  if (message.startsWith('Unsupported Flutter action.')) return 'unsupported_action'
+  if (message.startsWith('Invalid ') || message.startsWith('Unsupported Agent Bridge')) return 'invalid_request'
+  return 'operation_failed'
+}
+
 function integer(value: unknown, name: string, minimum = 0): number | undefined {
   if (value == null) return undefined
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < minimum) throw new Error(`Invalid ${name}.`)
   return value
+}
+
+function validateRefreshRequest(value: unknown): AgentRefreshRequest {
+  if (!isRecord(value) || value.version !== 1 || value.operation !== 'refresh') throw new Error('Unsupported Agent Bridge refresh protocol.')
+  if (value.mode !== 'reload' && value.mode !== 'restart') throw new Error('Invalid refresh mode.')
+  if (!Array.isArray(value.paths) || value.paths.length > 200 || value.paths.some((path) => typeof path !== 'string' || path.length === 0 || path.length > 512 || path.startsWith('/') || path.split('/').includes('..'))) throw new Error('Invalid refresh paths.')
+  if (typeof value.fileVersion !== 'string' || value.fileVersion.length === 0 || value.fileVersion.length > 64 * 1024) throw new Error('Invalid refresh file version.')
+  return { version: 1, operation: 'refresh', mode: value.mode, paths: [...value.paths], fileVersion: value.fileVersion }
 }
 
 function validateLogRequest(value: unknown): AgentLogReadRequest {
@@ -96,14 +114,27 @@ function readLogs(run: AgentRun, request: AgentLogReadRequest): AgentLogReadResp
   return { historyId: run.history.id, ...bounds, cursor, snapshotLastId, records: result, hasMore }
 }
 
-export async function agentCommand(run: AgentRun, action: string | AgentLogReadRequest): Promise<Record<string, unknown>> {
+export async function agentCommand(run: AgentRun, action: string | AgentLogReadRequest | AgentRefreshRequest): Promise<Record<string, unknown>> {
   if (run.done) throw new Error('Flutter session ended.')
-  if (typeof action !== 'string') return readLogs(run, validateLogRequest(action))
-  if (action === 'status') return { state: run.state, device: run.device, mode: run.mode, progress: run.progress, error: run.error }
+  if (typeof action !== 'string') {
+    if (isRecord(action) && action.operation === 'refresh') {
+      const request = validateRefreshRequest(action)
+      if (!run.refresh) throw new Error('Refresh is unavailable for this session.')
+      const result = await run.refresh({ mode: request.mode, source: 'cli', version: request.fileVersion, paths: request.paths })
+      return { message: result.message, performedMode: result.mode ?? request.mode, ...(result.skipped ? { skipped: true, reason: result.reason, reasonCode: result.reason } : {}) }
+    }
+    return readLogs(run, validateLogRequest(action))
+  }
+  if (action === 'status') {
+    const automation = await run.agentIntegration?.() ?? ({ mode: 'smart', refreshAvailable: false, refreshExpected: false, currentOperation: null, status: 'unavailable', reason: 'Agent refresh is unavailable.', reasonCode: 'no_debug_session' } satisfies Partial<AgentIntegrationState>)
+    return { state: run.state, device: run.device, mode: run.mode, progress: run.progress, error: run.error, automation }
+  }
   if (action === 'logs') return { logs: run.logs.slice(-60).map(hideLogLinks) }
   if (action !== 'reload' && action !== 'restart') throw new Error('Unsupported Flutter action.')
-  const message = await run.restart(action === 'restart', 'manual')
-  return { message, performedMode: action }
+  const result = run.refresh
+    ? await run.refresh({ mode: action, source: 'cli' })
+    : { message: await run.restart(action === 'restart', 'manual'), mode: action as 'reload' | 'restart' }
+  return { message: result.message, performedMode: result.mode ?? action, ...(result.skipped ? { skipped: true, reason: result.reason, reasonCode: result.reason } : {}) }
 }
 
 export async function serveAgent(run: AgentRun, home: string = homedir()): Promise<(() => void) | undefined> {
@@ -137,15 +168,18 @@ export async function serveAgent(run: AgentRun, home: string = homedir()): Promi
       socket.off('data', read)
       socket.setTimeout(95000)
       const send = (payload: Record<string, unknown>) => socket.end(JSON.stringify(payload) + '\n')
-      let action: string | AgentLogReadRequest
+      let action: string | AgentLogReadRequest | AgentRefreshRequest
       try {
         const line = input.trim()
-        action = line.startsWith('{') ? validateLogRequest(JSON.parse(line)) : line
+        if (line.startsWith('{')) {
+          const parsed = JSON.parse(line) as unknown
+          action = isRecord(parsed) && parsed.operation === 'refresh' ? validateRefreshRequest(parsed) : validateLogRequest(parsed)
+        } else action = line
       } catch (error) {
-        send({ ok: false, error: error instanceof Error ? error.message : 'Invalid Agent Bridge request.' })
+        send({ ok: false, code: errorCode(error), error: error instanceof Error ? error.message : 'Invalid Agent Bridge request.' })
         return
       }
-      agentCommand(run, action).then((value) => send({ ok: true, ...value }), (error: Error) => send({ ok: false, error: error.message }))
+      agentCommand(run, action).then((value) => send({ ok: true, ...value }), (error: Error) => send({ ok: false, code: errorCode(error), error: error.message }))
     }
     socket.on('data', read)
   })

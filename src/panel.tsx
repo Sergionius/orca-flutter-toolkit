@@ -49,6 +49,7 @@ import { createPanelClient } from './presentation/panel/shared/requests.ts'
 import type { BuildSnapshot, BuildOption, BuildHistoryEntry } from './contracts/build.ts'
 import type { SessionSnapshot } from './contracts/session.ts'
 import type { ProjectSnapshot } from './contracts/quality.ts'
+import type { AgentAutoRefreshMode } from './contracts/agent.ts'
 
 const transport = orcaPlugin as unknown as Parameters<typeof createPanelClient>[0] & {
   on(event: string, handler: (payload: unknown) => void): { dispose(): void }
@@ -102,7 +103,15 @@ const workspaceActions = createWorkspaceActions(rpc, {
   refreshTests: () => void testingActions.refreshTests(),
   fail
 })
-const loadWorkspace = workspaceActions.load
+const loadWorkspace = async (rescan = false, name?: string) => {
+  const load = workspaceActions.load(rescan, name)
+  const generation = requests.get()
+  await load
+  if (generation === requests.get() && read(activePackage)) {
+    toolsActions.refreshAgentIntegration()
+    toolsActions.loadAgentSetup()
+  }
+}
 const openDevTools = (page: string) => commands.openDevTools(page)
 const openProblem = (file: string) => projectActions.openFile(file)
 
@@ -113,7 +122,8 @@ async function loadSettings() {
 const buildActions = createBuildActions(rpc, workspace.get, requests.get, guarded, fail)
 const packageActions = createPackageActions(rpc, workspace.get, requests.get, guarded, fail)
 const devToolsActions = createDevToolsActions(rpc, requests.get, workspace.get, guarded)
-const toolsActions = createToolsActions(rpc, requests.get, workspace.get, () => read(selected), guarded)
+const toolsActions = createToolsActions(rpc, requests.get, workspace.get, () => read(selected), () => read(activePackage), guarded)
+const syncAgentMode = async (value: AgentAutoRefreshMode) => { await rpc.request('agent.refreshMode', { mode: value, workspaceId: workspace.get() }); toolsActions.refreshAgentIntegration() }
 const problemActions = createProblemActions(rpc, requests.get, guarded, (text, vars) => panelText(read(lang), text, vars as Record<string, string | number | boolean | null | undefined>), async (file) => { await openProblem(file) })
 const runLogsActions = createRunLogActions(rpc, workspace.get, () => read(activePackage), requests.get)
 const loadBuildOptions = buildActions.loadBuildOptions
@@ -127,16 +137,22 @@ export function setup(ctx: { subscriptions: unknown[] }): void {
   workspace.set(null)
   requests.next()
   void loadSettings()
+  ctx.subscriptions.push(plugin.on('agent.changed', () => { void toolsActions.observe().catch(fail) }))
   ctx.subscriptions.push(plugin.on('flutter.state', (payload) => {
     const snapshot = payload as Snapshot
+    const wasRunning = read(session)?.canReload
     apply(snapshot)
-    if (snapshot.workspaceId === workspace.get()) runLogsActions.observe()
+    if (snapshot.workspaceId === workspace.get()) {
+      runLogsActions.observe()
+      if (wasRunning !== read(session)?.canReload) void toolsActions.observe().catch(fail)
+    }
   }))
   ctx.subscriptions.push(on('workspace.changed', ({ context }) => {
     const id = context?.workspaceId ?? null
     if (id === workspace.get() && id !== null) return
     // With no id (a folder workspace, or no workspace focused) the worker says which one it acts on.
     workspace.set(id)
+    resetToolsState()
     void loadWorkspace()
   }))
 }
@@ -163,7 +179,7 @@ export default function Panel() {
   )
   return (
     <Stack gap="md">
-      {roots.length > 1 && roots.every((v) => read(projectNames)[v]) ? <Select label={t('Package')} value={read(activePackage) ?? ''} options={roots.map((v) => ({ value: v, label: read(projectNames)[v] }))} disabled={!!read(session) || building()} onChange={(v) => void loadWorkspace(false, v)} /> : null}
+      {roots.length > 1 && roots.every((v) => read(projectNames)[v]) ? <Select label={t('Package')} value={read(activePackage) ?? ''} options={roots.map((v) => ({ value: v, label: read(projectNames)[v] }))} disabled={!!read(session) || building()} onChange={(v) => { resetToolsState(); void loadWorkspace(false, v) }} /> : null}
       <PanelHeader t={t} busy={!!read(session) || read(pending) || building()} needsDevice={getRunTarget(t, act).needsDevice} start={getRunTarget(t, act).start} act={act} loadPackages={() => { if (!read(pub)) void loadPackages() }} refresh={() => void loadWorkspace(true)} building={building()} result={last} />
       {side ? (
         <Row justify="between" align="center">
@@ -174,9 +190,9 @@ export default function Panel() {
           </Row>
         </Row>
       ) : null}
-      {side === 'problems' ? <ProblemsTab t={t} actions={problemActions} run={act} /> : side === 'settings' ? <SettingsTab t={t} guarded={guarded} /> : side === 'packages' ? <PanelPackagesView t={t} actions={packageActions} /> : (
+      {side === 'problems' ? <ProblemsTab t={t} actions={problemActions} run={act} /> : side === 'settings' ? <SettingsTab t={t} guarded={guarded} syncAgentMode={syncAgentMode} /> : side === 'packages' ? <PanelPackagesView t={t} actions={packageActions} /> : (
         <Tabs label={t('Flutter areas')} value={['run', 'build', 'tests', 'logs'].includes(area) ? area : ''} onChange={changeTab}>
-          <Tab value="run" label={t('Run')}><PanelRunTab configActions={configurationActions} t={t} act={act} selectConfiguration={(name) => { set(mode, ''); void selecting(() => runActions.pickConfiguration(name)) }} selectDevice={(id) => void selecting(() => runActions.pickDevice(id))} openLogs={() => changeTab('logs')} openLogEditor={openLogEditor} clearLogs={runLogsActions.clear} openEditor={(name, entry) => openConfigurationEditor(name, entry, formFromEntry, read(launchText), requests.get())} devices={{ t, guarded, enablePlatform: projectActions.enablePlatform, launchEmulator: (id) => void deviceActions.launchEmulator(id), loadImages: deviceActions.loadImages, prepareAvd: deviceActions.prepareAvd, setGps: deviceActions.setGps }} devTools={<DevToolsTab t={t} workspaceId={workspace.get()} openPage={(page) => page ? openDevTools(page) : act('openDevTools')} loadWidgetTree={devToolsActions.loadWidgetTree} openFile={(file) => void openProblem(file)} guarded={guarded} />} tools={<ToolsTab t={t} run={act} packageActions={packageActions} loadSdkInfo={loadSdkInfo(rpc, requests.get, workspace.get, (value) => set(sdkInfoData, value), fail)} actions={toolsActions} workspaceId={workspace.get()} />} /></Tab>
+          <Tab value="run" label={t('Run')}><PanelRunTab configActions={configurationActions} t={t} act={act} selectConfiguration={(name) => { set(mode, ''); void selecting(() => runActions.pickConfiguration(name)) }} selectDevice={(id) => void selecting(() => runActions.pickDevice(id))} openLogs={() => changeTab('logs')} openLogEditor={openLogEditor} clearLogs={runLogsActions.clear} openEditor={(name, entry) => openConfigurationEditor(name, entry, formFromEntry, read(launchText), requests.get())} devices={{ t, guarded, enablePlatform: projectActions.enablePlatform, launchEmulator: (id) => void deviceActions.launchEmulator(id), loadImages: deviceActions.loadImages, prepareAvd: deviceActions.prepareAvd, setGps: deviceActions.setGps }} devTools={<DevToolsTab t={t} workspaceId={workspace.get()} openPage={(page) => page ? openDevTools(page) : act('openDevTools')} loadWidgetTree={devToolsActions.loadWidgetTree} openFile={(file) => void openProblem(file)} guarded={guarded} />} tools={<ToolsTab t={t} run={act} openSettings={() => set(tab, 'settings')} packageActions={packageActions} loadSdkInfo={loadSdkInfo(rpc, requests.get, workspace.get, (value) => set(sdkInfoData, value), fail)} actions={toolsActions} workspaceId={workspace.get()} />} /></Tab>
           <Tab value="build" label={t('Build')}><PanelBuildTab t={t} actions={buildActions} /></Tab>
           <Tab value="tests" label={t('Tests')}><PanelTestsTab t={t} actions={testingActions} openFile={(file) => void openProblem(file)} /></Tab>
           <Tab value="logs" label={t('Logs')}><LogsTab t={t} actions={runLogsActions} openLogEditor={openLogEditor} /></Tab>
