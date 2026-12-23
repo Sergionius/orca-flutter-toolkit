@@ -44,11 +44,11 @@ export function RunOutput({ t, openLogs, openLogEditor, clearLogs }: RunOutputPr
   if (!lines.length) return null
   return <Collapsible title={t('Run output')} defaultOpen>
     <Stack gap="xs">
-      <LogText code={lines.map(compact).join('\n')} />
       <Row justify="between" align="center" gap="xs" wrap>
         <Button size="sm" variant="outline" icon="file-text" onPress={openLogs}>{t('Open Logs')}</Button>
         <LogButtons t={t} openLogEditor={openLogEditor} clearLogs={clearLogs} />
       </Row>
+      <LogText code={lines.map(compact).join('\n')} />
     </Stack>
   </Collapsible>
 }

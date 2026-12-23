@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict'
 import { hostError, mockHost, mount, test } from 'orca/testing'
+import { read, set } from 'orca'
 import * as panel from './panel'
 import { formFromEntry } from './domain/configuration/form.ts'
 import { openConfigurationEditor } from './presentation/panel/configuration/state.ts'
-import { requests } from './presentation/panel/state/workspace.ts'
+import { loadingDevices, loadingEmulators, requests } from './presentation/panel/state/workspace.ts'
+import { createDeviceActions } from './presentation/panel/actions/devices.ts'
 
 const snapshot = { workspaceId: 'app', projects: ['.'], packageName: '.', state: 'idle', session: null, device: null, configuration: null }
 const context = { workspaceId: 'app', branch: 'main', displayName: 'App', terminals: [] }
@@ -91,6 +93,26 @@ test('Logs loads all 2000 messages and Run previews 200 with a shared clear acti
     assert.equal(ui.find({ type: 'CodeView' }), null)
     assert.equal(calls.filter(c => c.name === 'flutter.clearRunLogs').length, 1)
     assert.deepEqual(calls.find(c => c.name === 'flutter.clearRunLogs')?.input, { workspaceId: 'app', packageName: '.', runId: 'run-id' })
+    assert.deepEqual(ui.errors, [])
+  } finally { ui.unmount() }
+})
+
+test('run output draws its buttons above the log', async () => {
+  const { host } = hostWith({})
+  const ui = await mount(panel, { host })
+  try {
+    await ui.emit('workspace.changed', { context })
+    await ui.post('flutter.state', { ...snapshot, logs: ['line-1', 'line-2'] })
+    await ui.settled()
+    const openLogs = ui.find({ type: 'Button', text: 'Open Logs' })
+    const log = ui.find({ type: 'CodeView' })
+    assert.ok(openLogs, 'run output shows the Open Logs button')
+    assert.ok(log, 'run output shows the log')
+    const rank = (path: string) => path.split(/[^0-9]+/).filter(Boolean).map(Number)
+    const a = rank(openLogs.path); const b = rank(log.path)
+    let order = a.length - b.length
+    for (let i = 0; i < Math.min(a.length, b.length) && order === 0; i++) order = a[i] - b[i]
+    assert.ok(order < 0, `buttons (${openLogs.path}) must be drawn above the log (${log.path})`)
     assert.deepEqual(ui.errors, [])
   } finally { ui.unmount() }
 })
@@ -490,6 +512,56 @@ test('rerun needs a previous run; attach stays reachable while a device must be 
     assert.equal(ui.find({ type: 'Button', text: 'Rerun' })?.props.disabled, true)
     assert.deepEqual(ui.errors, [])
   } finally { ui.unmount() }
+})
+
+test('loading devices redraws the header and the device select as busy, not idle', async () => {
+  const { host } = hostWith({})
+  const ui = await mount(panel, { host })
+  try {
+    await ui.emit('workspace.changed', { context })
+    assert.equal(ui.find({ type: 'Badge', text: 'Idle' }), null)
+    assert.ok(ui.find({ type: 'IconButton', label: 'Refresh' }))
+    set(loadingDevices, true)
+    await ui.rerender()
+    assert.ok(ui.find({ type: 'Badge', text: 'Loading' }))
+    assert.equal(ui.find({ type: 'Spinner' }), null)
+    assert.ok(ui.find({ type: 'IconButton', label: 'Refresh' }))
+    assert.ok(ui.find({ text: 'Updating devices…' }))
+    assert.equal(ui.find({ text: 'Select a device to run.' }), null)
+    const select = ui.find({ type: 'Select', label: 'Device' })
+    assert.equal(select?.props.placeholder, 'Loading devices…')
+    set(loadingDevices, false)
+    set(loadingEmulators, true)
+    await ui.rerender()
+    assert.ok(ui.find({ type: 'Badge', text: 'Loading' }))
+    set(loadingEmulators, false)
+    await ui.rerender()
+    assert.equal(ui.find({ type: 'Badge', text: 'Idle' }), null)
+    assert.ok(ui.find({ type: 'IconButton', label: 'Refresh' }))
+    assert.equal(ui.find({ type: 'Spinner' }), null)
+    assert.equal(ui.find({ type: 'Select', label: 'Device' })?.props.placeholder, 'Select device')
+    assert.ok(ui.find({ text: 'Select a device to run.' }))
+    assert.deepEqual(ui.errors, [])
+  } finally { ui.unmount() }
+})
+
+test('a device or emulator listing in flight raises the loading flag until it settles', async () => {
+  set(loadingDevices, false); set(loadingEmulators, false)
+  let releases: (() => void)[] = []
+  const rpc = { request: (name: string) => new Promise((resolve) => releases.push(() => resolve(name === 'flutter.devices' ? { ...snapshot, devices: [] } : { emulators: [] }))) } as unknown as Parameters<typeof createDeviceActions>[0]
+  const actions = createDeviceActions(rpc, { generation: () => 0, onSnapshot: () => {}, refreshProject: () => {}, fail: () => {}, guarded: async (work) => { await work() } })
+  try {
+    const devices = actions.refreshDevices()
+    assert.equal(read(loadingDevices), true)
+    releases.forEach((release) => release()); releases = []
+    await devices
+    assert.equal(read(loadingDevices), false)
+    const emulators = actions.refreshEmulators()
+    assert.equal(read(loadingEmulators), true)
+    releases.forEach((release) => release()); releases = []
+    await emulators
+    assert.equal(read(loadingEmulators), false)
+  } finally { set(loadingDevices, false); set(loadingEmulators, false) }
 })
 
 test('a refused setting change restores the shown value and reports the error', async () => {
