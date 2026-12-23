@@ -1,5 +1,6 @@
 export type AgentAutoRefreshMode = 'off' | 'reload' | 'smart'
 export type AgentIntegrationStatus = 'disabled' | 'unavailable' | 'idle' | 'tracking' | 'waiting' | 'refreshing' | 'reload complete' | 'restart complete' | 'manual action required' | 'error'
+export type AgentIntegrationReason = 'no_workspace' | 'no_debug_session' | 'unsupported_session' | 'disabled' | 'agent_events_unavailable' | 'waiting_for_agent' | 'manual_restart_required' | 'native_rebuild_required' | 'file_state_unreliable' | 'agent_failed' | 'session_ended' | 'already_applied' | 'refresh_failed' | null
 
 export type AgentIntegrationState = {
   workspaceId: string | null
@@ -7,8 +8,20 @@ export type AgentIntegrationState = {
   mode: AgentAutoRefreshMode
   status: AgentIntegrationStatus
   reason: string | null
+  reasonCode: AgentIntegrationReason
+  refreshAvailable: boolean
+  refreshExpected: boolean
+  currentOperation: 'reload' | 'restart' | null
   lastOperation: 'reload' | 'restart' | 'native rebuild' | null
   lastMessage: string | null
   agentEvents: 'available' | 'unavailable'
   agentBridge: 'enabled' | 'disabled' | 'unavailable'
+}
+
+export type AgentRefreshRequest = {
+  version: 1
+  operation: 'refresh'
+  mode: 'reload' | 'restart'
+  paths: string[]
+  fileVersion: string
 }

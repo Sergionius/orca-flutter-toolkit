@@ -42,6 +42,17 @@ test('reload-only automation never becomes an automatic restart', async () => {
   assert.equal(fixture.calls.length, 0)
 })
 
+test('a newer file version after a CLI refresh is not treated as applied', async () => {
+  const fixture = run()
+  const coordinator = createRefreshCoordinator(fixture.result)
+  const cli = coordinator.request({ mode: 'reload', source: 'cli', version: 'path:old' })
+  await new Promise((resolve) => setImmediate(resolve)); fixture.finish(); await cli
+  const newer = coordinator.request({ mode: 'reload', source: 'agent', automatic: true, automation: 'smart', version: 'path:new' })
+  await new Promise((resolve) => setImmediate(resolve)); fixture.finish(); await newer
+  assert.equal(fixture.calls.length, 2)
+  assert.equal(newer.reason, undefined)
+})
+
 test('successful versions are deduplicated but manual requests remain intentional', async () => {
   const fixture = run()
   const coordinator = createRefreshCoordinator(fixture.result)

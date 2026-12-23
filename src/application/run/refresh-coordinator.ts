@@ -10,6 +10,7 @@ export type RefreshRequest = {
   automatic?: boolean
   automation?: RefreshAutomation
   version?: string
+  paths?: readonly string[]
 }
 
 export type RefreshResult = {
@@ -21,6 +22,7 @@ export type RefreshResult = {
 
 export type RefreshCoordinator = {
   request(request: RefreshRequest): Promise<RefreshResult>
+  markApplied(version: string): void
   cancel(): void
   dispose(): void
 }
@@ -60,7 +62,7 @@ export function createRefreshCoordinator(run: ManagedRun): RefreshCoordinator {
     try {
       const reason = batch.requests.at(-1)?.source === 'save' ? 'save' : undefined
       const message = await run.restart(mode === 'restart', reason)
-      for (const version of versions) appliedVersions.add(version)
+      for (const version of versions) markApplied(version)
       return { message, mode }
     } catch (error) {
       throw error instanceof Error ? error : new Error(String(error))
@@ -99,8 +101,13 @@ export function createRefreshCoordinator(run: ManagedRun): RefreshCoordinator {
     pending = null
   }
 
+  const markApplied = (version: string) => {
+    if (version) appliedVersions.add(version)
+  }
+
   return {
     request,
+    markApplied,
     cancel,
     dispose() {
       if (disposed) return

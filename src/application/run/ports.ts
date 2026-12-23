@@ -1,5 +1,6 @@
 import type { RunLogHistory } from '../../domain/run/logs.ts'
 import type { MachineState } from '../../domain/run/machine-state.ts'
+import type { AgentIntegrationState } from '../../contracts/agent.ts'
 import type { RefreshRequest, RefreshResult } from './refresh-coordinator.ts'
 
 export type RunMode = 'debug' | 'profile' | 'release' | string
@@ -30,6 +31,7 @@ export type ManagedRun = {
   stop(): Promise<void>
   restart(fullRestart: boolean, reason?: string): Promise<string>
   refresh?(request: RefreshRequest): Promise<RefreshResult>
+  agentIntegration?(): Promise<AgentIntegrationState>
   signal(signal: string): void
 }
 

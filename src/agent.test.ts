@@ -42,10 +42,13 @@ test('real Unix socket and CLI isolate packages, return confirmations, reject un
     writeFileSync(join(root, 'pubspec.yaml'), 'name: test')
     const history = createRunLogHistory(`test-${name}`)
     history.add('line https://example.test/hidden')
-    const run = { root, state: 'running', mode: 'debug', progress: '', error: '', title: 'Run', deviceId: name, device: name, appId: null, started: true, supportsRestart: true, done: false, links: {}, history, get logs() { return history.logs }, closed, restart: async (full) => { calls.push([name, full]); return 'confirmed' }, stop: async () => {}, signal: () => {} }
+    const run = { root, state: 'running', mode: 'debug', progress: '', error: '', title: 'Run', deviceId: name, device: name, appId: null, started: true, supportsRestart: true, done: false, links: {}, history, get logs() { return history.logs }, closed, agentIntegration: async () => ({ workspaceId: name, packageName: 'test', mode: 'smart', status: 'tracking', reason: null, reasonCode: null, refreshAvailable: true, refreshExpected: true, currentOperation: null, lastOperation: null, lastMessage: null, agentEvents: 'available', agentBridge: 'enabled' }), refresh: async ({ mode }) => { calls.push([name, mode === 'restart']); return { message: 'confirmed', mode } }, restart: async (full) => { calls.push([name, full]); return 'confirmed' }, stop: async () => {}, signal: () => {} }
     await serveAgent(run, home)
     await assert.rejects(serveAgent(run, home), /Another worker/)
     assert.equal((await cli(join(root, 'lib'), 'status')).device, name)
+    const status = await cli(root, 'status')
+    assert.equal(status.automation.refreshAvailable, true)
+    assert.equal(status.automation.refreshExpected, true)
     assert.deepEqual((await cli(root, 'logs')).logs, ['line [link]'])
     assert.equal((await cli(root, 'logs', '--tail', '1')).records[0].message, 'line [link]')
     assert.equal(history.records[0].message, 'line https://example.test/hidden')
@@ -74,8 +77,9 @@ test('real Unix socket and CLI isolate packages, return confirmations, reject un
     assert.throws(() => parseLogsArguments(['--level', 'verbose'], root), /info, warning, or error/)
   }
   assert.equal((await cli(join(home, 'a'), 'refresh', 'lib/ui.dart')).performedMode, 'reload')
+  assert.equal((await requestAgent(join(home, 'a'), { version: 1, operation: 'refresh', mode: 'reload', paths: ['lib/ui.dart'], fileVersion: 'lib/ui.dart:hash' }, home) as { performedMode: string }).performedMode, 'reload')
   assert.equal((await cli(join(home, 'b'), 'restart')).performedMode, 'restart')
-  assert.deepEqual(calls, [['a', false], ['b', true]])
+  assert.deepEqual(calls, [['a', false], ['a', false], ['b', true]])
   const followIds: number[] = []
   let doneReason = ''
   await new Promise<void>((resolve) => {

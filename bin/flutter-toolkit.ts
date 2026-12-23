@@ -1,5 +1,8 @@
 #!/usr/bin/env node
-import { resolve } from 'node:path'
+import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import { relative, resolve } from 'node:path'
+import type { AgentRefreshRequest } from '../src/contracts/agent.ts'
 import { projectRoot } from '../src/adapters/agent/server.ts'
 import { refreshMode } from '../src/adapters/agent/refresh.ts'
 import { requestAgent } from '../src/adapters/agent/client.ts'
@@ -94,9 +97,21 @@ async function main(): Promise<CliResult> {
     return { ok: false, code: 'usage', error: usage }
   }
   const root = projectRoot(dir)
-  const mode = action === 'refresh' ? refreshMode(root, values.map((file) => resolve(dir, file))) : action
+  const absoluteFiles = values.map((file) => resolve(dir, file))
+  const mode = action === 'refresh' ? refreshMode(root, absoluteFiles) : action
   if (!mode) return { ok: true, skipped: true, message: 'No app changes.' }
+  if (action === 'refresh') return requestAgent(root, refreshRequest(root, mode, absoluteFiles)) as Promise<CliResult>
   return requestAgent(root, mode) as Promise<CliResult>
+}
+
+function refreshRequest(root: string, mode: 'reload' | 'restart', files: string[]): AgentRefreshRequest {
+  const entries = files.map((absolute) => {
+    const path = relative(root, absolute).split('\\').join('/')
+    let hash = 'deleted'
+    try { hash = createHash('sha256').update(readFileSync(absolute)).digest('hex') } catch { /* deleted between classification and request */ }
+    return { path, hash }
+  }).sort((a, b) => a.path.localeCompare(b.path))
+  return { version: 1, operation: 'refresh', mode, paths: entries.map((entry) => entry.path), fileVersion: entries.map((entry) => `${entry.path}:${entry.hash}`).join('|') }
 }
 
 const result = await main().catch((error: unknown) => ({ ok: false, error: error instanceof Error ? error.message : String(error) }))

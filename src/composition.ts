@@ -386,6 +386,8 @@ export function createApplication(
     onLaunch: async (run) => {
       await launchCallback?.(run)
       agentAutoRefresh?.attach(run)
+      const metadata = run as ManagedRun & { agentIntegration?: () => Promise<import('./contracts/agent.ts').AgentIntegrationState> }
+      metadata.agentIntegration = () => agentAutoRefresh!.state(run.workspaceId ?? null, run.packageName ?? null)
     },
     onChange: () => {
       onChange()
@@ -406,7 +408,7 @@ export function createApplication(
   })
 
   const startRun = (kindId = 'run') => runService.startRun(kindId)
-  const agentIntegration = (workspaceId: string | null, packageNameValue: string | null) => agentAutoRefresh?.state(workspaceId, packageNameValue) ?? Promise.resolve({ workspaceId, packageName: packageNameValue, mode: 'smart' as const, status: 'unavailable' as const, reason: 'Agent refresh is not initialized.', lastOperation: null, lastMessage: null, agentEvents: 'unavailable' as const, agentBridge: 'unavailable' as const })
+  const agentIntegration = (workspaceId: string | null, packageNameValue: string | null) => agentAutoRefresh?.state(workspaceId, packageNameValue) ?? Promise.resolve({ workspaceId, packageName: packageNameValue, mode: 'smart' as const, status: 'unavailable' as const, reason: 'Agent refresh is not initialized.', reasonCode: 'no_debug_session' as const, refreshAvailable: false, refreshExpected: false, currentOperation: null, lastOperation: null, lastMessage: null, agentEvents: 'unavailable' as const, agentBridge: 'unavailable' as const })
   const setAgentRefreshMode = async (value: 'off' | 'reload' | 'smart', workspaceId: string | null) => { agentAutoRefresh?.setMode(value); return agentIntegration(workspaceId, packageName()) }
   const control = (action: string, id = workspaceManager.id) => runService.control(action, id)
   const reloadForSave = (input: { workspaceId: string | null; path: string }) => runService.reloadForSave(input)
