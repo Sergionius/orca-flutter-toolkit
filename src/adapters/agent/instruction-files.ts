@@ -91,7 +91,7 @@ export function createInstructionFiles(): InstructionFilesPort {
     return { applied, rejected, refreshRequired }
   }
 
-  async function remove(target: InstructionTarget, selected: readonly InstructionFile[]): Promise<InstructionApplyResult> {
+  async function remove(target: InstructionTarget, selected: readonly InstructionFile[], expected?: InstructionPreview): Promise<InstructionApplyResult> {
     const applied: string[] = []
     const rejected: string[] = []
     const refreshRequired: string[] = []
@@ -99,6 +99,9 @@ export function createInstructionFiles(): InstructionFilesPort {
     for (const file of selected) {
       const path = targetPath({ ...target, location }, file)
       const current = await readText(path)
+      if (expected && expected.files.find(item => item.path === path)?.revision !== revision(current.content)) {
+        rejected.push(path); refreshRequired.push(path); continue
+      }
       if (current.content === null) continue
       const result = removeManagedBlock(file, current.content, revision(current.content))
       if (!result.removable) { rejected.push(path); continue }

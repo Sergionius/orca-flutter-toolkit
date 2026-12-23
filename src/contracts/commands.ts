@@ -73,8 +73,8 @@ export type CommandMap = {
   'agent.setup.prepare': { input: AgentSetupRequest & { workspaceId?: string | null; packageName?: string | null }; output: AgentSetupPreview }
   'agent.setup.apply': { input: AgentSetupApplyInput; output: AgentSetupOperationResult }
   'agent.setup.check': { input: AgentSetupCheckInput; output: AgentSetupState }
-  'agent.setup.update': { input: AgentSetupRequest & { workspaceId?: string | null; packageName?: string | null }; output: AgentSetupOperationResult }
-  'agent.setup.remove': { input: AgentSetupRequest & { workspaceId?: string | null; packageName?: string | null }; output: AgentSetupOperationResult }
+  'agent.setup.update': { input: AgentSetupRequest & { workspaceId?: string | null; packageName?: string | null }; output: AgentSetupPreview }
+  'agent.setup.remove': { input: AgentSetupRequest & { workspaceId?: string | null; packageName?: string | null }; output: AgentSetupPreview }
 }
 
 

@@ -32,6 +32,7 @@ export type ManagedRun = {
   restart(fullRestart: boolean, reason?: string): Promise<string>
   refresh?(request: RefreshRequest): Promise<RefreshResult>
   agentIntegration?(): Promise<AgentIntegrationState>
+  captureRefreshVersion?(): Promise<string | undefined> | undefined
   signal(signal: string): void
 }
 

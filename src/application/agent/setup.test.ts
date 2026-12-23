@@ -26,6 +26,13 @@ test('agent setup combines CLI and instruction diagnostics and gates apply on a 
   const result = await setup.apply({ workspaceId: 'ws', packageName: 'app', previewId: preview.id })
   assert.equal(result.cli?.installed, true)
   assert.deepEqual(calls, ['preview', 'install', 'apply'])
+  const update = await setup.update(preview.request)
+  const remove = await setup.remove(preview.request)
+  assert.deepEqual(calls.slice(3), ['preview', 'preview'])
+  assert.equal(remove.request.remove, true)
+  await assert.rejects(() => setup.apply({ previewId: update.id }), /stale/)
+  await setup.apply({ previewId: remove.id })
+  assert.deepEqual(calls.slice(-2), ['remove', 'remove-instructions'])
   await assert.rejects(() => setup.apply({ workspaceId: 'ws', packageName: 'app', previewId: preview.id }), /stale/)
 })
 

@@ -7,6 +7,7 @@ export type RefreshAutomation = 'off' | 'reload' | 'smart'
 export type RefreshRequest = {
   mode: RefreshMode
   source: RefreshSource
+  isCurrent?: () => boolean
   automatic?: boolean
   automation?: RefreshAutomation
   version?: string
@@ -36,15 +37,15 @@ export function createRefreshCoordinator(run: ManagedRun): RefreshCoordinator {
   let current: Pending | null = null
   let pending: Pending | null = null
   let disposed = false
-  const appliedVersions = new Set<string>()
+  let applied: { version: string; mode: RefreshMode } | undefined
 
   const compatible = (request: RefreshRequest): RefreshResult | null => {
-    if (disposed || run.done) return skipped('stopped', 'Flutter session ended.')
+    if (disposed || run.done || request.isCurrent?.() === false) return skipped('stopped', 'Flutter session ended.')
     if (request.automatic && request.automation === 'off') return skipped('disabled', 'Automatic refresh is disabled.')
     if (request.automatic && request.mode === 'restart' && request.automation === 'reload') {
       return skipped('manual_action_required', 'These changes require a manual Hot Restart.')
     }
-    if (request.automatic && request.version && appliedVersions.has(request.version)) {
+    if (request.automatic && request.version && applied?.version === request.version && (applied.mode === 'restart' || request.mode === 'reload')) {
       return skipped('already_applied', 'The requested file version was already applied.')
     }
     return null
@@ -57,16 +58,21 @@ export function createRefreshCoordinator(run: ManagedRun): RefreshCoordinator {
   }
 
   const execute = async (batch: Pending): Promise<RefreshResult> => {
-    const mode = batch.mode
-    const versions = batch.requests.map((request) => request.version).filter((version): version is string => Boolean(version))
-    try {
-      const reason = batch.requests.at(-1)?.source === 'save' ? 'save' : undefined
-      const message = await run.restart(mode === 'restart', reason)
-      for (const version of versions) markApplied(version)
-      return { message, mode }
-    } catch (error) {
-      throw error instanceof Error ? error : new Error(String(error))
-    }
+    const capture = batch.requests.some(item => !item.automatic) ? run.captureRefreshVersion?.() : undefined
+    const captured = capture ? await capture : undefined
+    // Revalidate after an earlier operation finishes: its confirmation may cover this batch.
+    const requests = batch.requests.filter((item, index) => {
+      const skip = compatible(item)
+      if (skip) batch.waiters[index].resolve(skip)
+      return !skip
+    })
+    if (!requests.length) return skipped('stopped', 'No pending refresh.')
+    const mode = requests.some(item => item.mode === 'restart') ? 'restart' : 'reload'
+    const reason = requests.at(-1)?.source === 'save' ? 'save' : undefined
+    const version = captured ?? requests.at(-1)?.version
+    const message = await run.restart(mode === 'restart', reason)
+    applied = version ? { version, mode } : undefined
+    return { message, mode }
   }
 
   const drain = async () => {
@@ -102,7 +108,7 @@ export function createRefreshCoordinator(run: ManagedRun): RefreshCoordinator {
   }
 
   const markApplied = (version: string) => {
-    if (version) appliedVersions.add(version)
+    if (version) applied = { version, mode: 'reload' }
   }
 
   return {

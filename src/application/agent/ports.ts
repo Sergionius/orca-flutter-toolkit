@@ -110,10 +110,10 @@ export type InstructionApplyResult = {
 export type InstructionFilesPort = {
   preview(target: InstructionTarget, files: readonly InstructionFile[]): Promise<InstructionPreview>
   apply(preview: InstructionPreview): Promise<InstructionApplyResult>
-  remove(target: InstructionTarget, files: readonly InstructionFile[]): Promise<InstructionApplyResult>
+  remove(target: InstructionTarget, files: readonly InstructionFile[], expected?: InstructionPreview): Promise<InstructionApplyResult>
 }
 export type InstructionSetup = {
   preview(target: InstructionTarget, selection: InstructionSelection): Promise<InstructionPreview>
   apply(preview: InstructionPreview): Promise<InstructionApplyResult>
-  remove(target: InstructionTarget, selection: InstructionSelection): Promise<InstructionApplyResult>
+  remove(target: InstructionTarget, selection: InstructionSelection, expected?: InstructionPreview): Promise<InstructionApplyResult>
 }

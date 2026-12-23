@@ -18,13 +18,14 @@ function outcomeFor(event: AgentStatusChanged, state: AgentState): AgentOutcome 
     case 'failure': return 'error'
     case 'superseded':
     case 'interruption':
-    case 'unconfirmed':
-    case undefined: return 'unknown'
+    case 'unconfirmed': return 'unknown'
+    // Terminal agents can report working → done without a mainAgent outcome.
+    case undefined: return null
   }
 }
 
 function statusFor(state: AgentState, outcome: AgentOutcome | null): AgentActivityEvent['status'] {
-  return state === 'done' ? outcome ?? 'unknown' : state
+  return state === 'done' ? outcome ?? 'done' : state
 }
 
 export function createOrcaAgentEvents(orca: OrcaAPI, options: Options = {}): AgentActivitySource {
@@ -51,11 +52,11 @@ export function createOrcaAgentEvents(orca: OrcaAPI, options: Options = {}): Age
     const outcome = outcomeFor(payload, state)
     return {
       workspaceId,
-      agentId: payload.sessionId
-        ? `session:${payload.sessionId}`
-        : payload.terminalId
-          ? `terminal:${payload.terminalId}:pane:${payload.paneKey}`
-          : `pane:${payload.paneKey}`,
+      // A terminal agent learns its provider sessionId mid-turn, so the id must stay pane-based
+      // or the final done event would not match the working events of the same turn.
+      agentId: payload.terminalId
+        ? `terminal:${payload.terminalId}:pane:${payload.paneKey}`
+        : `pane:${payload.paneKey}`,
       paneKey: payload.paneKey,
       terminalId: payload.terminalId ?? null,
       sessionId: payload.sessionId ?? null,
@@ -84,11 +85,9 @@ export function createOrcaAgentEvents(orca: OrcaAPI, options: Options = {}): Age
       const result = await orca.host.call('agents.list', { workspaceId })
       return result.agents.map((agent) => ({
         workspaceId,
-        agentId: agent.sessionId
-          ? `session:${agent.sessionId}`
-          : agent.terminalId
-            ? `terminal:${agent.terminalId}`
-            : `title:${agent.title ?? 'unknown'}`,
+        agentId: agent.terminalId
+          ? `terminal:${agent.terminalId}:pane:${agent.terminalId}`
+          : `pane:${agent.title ?? 'unknown'}`,
         paneKey: agent.terminalId ?? agent.title ?? 'unknown',
         terminalId: agent.terminalId,
         sessionId: agent.sessionId ?? null,
@@ -105,4 +104,3 @@ export function createOrcaAgentEvents(orca: OrcaAPI, options: Options = {}): Age
     }
   }
 }
-

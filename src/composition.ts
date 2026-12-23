@@ -411,7 +411,7 @@ export function createApplication(
     setting: () => orca.settings.get('agentAutoRefresh'),
     tracker: (root) => createChangeTracker(root),
     refresh: (input) => runService.refresh(input),
-    onChange,
+    onChange: () => { orca.panels?.post?.('agent.changed', {}) },
     log: (message) => orca.log(message),
     agentEventsAvailable: typeof orca.host.has === 'function' && orca.host.has('agents.list'),
     agentBridgeEnabled: async () => await orca.settings.get('agentBridge') !== false

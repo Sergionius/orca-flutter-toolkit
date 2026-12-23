@@ -17,6 +17,25 @@ function run() {
   return { result: result as any, calls, finish: (message = 'Hot reload complete') => resolve(message) }
 }
 
+test('confirmed CLI package snapshot suppresses queued duplicate, not a later revert or stronger request', async () => {
+  const fixture = run()
+  fixture.result.captureRefreshVersion = async () => 'whole-package-A'
+  const coordinator = createRefreshCoordinator(fixture.result)
+  const automatic = (version: string, mode: 'reload' | 'restart' = 'reload') => coordinator.request({ version, mode, source: 'agent', automatic: true })
+  const manual = coordinator.request({ version: 'one-file', mode: 'reload', source: 'cli' })
+  const pending = automatic('whole-package-A')
+  await new Promise(resolve => setImmediate(resolve))
+  fixture.finish()
+  await manual
+  assert.equal((await pending).reason, 'already_applied')
+  for (const version of ['whole-package-A', 'B', 'whole-package-A']) {
+    const result = automatic(version, 'restart')
+    fixture.finish()
+    assert.equal((await result).mode, 'restart')
+  }
+  assert.equal(fixture.calls.length, 4)
+})
+
 test('coordinator serializes refreshes and merges a pending reload into restart', async () => {
   const fixture = run()
   const coordinator = createRefreshCoordinator(fixture.result)

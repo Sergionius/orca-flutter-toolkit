@@ -8,7 +8,7 @@ const optionalBoolean = (value: unknown): boolean => value === undefined || type
 const hasString = (value: RecordInput, key: string): boolean => typeof value[key] === 'string'
 const setupRequest = (value: unknown, apply = false): boolean => {
   if (!record(value) || typeof value.cli !== 'boolean' || typeof value.agents !== 'boolean' || typeof value.claude !== 'boolean' || !['workspace', 'package'].includes(String(value.location))) return false
-  if (optionalString(value.workspaceId) === false || optionalString(value.packageName) === false) return false
+  if (!optionalBoolean(value.remove) || optionalString(value.workspaceId) === false || optionalString(value.packageName) === false) return false
   return !apply || hasString(value, 'previewId')
 }
 const setupInstructionState = (value: unknown): boolean => record(value) && ['AGENTS.md', 'CLAUDE.md'].includes(String(value.file)) && (typeof value.path === 'string' || value.path === null) && ['missing', 'current', 'outdated', 'modified', 'corrupt', 'not selected'].includes(String(value.state)) && (typeof value.revision === 'string' || value.revision === null) && (typeof value.preview === 'string' || value.preview === null)
@@ -101,11 +101,11 @@ export function assertCommandOutput<K extends CommandName>(name: K, value: unkno
     if (!setupState(value)) throw new Error(`Invalid output for ${name}`)
     return
   }
-  if (name === 'agent.setup.prepare') {
+  if (name === 'agent.setup.prepare' || name === 'agent.setup.update' || name === 'agent.setup.remove') {
     if (!setupPreview(value)) throw new Error(`Invalid output for ${name}`)
     return
   }
-  if (name === 'agent.setup.apply' || name === 'agent.setup.update' || name === 'agent.setup.remove') {
+  if (name === 'agent.setup.apply') {
     if (!setupResult(value)) throw new Error(`Invalid output for ${name}`)
     return
   }

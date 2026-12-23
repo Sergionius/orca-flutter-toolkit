@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
-import { copyFile, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -55,6 +55,23 @@ test('reports damaged installs, detects incompatible Node.js and supports repeat
     await rm(source, { recursive: true, force: true })
     await rm(home, { recursive: true, force: true })
   }
+})
+
+test('install and removal never sweep unrelated files, even inside a version', async t => {
+  const home = await mkdtemp(join(tmpdir(), 'ft-preserve-'))
+  t.after(() => rm(home, { recursive: true, force: true }))
+  const cli = createCliInstallation({ home: () => home, env: { PATH: '' } })
+  const root = join(home, '.flutter-toolkit/cli')
+  await mkdir(root, { recursive: true })
+  await writeFile(join(root, 'mine'), 'keep')
+  await cli.install()
+  await cli.install()
+  assert.equal(await readFile(join(root, 'mine'), 'utf8'), 'keep')
+  const extra = join(root, cli.version, 'mine')
+  await writeFile(extra, 'keep')
+  await assert.rejects(cli.install(), /Unrecognised/)
+  await assert.rejects(cli.remove(), /Unrecognised/)
+  assert.equal(await readFile(extra, 'utf8'), 'keep')
 })
 
 test('does not replace a manual symlink or an unrelated command', async () => {

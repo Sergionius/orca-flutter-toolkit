@@ -47,6 +47,7 @@ export type AgentInstructionPreview = {
 }
 
 export type AgentSetupRequest = {
+  remove?: boolean
   cli: boolean
   agents: boolean
   claude: boolean

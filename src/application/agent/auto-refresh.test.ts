@@ -6,7 +6,7 @@ import type { AgentChangeTracker, AgentFileSnapshot } from './ports.ts'
 
 const file = (hash: string): AgentFileSnapshot => new Map([['lib/main.dart', { size: hash.length, mtimeMs: 1, hash }]])
 
-function makeFixture() {
+function makeFixture(starting = false) {
   const activity = createAgentActivity()
   let current = file('before')
   const calls: unknown[] = []
@@ -21,6 +21,7 @@ function makeFixture() {
     history: { id: 'run-a' }, title: 'Run', deviceId: 'phone', device: 'Phone', appId: 'app', started: true,
     supportsRestart: true, done: false, links: {}, closed, stop: async () => {}, restart: async () => 'ok', signal: () => {}
   } as any
+  if (starting) { run.started = false; run.supportsRestart = false; run.state = 'starting' }
   let refreshResult: any = null
   const auto = createAgentAutoRefresh({
     activity,
@@ -121,18 +122,59 @@ test('a failed refresh can be followed by a corrected agent change', async () =>
   fixture.auto.dispose()
 })
 
-test('reload-only automation delegates restart changes to the manual-action guard', async () => {
-  const fixture = makeFixture()
-  const mode = { value: 'reload' }
-  fixture.auto.dispose()
-  const auto = createAgentAutoRefresh({
-    activity: fixture.activity,
-    tracker: () => ({ ...({ snapshot: async () => file('before'), inspect: async () => ({ snapshot: file('before'), reliable: true, diagnostics: [] }), watch: () => () => {} } as AgentChangeTracker) }),
-    setting: async () => mode.value,
-    stabilizationMs: 1,
-    refresh: async (input) => { fixture.calls.push(input); return { message: 'manual', skipped: true, reason: 'manual_action_required' } }
-  })
-  auto.attach(fixture.run)
-  await new Promise((resolve) => setImmediate(resolve))
-  auto.dispose()
+test('onLaunch before app.start, waiting and resume preserve one baseline', async () => {
+  const f = makeFixture(true)
+  const state = () => f.auto.state('workspace-a', null)
+  assert.equal((await state()).refreshAvailable, false)
+  Object.assign(f.run, { state: 'running', started: true, supportsRestart: true })
+  assert.equal((await state()).refreshAvailable, true)
+  f.activity.accept(event('working'))
+  f.set(file('changed'))
+  f.activity.accept(event('waiting'))
+  f.activity.accept(event('working'))
+  f.activity.accept(event('done', 'success'))
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(f.calls.length, 1)
+  assert.equal((await state()).refreshExpected, false)
+  f.activity.accept(event('working'))
+  f.activity.accept(event('done', 'success'))
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal((await state()).status, 'idle')
+  f.auto.dispose()
+})
+
+test('plain terminal done can reload UI but cannot reset app state; explicit failure never refreshes', async () => {
+  const f = makeFixture()
+  const ui = (hash: string) => new Map([['lib/ui.dart', { hash, size: 1, mtimeMs: 1 }]])
+  await new Promise(resolve => setImmediate(resolve))
+  f.set(ui('old'))
+  for (const outcome of [null, 'unknown', 'cancelled', 'error'] as const) {
+    f.activity.accept(event('working'))
+    f.set(ui(String(outcome)))
+    f.activity.accept(event('done', outcome))
+    await new Promise(resolve => setTimeout(resolve, 10))
+    assert.equal(f.calls.length, 1)
+  }
+  f.activity.accept(event('working'))
+  f.set(file('main'))
+  f.activity.accept(event('done'))
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal((await f.auto.state('workspace-a', null)).reasonCode, 'manual_restart_required')
+  assert.equal(f.calls.length, 1)
+  f.auto.dispose()
+})
+
+test('off cancels observation and reload only requires manual restart', async () => {
+  const f = makeFixture()
+  f.auto.setMode('off')
+  f.activity.accept(event('working'))
+  assert.equal(f.run.captureRefreshVersion(), undefined)
+  f.auto.setMode('reload')
+  f.activity.accept(event('working'))
+  f.set(file('new-main'))
+  f.activity.accept(event('done', 'success'))
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal((await f.auto.state('workspace-a', null)).reasonCode, 'manual_restart_required')
+  assert.equal(f.calls.length, 0)
+  f.auto.dispose()
 })

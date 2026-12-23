@@ -1,13 +1,13 @@
 import type { ManagedRun } from '../run/ports.ts'
-import type { RefreshResult } from '../run/refresh-coordinator.ts'
+import type { RefreshRequest, RefreshResult } from '../run/refresh-coordinator.ts'
 import type { AgentActivity, AgentActivityEvent, AgentChangeTracker, AgentFileSnapshot } from './ports.ts'
-import { classifyRefreshPaths, type RefreshCategory } from '../../domain/run/refresh-policy.ts'
-import type { AgentIntegrationState, AgentIntegrationStatus } from '../../contracts/agent.ts'
+import { classifyRefreshPaths } from '../../domain/run/refresh-policy.ts'
+import type { AgentIntegrationState, AgentAutoRefreshMode } from '../../contracts/agent.ts'
 
-export type AgentAutoRefreshMode = 'off' | 'reload' | 'smart'
+export type { AgentAutoRefreshMode }
 export type AgentAutoRefreshOptions = {
   activity: AgentActivity
-  refresh: (input: { workspaceId: string; runId: string; mode: 'reload' | 'restart'; source: 'agent'; automatic: true; automation: AgentAutoRefreshMode; version: string }) => Promise<RefreshResult>
+  refresh: (input: RefreshRequest & { workspaceId: string; runId: string }) => Promise<RefreshResult>
   setting: () => Promise<unknown>
   tracker: (root: string) => AgentChangeTracker
   stabilizationMs?: number
@@ -17,201 +17,198 @@ export type AgentAutoRefreshOptions = {
   agentBridgeEnabled?: () => Promise<boolean>
 }
 
-type Cycle = { baseline: AgentFileSnapshot; cancelled: boolean; timer?: ReturnType<typeof setTimeout>; generation: number; participants: Set<string>; startedAt: number }
-type Watch = { run: ManagedRun; tracker: AgentChangeTracker; abort: AbortController; stop: () => void; cycle: Cycle | null; baseline: AgentFileSnapshot | null }
+type Cycle = {
+  baseline: Promise<AgentFileSnapshot | null>
+  participants: Set<string>
+  timer?: ReturnType<typeof setTimeout>
+  abort: AbortController
+  generation: number
+  submitted: boolean
+  needsConfirmation?: boolean
+}
+type Watch = {
+  run: ManagedRun
+  tracker: AgentChangeTracker
+  cycle?: Cycle
+  mode?: AgentAutoRefreshMode
+  status: AgentIntegrationState['status']
+  reason: string | null
+  code: AgentIntegrationState['reasonCode']
+  operation: 'reload' | 'restart' | null
+  lastOperation: AgentIntegrationState['lastOperation']
+  lastMessage: string | null
+}
 
-const modeOf = (value: unknown): AgentAutoRefreshMode => value === 'off' || value === 'reload' || value === 'smart' ? value : 'smart'
-const active = (event: AgentActivityEvent) => event.state === 'working' || event.state === 'blocked' || event.state === 'waiting'
-const successfulDone = (event: AgentActivityEvent) => event.state === 'done' && event.outcome === 'success'
+const modeOf = (value: unknown): AgentAutoRefreshMode => value === 'off' || value === 'reload' ? value : 'smart'
+const versionOf = (snapshot: AgentFileSnapshot) => JSON.stringify([...snapshot].map(([path, value]) => [path, value.hash]).sort(([a], [b]) => a.localeCompare(b)))
+
+async function snapshot(tracker: AgentChangeTracker, signal: AbortSignal): Promise<AgentFileSnapshot | null> {
+  try {
+    if (!tracker.inspect) return await tracker.snapshot(signal)
+    const result = await tracker.inspect(signal)
+    return result.reliable ? result.snapshot : null
+  } catch { return null }
+}
 
 export function createAgentAutoRefresh(options: AgentAutoRefreshOptions) {
   const watches = new Map<string, Watch>()
   let disposed = false
-  let modeOverride: AgentAutoRefreshMode | null = null
-  const states = new Map<string, AgentIntegrationState>()
+  let override: AgentAutoRefreshMode | undefined
+  const mode = async () => override ?? modeOf(await options.setting().catch(() => 'off'))
+  const notify = () => options.onChange?.()
+  const active = (watch: Watch) => !disposed && !watch.run.done && watches.get(watch.run.workspaceId!) === watch
+  const ready = (watch: Watch) => active(watch) && watch.run.supportsRestart && watch.run.started && options.agentEventsAvailable !== false
 
-  const notify = () => { options.onChange?.() }
-  const mode = () => modeOverride ? Promise.resolve(modeOverride) : options.setting().then(modeOf)
-  const setStatus = (workspaceId: string, patch: Partial<AgentIntegrationState>) => {
-    const current = states.get(workspaceId) ?? { workspaceId, packageName: null, mode: modeOverride ?? 'smart', status: 'idle' as AgentIntegrationStatus, reason: null, reasonCode: null, refreshAvailable: false, refreshExpected: false, currentOperation: null, lastOperation: null, lastMessage: null, agentEvents: options.agentEventsAvailable === false ? 'unavailable' : 'available', agentBridge: 'unavailable' as const }
-    states.set(workspaceId, { ...current, ...patch })
+  function update(watch: Watch, status: Watch['status'], code: Watch['code'] = null, reason: string | null = null) {
+    watch.status = status
+    watch.code = code
+    watch.reason = reason
+    if (status !== 'refreshing') watch.operation = null
+    notify()
   }
-  const state = async (workspaceId: string | null, packageName: string | null): Promise<AgentIntegrationState> => {
-    const selected = await mode()
-    if (!workspaceId) return { workspaceId: null, packageName, mode: selected, status: 'unavailable', reason: 'No Flutter workspace is selected.', reasonCode: 'no_workspace', refreshAvailable: false, refreshExpected: false, currentOperation: null, lastOperation: null, lastMessage: null, agentEvents: options.agentEventsAvailable === false ? 'unavailable' : 'available', agentBridge: 'unavailable' }
-    const current = states.get(workspaceId)
-    const bridge = options.agentBridgeEnabled ? await options.agentBridgeEnabled().then((enabled) => enabled ? 'enabled' as const : 'disabled' as const).catch(() => 'unavailable' as const) : 'unavailable' as const
-    const watch = watches.get(workspaceId)
-    const available = Boolean(watch && !watch.run.done && watch.run.mode === 'debug' && watch.run.supportsRestart && options.agentEventsAvailable !== false && selected !== 'off')
-    const fallback = { workspaceId, packageName, status: available ? 'idle' as AgentIntegrationStatus : 'unavailable' as AgentIntegrationStatus, reason: available ? null : (selected === 'off' ? 'Automatic refresh is disabled.' : 'No supported debug session is running.'), reasonCode: available ? null : (selected === 'off' ? 'disabled' as const : 'no_debug_session' as const), refreshAvailable: available, refreshExpected: false, currentOperation: null, lastOperation: null, lastMessage: null }
-    return { ...fallback, ...current, workspaceId, packageName, mode: selected, refreshAvailable: available, refreshExpected: available && current?.status !== 'idle' && current?.status !== 'unavailable' && current?.status !== 'disabled', agentEvents: options.agentEventsAvailable === false ? 'unavailable' : 'available', agentBridge: bridge }
-  }
-  const setMode = (value: AgentAutoRefreshMode) => { modeOverride = value; for (const id of states.keys()) setStatus(id, { mode: value, status: value === 'off' ? 'disabled' : 'idle', reason: value === 'off' ? 'Automatic refresh is disabled.' : null, reasonCode: value === 'off' ? 'disabled' : null, currentOperation: null, refreshExpected: false }); notify() }
 
-  const inspect = async (watch: Watch, cycle: Cycle, generation: number) => {
-    if (disposed || watch.cycle !== cycle || cycle.cancelled || generation !== cycle.generation || watch.run.done) return
-    const detailed = watch.tracker.inspect ? await watch.tracker.inspect(watch.abort.signal) : { snapshot: await watch.tracker.snapshot(watch.abort.signal), reliable: true, diagnostics: [] as string[] }
-    if (disposed || watch.cycle !== cycle || cycle.cancelled || generation !== cycle.generation) return
-    const changes = diffSnapshots(cycle.baseline, detailed.snapshot, detailed.reliable ? [] : detailed.diagnostics)
-    if (!detailed.reliable || !changes.reliable) {
-      setStatus(watch.run.workspaceId!, { status: 'error', reason: [...changes.diagnostics].join('; ') || 'File state could not be verified.', reasonCode: 'file_state_unreliable', refreshExpected: false })
-      options.log?.(`Agent refresh skipped: ${[...changes.diagnostics].join('; ') || 'file state could not be verified'}`)
-      return
-    }
-    if (!changes.paths.length) return
+  function cancel(watch: Watch) {
+    const cycle = watch.cycle
+    if (!cycle) return
+    clearTimeout(cycle.timer)
+    cycle.abort.abort()
+    watch.cycle = undefined
+  }
+
+  async function state(workspaceId: string | null, packageName: string | null): Promise<AgentIntegrationState> {
     const selected = await mode()
-    if (selected === 'off' || cycle.cancelled || watch.cycle !== cycle || generation !== cycle.generation) return
-    if (changes.category === 'ignore') return
-    if (changes.category === 'rebuild') {
-      setStatus(watch.run.workspaceId!, { status: 'manual action required', reason: 'Native changes require a new Run.', reasonCode: 'native_rebuild_required', refreshExpected: false })
-      options.log?.('Agent refresh skipped: native changes require a new Run.')
-      notify()
-      return
+    const bridge = await options.agentBridgeEnabled?.().catch(() => undefined)
+    const watch = workspaceId ? watches.get(workspaceId) : undefined
+    const available = !!watch && ready(watch) && (!packageName || packageName === watch.run.packageName) && selected !== 'off'
+    const status = selected === 'off' ? 'disabled' : available ? watch.status : 'unavailable'
+    const reasonCode = !workspaceId ? 'no_workspace' : selected === 'off' ? 'disabled' : options.agentEventsAvailable === false ? 'agent_events_unavailable' : !available ? 'no_debug_session' : watch.code
+    return {
+      workspaceId, packageName, mode: selected, status, reasonCode,
+      reason: available ? watch.reason : null, refreshAvailable: available,
+      refreshExpected: available && (status === 'tracking' || status === 'waiting' || status === 'refreshing'),
+      currentOperation: available ? watch.operation : null,
+      lastOperation: available ? watch.lastOperation : null, lastMessage: available ? watch.lastMessage : null,
+      agentEvents: options.agentEventsAvailable === false ? 'unavailable' : 'available',
+      agentBridge: bridge === undefined ? 'unavailable' : bridge ? 'enabled' : 'disabled'
     }
-    if (selected === 'reload' && changes.category === 'restart') {
-      setStatus(watch.run.workspaceId!, { status: 'manual action required', reason: 'These changes require Hot Restart.', reasonCode: 'manual_restart_required', refreshExpected: false })
-      notify()
-      return
-    }
-    const refreshMode = changes.category === 'restart' ? 'restart' : 'reload'
-    setStatus(watch.run.workspaceId!, { status: 'refreshing', reason: null, reasonCode: null, currentOperation: refreshMode, refreshExpected: true })
-    const version = snapshotVersion(detailed.snapshot)
+  }
+
+  async function inspect(watch: Watch, cycle: Cycle, generation: number) {
     try {
-      const result = await options.refresh({
-        workspaceId: watch.run.workspaceId ?? '',
-        runId: watch.run.history.id,
-        mode: refreshMode,
-        source: 'agent',
-        automatic: true,
-        automation: selected,
-        version
-      })
-      const operation = refreshMode === 'restart' ? 'restart' : 'reload'
-      setStatus(watch.run.workspaceId!, { status: operation === 'restart' ? 'restart complete' : 'reload complete', lastOperation: operation, lastMessage: result.message, reason: null, reasonCode: null, currentOperation: null, refreshExpected: false })
-      options.log?.(result.message)
+    const current = () => active(watch) && watch.cycle === cycle && cycle.generation === generation && !cycle.abort.signal.aborted
+    const finish = (status: Watch['status'], code: Watch['code'] = null, reason: string | null = null) => {
+      if (!current()) return
+      cancel(watch)
+      update(watch, status, code, reason)
+    }
+    const before = await cycle.baseline
+    if (!current()) return
+    const after = await snapshot(watch.tracker, cycle.abort.signal)
+    if (!current()) return
+    if (!before || !after) return finish('error', 'file_state_unreliable', 'File state could not be verified.')
+    const paths = [...new Set([...before.keys(), ...after.keys()])].filter(path => before.get(path)?.hash !== after.get(path)?.hash)
+    const category = classifyRefreshPaths(paths)
+    const automation = watch.mode
+    if (!automation || automation === 'off' || category === 'ignore' || !paths.length) return finish('idle')
+    if (category === 'rebuild') return finish('manual action required', 'native_rebuild_required', 'Native changes require a new Run.')
+    if ((automation === 'reload' || cycle.needsConfirmation) && category === 'restart') return finish('manual action required', 'manual_restart_required', 'These changes require Hot Restart.')
+    if (!ready(watch)) return finish('unavailable', 'unsupported_session')
+    cycle.submitted = true
+    watch.operation = category
+    update(watch, 'refreshing')
+    try {
+      const result = await options.refresh({ workspaceId: watch.run.workspaceId!, runId: watch.run.history.id, mode: category,
+        source: 'agent', automatic: true, automation, version: versionOf(after), isCurrent: current })
+      if (!current()) return
+      if (result.skipped) return finish('idle', result.reason === 'already_applied' ? 'already_applied' : null)
+      watch.lastOperation = result.mode ?? category
+      watch.lastMessage = result.message
+      finish(watch.lastOperation === 'restart' ? 'restart complete' : 'reload complete')
     } catch (error) {
-      setStatus(watch.run.workspaceId!, { status: 'error', reason: error instanceof Error ? error.message : String(error), reasonCode: 'refresh_failed', currentOperation: null, refreshExpected: false })
-      options.log?.(`Agent refresh failed: ${error instanceof Error ? error.message : String(error)}`)
-    } finally {
-      if (watch.cycle === cycle) watch.cycle = null
-      notify()
+      finish('error', 'refresh_failed', error instanceof Error ? error.message : String(error))
+    }
+    } catch (error) {
+      if (cycle.abort.signal.aborted) return
+      cancel(watch)
+      const message = error instanceof Error ? error.message : String(error)
+      update(watch, 'error', 'refresh_failed', `Agent refresh failed: ${message}`)
+      options.log?.(`Agent refresh failed: ${message}`)
     }
   }
 
-  const schedule = (watch: Watch, cycle: Cycle) => {
-    if (cycle.timer) clearTimeout(cycle.timer)
+  function onEvent(event: AgentActivityEvent) {
+    const watch = watches.get(event.workspaceId)
+    if (!watch || !ready(watch) || !watch.mode || watch.mode === 'off') return
+    let cycle = watch.cycle
+    if (event.state === 'working') {
+      if (cycle?.submitted) { cancel(watch); cycle = undefined }
+      if (!cycle) {
+        const abort = new AbortController()
+        cycle = { abort, participants: new Set(), baseline: snapshot(watch.tracker, abort.signal), generation: 0, submitted: false }
+        watch.cycle = cycle
+      }
+      cycle.participants.add(event.agentId)
+      clearTimeout(cycle.timer)
+      cycle.generation++
+      update(watch, 'tracking')
+      return
+    }
+    if (!cycle || cycle.submitted || !cycle.participants.has(event.agentId)) return
+    clearTimeout(cycle.timer)
     const generation = ++cycle.generation
+    if (event.state !== 'done') return update(watch, 'waiting', 'waiting_for_agent', 'The agent is waiting for input.')
+    if (event.outcome === null) cycle.needsConfirmation = true
+    else if (event.outcome !== 'success') {
+      cancel(watch)
+      const message = event.outcome === 'unknown' ? 'Agent completion was not confirmed.' : event.outcome === 'cancelled' ? 'The agent was cancelled.' : 'The agent did not finish successfully.'
+      return update(watch, 'error', 'agent_failed', message)
+    }
+    cycle.participants.delete(event.agentId)
+    if (cycle.participants.size) return
     cycle.timer = setTimeout(() => { void inspect(watch, cycle, generation) }, options.stabilizationMs ?? 250)
   }
 
-  const onEvent = (event: AgentActivityEvent) => {
-    const watch = watches.get(event.workspaceId)
-    if (!watch || watch.run.done) return
-    const events = options.activity.current(event.workspaceId)
-    if (event.state === 'working') {
-      setStatus(event.workspaceId, { status: 'tracking', reason: null, reasonCode: null, refreshExpected: true })
-      if (watch.cycle && Date.now() - watch.cycle.startedAt < 10 * 60_000 && !watch.cycle.participants.has(event.agentId)) {
-        watch.cycle.participants.add(event.agentId)
-        if (watch.cycle.timer) clearTimeout(watch.cycle.timer)
-        notify()
-        return
-      }
-      if (watch.cycle) {
-        watch.cycle.cancelled = true
-        if (watch.cycle.timer) clearTimeout(watch.cycle.timer)
-        watch.cycle = null
-      }
-      void watch.tracker.snapshot(watch.abort.signal).then((baseline) => {
-        if (watch.run.done || disposed || !events.some((item) => item.agentId === event.agentId && item.state === 'working')) return
-        watch.baseline = baseline
-        watch.cycle = { baseline, cancelled: false, generation: 0, participants: new Set([event.agentId]), startedAt: Date.now() }
-        notify()
-      }).catch(() => {})
-      return
-    }
-    const cycle = watch.cycle
-    if (!cycle) return
-    if (event.state === 'blocked' || event.state === 'waiting') {
-      setStatus(event.workspaceId, { status: 'waiting', reason: event.state === 'blocked' ? 'The agent is blocked.' : 'The agent is waiting for input.', reasonCode: 'waiting_for_agent', refreshExpected: true })
-      if (cycle.timer) clearTimeout(cycle.timer)
-      notify()
-      return
-    }
-    if (!successfulDone(event)) {
-      cycle.cancelled = true
-      setStatus(event.workspaceId, { status: 'error', reason: event.outcome === 'cancelled' ? 'The agent was cancelled.' : 'The agent did not finish successfully.', reasonCode: 'agent_failed', refreshExpected: false })
-      if (cycle.timer) clearTimeout(cycle.timer)
-      watch.cycle = null
-      notify()
-      return
-    }
-    const othersWorking = events.some((item) => item.agentId !== event.agentId && cycle.participants.has(item.agentId) && active(item))
-    if (!othersWorking) schedule(watch, cycle)
-  }
-
-  const waitUntilRunning = async (watch: Watch) => {
-    while (!disposed && !watch.run.done && !watch.abort.signal.aborted && (watch.run.state !== 'running' || !watch.run.supportsRestart)) {
-      await new Promise((resolve) => setTimeout(resolve, 50))
-    }
-    if (disposed || watch.run.done || watch.abort.signal.aborted) return
-    watch.baseline = await watch.tracker.snapshot(watch.abort.signal)
-    if (watch.run.done || watch.abort.signal.aborted) return
-    watch.cycle = null
-    options.log?.('Agent refresh observation ready.')
-  }
-
-  const attach = (run: ManagedRun) => {
-    if (disposed || run.mode !== 'debug' || !run.supportsRestart || !run.root || !run.workspaceId) return
-    setStatus(run.workspaceId, { packageName: run.packageName ?? null, status: 'idle', reason: null, reasonCode: null, refreshAvailable: true, refreshExpected: false })
-    const abort = new AbortController()
-    const tracker = options.tracker(run.root)
-    const watch: Watch = { run, tracker, abort, cycle: null, baseline: null, stop: () => {} }
-    watch.stop = tracker.watch(() => {}, abort.signal)
-    watches.set(run.workspaceId, watch)
-    void waitUntilRunning(watch)
-    void run.closed.finally(() => detach(run))
-  }
-
-  const detach = (run: ManagedRun) => {
-    const watch = run.workspaceId ? watches.get(run.workspaceId) : undefined
-    if (!watch || watch.run !== run) return
-    watch.abort.abort()
-    watch.stop()
-    if (watch.cycle?.timer) clearTimeout(watch.cycle.timer)
+  function detach(run: ManagedRun) {
+    const watch = watches.get(run.workspaceId!)
+    if (watch?.run !== run) return
     watches.delete(run.workspaceId!)
+    cancel(watch)
+    delete run.captureRefreshVersion
+  }
+
+  function attach(run: ManagedRun) {
+    // Flutter reports supportsRestart only after app.start, later than onLaunch.
+    if (disposed || run.done || run.mode !== 'debug' || !run.root || !run.workspaceId) return
+    const previous = watches.get(run.workspaceId)
+    if (previous) detach(previous.run)
+    const watch: Watch = { run, tracker: options.tracker(run.root), status: 'idle', reason: null, code: null, operation: null, lastOperation: null, lastMessage: null }
+    watches.set(run.workspaceId, watch)
+    void mode().then(value => { if (active(watch)) watch.mode = override ?? value })
+    // Compare the same package snapshot for manual and automatic refreshes. No idle polling.
+    run.captureRefreshVersion = () => {
+      const cycle = watch.cycle
+      if (!cycle) return undefined
+      return snapshot(watch.tracker, cycle.abort.signal).then(files => files ? versionOf(files) : undefined)
+    }
+    void run.closed.then(() => detach(run))
   }
 
   const unsubscribe = options.activity.subscribe(onEvent)
   return {
-    attach,
-    detach,
-    state,
-    setMode,
+    attach, detach, state,
+    setMode(value: AgentAutoRefreshMode) {
+      override = value
+      for (const watch of watches.values()) {
+        if (watch.mode === value) continue
+        cancel(watch)
+        watch.mode = value
+        update(watch, value === 'off' ? 'disabled' : 'idle')
+      }
+    },
     dispose() {
-      if (disposed) return
       disposed = true
       unsubscribe()
-      for (const watch of [...watches.values()]) detach(watch.run)
+      for (const watch of watches.values()) detach(watch.run)
     }
   }
-}
-
-function snapshotVersion(snapshot: AgentFileSnapshot): string {
-  return [...snapshot.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([path, value]) => `${path}:${value.hash}`).join('|')
-}
-
-type ChangeSummary = { created: string[]; changed: string[]; deleted: string[]; paths: string[]; category: RefreshCategory; reliable: boolean; diagnostics: string[] }
-
-function diffSnapshots(previous: AgentFileSnapshot, current: AgentFileSnapshot, diagnostics: readonly string[] = []): ChangeSummary {
-  const created: string[] = []
-  const changed: string[] = []
-  const deleted: string[] = []
-  for (const [path, fingerprint] of current) {
-    const old = previous.get(path)
-    if (!old) created.push(path)
-    else if (old.hash !== fingerprint.hash) changed.push(path)
-  }
-  for (const path of previous.keys()) if (!current.has(path)) deleted.push(path)
-  const paths = [...created, ...changed, ...deleted].sort()
-  return { created: created.sort(), changed: changed.sort(), deleted: deleted.sort(), paths, category: classifyRefreshPaths(paths), reliable: diagnostics.length === 0, diagnostics: [...diagnostics] }
 }

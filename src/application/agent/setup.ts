@@ -64,6 +64,7 @@ export function createAgentSetup(ports: SetupPorts) {
       : null
     const cli = input.cli ? await ports.cli.status() : null
     const id = `agent-setup-${++previewSequence}`
+    previews.clear()
     previews.set(id, { workspaceId: workspace.id, packageName, request: { ...input }, instruction })
     return { id, workspaceId: workspace.id, packageName, request: { ...input }, cli, instruction: instruction ? { target: instruction.target, paths: [...instruction.paths], files: instruction.files.map((file) => ({ ...file })) } : null }
   }
@@ -73,8 +74,12 @@ export function createAgentSetup(ports: SetupPorts) {
     const stored = previews.get(input.previewId)
     if (!stored || stored.workspaceId !== workspace.id || stored.packageName !== packageName) throw new Error('Agent Integration preview is stale. Prepare it again.')
     previews.delete(input.previewId)
-    const cli: CliInstallation | null = stored.request.cli ? await ports.cli.install() : null
-    const instructions: InstructionApplyResult | null = stored.instruction ? await ports.instructions.apply(stored.instruction) : null
+    const request = stored.request
+    const cli: CliInstallation | null = !request.cli ? null : request.remove ? await ports.cli.remove() : await ports.cli.install()
+    const target = { workspaceRoot: workspace.workspaceRoot ?? workspace.path ?? '', packageRoot: workspace.path, location: request.location }
+    const instructions: InstructionApplyResult | null = !stored.instruction ? null : request.remove
+      ? await ports.instructions.remove(target, request, stored.instruction)
+      : await ports.instructions.apply(stored.instruction)
     return { workspaceId: workspace.id, packageName, cli: cli ? { message: cli.message, installed: cli.installed, state: cli.status.state } : null, instructions }
   }
 
@@ -82,20 +87,8 @@ export function createAgentSetup(ports: SetupPorts) {
     return state(input)
   }
 
-  async function update(input: AgentSetupRequest): Promise<AgentSetupOperationResult> {
-    const preview = await prepare(input)
-    return apply({ workspaceId: preview.workspaceId, packageName: preview.packageName, previewId: preview.id })
-  }
-
-  async function remove(input: AgentSetupRequest): Promise<AgentSetupOperationResult> {
-    const { workspace, packageName } = await current(input)
-    const target = { workspaceRoot: workspace.workspaceRoot ?? workspace.path ?? '', packageRoot: workspace.path, location: input.location } satisfies InstructionTarget
-    const instructions = input.agents || input.claude
-      ? await ports.instructions.remove(target, { agents: input.agents, claude: input.claude })
-      : null
-    const cli = input.cli ? await ports.cli.remove() : null
-    return { workspaceId: workspace.id, packageName, cli: cli ? { message: cli.message, installed: cli.installed, state: cli.status.state } : null, instructions }
-  }
+  const update = (input: AgentSetupRequest) => prepare({ ...input, remove: false })
+  const remove = (input: AgentSetupRequest) => prepare({ ...input, remove: true })
 
   return { state, prepare, apply, check, update, remove }
 }

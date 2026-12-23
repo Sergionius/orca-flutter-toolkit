@@ -103,7 +103,15 @@ const workspaceActions = createWorkspaceActions(rpc, {
   refreshTests: () => void testingActions.refreshTests(),
   fail
 })
-const loadWorkspace = workspaceActions.load
+const loadWorkspace = async (rescan = false, name?: string) => {
+  const load = workspaceActions.load(rescan, name)
+  const generation = requests.get()
+  await load
+  if (generation === requests.get() && read(activePackage)) {
+    toolsActions.refreshAgentIntegration()
+    toolsActions.loadAgentSetup()
+  }
+}
 const openDevTools = (page: string) => commands.openDevTools(page)
 const openProblem = (file: string) => projectActions.openFile(file)
 
@@ -114,7 +122,7 @@ async function loadSettings() {
 const buildActions = createBuildActions(rpc, workspace.get, requests.get, guarded, fail)
 const packageActions = createPackageActions(rpc, workspace.get, requests.get, guarded, fail)
 const devToolsActions = createDevToolsActions(rpc, requests.get, workspace.get, guarded)
-const toolsActions = createToolsActions(rpc, requests.get, workspace.get, () => read(selected), guarded)
+const toolsActions = createToolsActions(rpc, requests.get, workspace.get, () => read(selected), () => read(activePackage), guarded)
 const syncAgentMode = async (value: AgentAutoRefreshMode) => { await rpc.request('agent.refreshMode', { mode: value, workspaceId: workspace.get() }); toolsActions.refreshAgentIntegration() }
 const problemActions = createProblemActions(rpc, requests.get, guarded, (text, vars) => panelText(read(lang), text, vars as Record<string, string | number | boolean | null | undefined>), async (file) => { await openProblem(file) })
 const runLogsActions = createRunLogActions(rpc, workspace.get, () => read(activePackage), requests.get)
@@ -129,10 +137,15 @@ export function setup(ctx: { subscriptions: unknown[] }): void {
   workspace.set(null)
   requests.next()
   void loadSettings()
+  ctx.subscriptions.push(plugin.on('agent.changed', () => { void toolsActions.observe().catch(fail) }))
   ctx.subscriptions.push(plugin.on('flutter.state', (payload) => {
     const snapshot = payload as Snapshot
+    const wasRunning = read(session)?.canReload
     apply(snapshot)
-    if (snapshot.workspaceId === workspace.get()) runLogsActions.observe()
+    if (snapshot.workspaceId === workspace.get()) {
+      runLogsActions.observe()
+      if (wasRunning !== read(session)?.canReload) void toolsActions.observe().catch(fail)
+    }
   }))
   ctx.subscriptions.push(on('workspace.changed', ({ context }) => {
     const id = context?.workspaceId ?? null
@@ -140,7 +153,7 @@ export function setup(ctx: { subscriptions: unknown[] }): void {
     // With no id (a folder workspace, or no workspace focused) the worker says which one it acts on.
     workspace.set(id)
     resetToolsState()
-    void loadWorkspace().then(() => { toolsActions.refreshAgentIntegration(); toolsActions.loadAgentSetup() })
+    void loadWorkspace()
   }))
 }
 
