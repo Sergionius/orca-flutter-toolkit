@@ -12,6 +12,19 @@ export const selected = atom<string | null>(null)
 export const project = atom<ProjectSnapshot>({ platforms: [], extensions: [] })
 export const configuration = atom<string | null>(null)
 export const configs = atom<import('../../../contracts/configuration.ts').LaunchConfiguration[]>([])
+export const loadingDevices = atom(false)
+export const loadingEmulators = atom(false)
+
+// Reentrant guards: overlapping refreshes (stale or fresh) keep the flag up
+// until the last request of its kind settles.
+const inFlight = { devices: 0, emulators: 0 }
+export function beginDeviceLoad(kind: 'devices' | 'emulators'): void {
+  inFlight[kind]++
+  set(kind === 'devices' ? loadingDevices : loadingEmulators, true)
+}
+export function endDeviceLoad(kind: 'devices' | 'emulators'): void {
+  if (inFlight[kind] > 0 && --inFlight[kind] === 0) set(kind === 'devices' ? loadingDevices : loadingEmulators, false)
+}
 
 let workspaceId: string | null = null
 let generation = 0
@@ -32,4 +45,6 @@ export function applyWorkspaceSnapshot(snapshot: SessionSnapshot, currentId = wo
 export function resetWorkspaceState(): void {
   set(configuration, null); set(configs, []); set(devices, []); set(emulators, []); set(selected, null)
   set(projectNames, {}); set(activePackage, null); set(packages, null); set(project, { platforms: [], extensions: [] })
+  inFlight.devices = 0; inFlight.emulators = 0
+  set(loadingDevices, false); set(loadingEmulators, false)
 }
