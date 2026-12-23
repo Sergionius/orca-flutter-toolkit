@@ -1,0 +1,197 @@
+import { execFile } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { access, chmod, copyFile, mkdir, readFile, readdir, rm, lstat, writeFile, rename } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { homedir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { promisify } from 'node:util'
+import type { CliInstallation, CliInstallationPort, CliInstallationStatus, CliNodeStatus } from '../../application/agent/ports.ts'
+
+const execFileAsync = promisify(execFile)
+export const CLI_RUNTIME_FILES = [
+  'bin/flutter-toolkit.ts',
+  'src/adapters/agent/client.ts',
+  'src/adapters/agent/logs.ts',
+  'src/adapters/agent/refresh.ts',
+  'src/adapters/agent/server.ts',
+  'src/contracts/run-logs.ts',
+  'src/domain/run/machine-state.ts',
+  'src/domain/run/refresh-policy.ts'
+] as const
+const PLUGIN_ID = 'flutter-toolkit'
+const commandName = 'flutter-toolkit'
+
+function pluginRoot(): string {
+  return resolve(dirname(fileURLToPath(import.meta.url)), '../../..')
+}
+
+function nodeVersion(value: string): { major: number; minor: number } | null {
+  const match = /^v?(\d+)\.(\d+)/.exec(value.trim())
+  return match ? { major: Number(match[1]), minor: Number(match[2]) } : null
+}
+
+async function nodeStatus(env: NodeJS.ProcessEnv): Promise<CliNodeStatus> {
+  try {
+    const result = await execFileAsync(process.execPath, ['--experimental-strip-types', '-e', ''], { env })
+    const version = nodeVersion(result.stdout || process.version)
+    if (!version || version.major < 22 || (version.major === 22 && version.minor < 6)) return { available: false, version: result.stdout.trim() || process.version, reason: 'Node.js 22.6 or newer with TypeScript stripping is required.' }
+    return { available: true, version: result.stdout.trim() || process.version }
+  } catch (error) {
+    return { available: false, version: process.version, reason: error instanceof Error ? error.message : 'Node.js is unavailable.' }
+  }
+}
+
+async function canAccess(path: string, mode = constants.F_OK): Promise<boolean> {
+  try { await access(path, mode); return true } catch { return false }
+}
+
+async function readJson(path: string): Promise<Record<string, unknown> | null> {
+  try {
+    const value = JSON.parse(await readFile(path, 'utf8'))
+    return value && typeof value === 'object' && !Array.isArray(value) ? value : null
+  } catch { return null }
+}
+
+function paths(home: string, version: string) {
+  const managed = join(home, '.flutter-toolkit', 'cli')
+  return {
+    managed,
+    version: join(managed, version),
+    metadata: join(managed, version, 'managed.json'),
+    active: join(managed, 'active.json'),
+    bin: join(home, '.local', 'bin', commandName)
+  }
+}
+
+async function commandOnPath(pathValue: string | undefined, bin: string): Promise<string | null> {
+  for (const directory of (pathValue ?? '').split(':').filter(Boolean)) {
+    const candidate = join(directory, commandName)
+    if (await canAccess(candidate, constants.X_OK)) return candidate
+  }
+  return null
+}
+
+async function existingCommand(bin: string): Promise<{ kind: 'missing' | 'managed' | 'manual' | 'conflict'; path: string }> {
+  try {
+    const info = await lstat(bin)
+    if (info.isSymbolicLink()) return { kind: 'manual', path: bin }
+    const body = await readFile(bin, 'utf8')
+    return body.includes(`Flutter Toolkit managed CLI: ${PLUGIN_ID}`) ? { kind: 'managed', path: bin } : { kind: 'conflict', path: bin }
+  } catch { return { kind: 'missing', path: bin } }
+}
+
+async function verifyRuntime(directory: string, version: string): Promise<void> {
+  const entry = join(directory, 'bin/flutter-toolkit.ts')
+  const result = await execFileAsync(process.execPath, ['--experimental-strip-types', entry, '--version'], { cwd: directory, timeout: 10_000 })
+  if (!result.stdout.trim().includes(version)) throw new Error('Installed CLI returned an unexpected version.')
+}
+
+export function createCliInstallation(options: { home?: () => string; env?: NodeJS.ProcessEnv; sourceRoot?: string; node?: () => Promise<CliNodeStatus>; platform?: NodeJS.Platform } = {}): CliInstallationPort {
+  const home = options.home ?? homedir
+  const env = options.env ?? process.env
+  const source = options.sourceRoot ?? pluginRoot()
+  const nodeCheck = options.node ?? (() => nodeStatus(env))
+  const platform = options.platform ?? process.platform
+  const version = '1.7.0'
+
+  async function inspect(): Promise<CliInstallationStatus> {
+    const currentHome = home()
+    const target = paths(currentHome, version)
+    const node = await nodeCheck()
+    const command = await existingCommand(target.bin)
+    const pathCommand = await commandOnPath(env.PATH, target.bin)
+    const active = await readJson(target.active)
+    const activeVersion = typeof active?.version === 'string' ? active.version : null
+    const metadata = activeVersion ? await readJson(join(target.managed, activeVersion, 'managed.json')) : null
+    const files = Array.isArray(metadata?.files) ? metadata.files.filter((file): file is string => typeof file === 'string') : []
+    const validFiles = files.length === CLI_RUNTIME_FILES.length && (await Promise.all(files.map((file) => canAccess(join(target.managed, activeVersion!, file))))).every(Boolean)
+    const validInstall = metadata?.plugin === PLUGIN_ID && metadata.version === activeVersion && validFiles
+    const installedVersion = activeVersion && validInstall ? activeVersion : null
+    let state: CliInstallationStatus['state'] = 'absent'
+    let reason: string | undefined
+    if (platform !== 'darwin' && platform !== 'linux') { state = 'unsupported'; reason = 'The managed CLI currently supports macOS and Linux.' }
+    else if (!node.available) { state = 'node-unavailable'; reason = node.reason }
+    else if (command.kind === 'manual') { state = 'manual'; reason = `A manual link owns ${target.bin}; it was not replaced. Move or remove that link manually, then retry.` }
+    else if (command.kind === 'conflict') { state = 'conflict'; reason = `Another command owns ${target.bin}; inspect the command at that path and move or remove it manually before retrying.` }
+    else if (installedVersion && command.kind === 'managed') {
+      state = installedVersion === version ? 'installed' : 'outdated'
+    } else if (command.kind === 'managed' || activeVersion || installedVersion) state = 'damaged'
+    else if (pathCommand && command.kind === 'missing') { state = 'conflict'; reason = `Another flutter-toolkit command is on PATH at ${pathCommand}; inspect or remove it manually before retrying.` }
+    return {
+      state,
+      version: installedVersion,
+      expectedVersion: version,
+      commandPath: target.bin,
+      pathCommand,
+      node,
+      pathReady: (env.PATH ?? '').split(':').includes(dirname(target.bin)),
+      reason,
+      sourceRoot: source
+    }
+  }
+
+  async function install(): Promise<CliInstallation> {
+    const before = await inspect()
+    if (before.state === 'unsupported') throw new Error(before.reason ?? 'This platform is not supported.')
+    if (!before.node.available) throw new Error(before.node.reason ?? 'Node.js is unavailable.')
+    if (before.state === 'conflict' || before.state === 'manual') throw new Error(before.reason ?? `Cannot replace ${before.commandPath}.`)
+    const target = paths(home(), version)
+    const temporary = join(target.managed, `.tmp-${randomUUID()}`)
+    await mkdir(temporary, { recursive: true, mode: 0o700 })
+    try {
+      for (const file of CLI_RUNTIME_FILES) {
+        const sourceFile = join(source, file)
+        const destination = join(temporary, file)
+        if (!await canAccess(sourceFile)) throw new Error(`Plugin runtime file is missing: ${file}`)
+        await mkdir(dirname(destination), { recursive: true, mode: 0o700 })
+        await copyFile(sourceFile, destination)
+      }
+      await writeFile(join(temporary, 'managed.json'), JSON.stringify({ plugin: PLUGIN_ID, version, files: CLI_RUNTIME_FILES }, null, 2) + '\n', { mode: 0o600 })
+      await verifyRuntime(temporary, version)
+      await mkdir(target.managed, { recursive: true, mode: 0o700 })
+      const backup = `${target.version}.backup-${randomUUID()}`
+      const hadPrevious = await canAccess(target.version)
+      if (hadPrevious) await rename(target.version, backup)
+      try {
+        await rename(temporary, target.version)
+        await writeFile(target.active, JSON.stringify({ plugin: PLUGIN_ID, version }, null, 2) + '\n', { mode: 0o600 })
+        await mkdir(dirname(target.bin), { recursive: true, mode: 0o755 })
+        const shellQuote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`
+        const wrapper = `#!/bin/sh\n# Flutter Toolkit managed CLI: ${PLUGIN_ID}\nexec ${shellQuote(process.execPath)} --experimental-strip-types ${shellQuote(join(target.version, 'bin/flutter-toolkit.ts'))} "$@"\n`
+        await writeFile(target.bin, wrapper, { mode: 0o755 })
+        await chmod(target.bin, 0o755)
+        if (hadPrevious) await rm(backup, { recursive: true, force: true })
+      } catch (error) {
+        await rm(target.version, { recursive: true, force: true })
+        if (hadPrevious) await rename(backup, target.version)
+        throw error
+      }
+      for (const entry of await readdir(target.managed)) {
+        if (entry !== version && entry !== 'active.json' && !entry.startsWith('.tmp-')) await rm(join(target.managed, entry), { recursive: true, force: true })
+      }
+    } catch (error) {
+      await rm(temporary, { recursive: true, force: true })
+      throw error
+    }
+    const status = await inspect()
+    return { status, installed: status.state === 'installed', message: status.pathReady ? 'Flutter Toolkit CLI installed.' : `Flutter Toolkit CLI installed at ${status.commandPath}; run export PATH="$HOME/.local/bin:$PATH" in your shell if you want to invoke flutter-toolkit by name.` }
+  }
+
+  async function remove(): Promise<CliInstallation> {
+    const status = await inspect()
+    const target = paths(home(), version)
+    if (status.state === 'conflict' || status.state === 'manual') throw new Error(status.reason ?? 'The CLI command is not managed by Flutter Toolkit.')
+    if (status.state === 'absent') return { status, installed: false, message: 'Flutter Toolkit CLI is not installed.' }
+    const metadata = await readJson(join(target.managed, status.version ?? version, 'managed.json'))
+    if (metadata?.plugin !== PLUGIN_ID) throw new Error('Refusing to remove an unowned CLI installation.')
+    await rm(join(target.managed, status.version ?? version), { recursive: true, force: true })
+    await rm(target.active, { force: true })
+    if ((await existingCommand(target.bin)).kind === 'managed') await rm(target.bin, { force: true })
+    return { status: await inspect(), installed: false, message: 'Flutter Toolkit CLI removed.' }
+  }
+
+  return { inspect, install, remove, version, runtimeFiles: CLI_RUNTIME_FILES }
+}
+
+export type { CliInstallation, CliInstallationPort, CliInstallationStatus, CliNodeStatus }

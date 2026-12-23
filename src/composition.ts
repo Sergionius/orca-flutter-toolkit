@@ -53,6 +53,8 @@ import { LocalBuild } from './adapters/flutter/local-build.ts'
 import { createActivityCoordinator, type ActivityCoordinator } from './application/session/activity.ts'
 import { createAgentActivity } from './application/agent/activity.ts'
 import { createAgentAutoRefresh } from './application/agent/auto-refresh.ts'
+import { createCliInstallation } from './adapters/agent/cli-installation.ts'
+import { createCliSetup } from './application/agent/cli-setup.ts'
 import type { AgentActivity } from './application/agent/ports.ts'
 import { createApplicationLifecycle } from './application/session/lifecycle.ts'
 import { createProjectsService } from './application/projects/service.ts'
@@ -123,6 +125,7 @@ export function createApplication(
   const widgetConnection = options.widgetConnect
   const activityCoordinator = options.activity ?? createActivityCoordinator()
   const agentActivity: AgentActivity = createAgentActivity()
+  const cliSetup = createCliSetup(createCliInstallation())
   let logsService: LogsService
   let deviceToolsService: ReturnType<typeof createDeviceToolsService>
   const workspaceHost = createOrcaWorkspaceHost(orca)
@@ -500,6 +503,7 @@ export function createApplication(
     focus,
     agentActivity,
     agentIntegration,
+    cliSetup,
     setAgentRefreshMode,
     context,
     selectPackage,

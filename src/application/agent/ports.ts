@@ -36,3 +36,43 @@ export type AgentActivity = {
   clear(workspaceId?: string): void
   dispose(): void
 }
+
+export type CliNodeStatus = {
+  available: boolean
+  version: string
+  reason?: string
+}
+
+export type CliInstallationState = 'absent' | 'installed' | 'manual' | 'outdated' | 'damaged' | 'conflict' | 'node-unavailable' | 'unsupported'
+
+export type CliInstallationStatus = {
+  state: CliInstallationState
+  version: string | null
+  expectedVersion: string
+  commandPath: string
+  pathCommand: string | null
+  pathReady: boolean
+  node: CliNodeStatus
+  sourceRoot: string
+  reason?: string
+}
+
+export type CliInstallation = {
+  status: CliInstallationStatus
+  installed: boolean
+  message: string
+}
+
+export type CliInstallationPort = {
+  inspect(): Promise<CliInstallationStatus>
+  install(): Promise<CliInstallation>
+  remove(): Promise<CliInstallation>
+  version: string
+  runtimeFiles: readonly string[]
+}
+
+export type CliSetup = {
+  status(): Promise<CliInstallationStatus>
+  install(): Promise<CliInstallation>
+  remove(): Promise<CliInstallation>
+}

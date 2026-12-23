@@ -5,6 +5,7 @@ import { refreshMode } from '../src/adapters/agent/refresh.ts'
 import { requestAgent } from '../src/adapters/agent/client.ts'
 import { formatRecord, followLogs, parseLogsArguments, readAllLogs } from '../src/adapters/agent/logs.ts'
 
+const CLI_VERSION = '1.7.0'
 const input = process.argv.slice(2)
 const usage = `Usage: flutter-toolkit <status|logs|reload|restart|refresh> [files...] [--project <directory>] [--json]
 
@@ -79,6 +80,7 @@ async function runLogs(values: string[], cwd: string): Promise<CliResult> {
 }
 
 async function main(): Promise<CliResult> {
+  if (input.includes('--version') || input.includes('-v')) return { ok: true, message: `flutter-toolkit ${CLI_VERSION}` }
   if (!input.length || input.includes('--help') || input.includes('-h')) return { ok: true, message: usage }
   const values = [...input]
   const action = values.shift()!
