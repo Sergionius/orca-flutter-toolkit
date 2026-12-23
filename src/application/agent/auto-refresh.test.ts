@@ -21,15 +21,16 @@ function makeFixture() {
     history: { id: 'run-a' }, title: 'Run', deviceId: 'phone', device: 'Phone', appId: 'app', started: true,
     supportsRestart: true, done: false, links: {}, closed, stop: async () => {}, restart: async () => 'ok', signal: () => {}
   } as any
+  let refreshResult: any = null
   const auto = createAgentAutoRefresh({
     activity,
     tracker: () => tracker,
     setting: async () => 'smart',
     stabilizationMs: 1,
-    refresh: async (input) => { calls.push(input); return { message: 'Hot reload complete', mode: input.mode } }
+    refresh: async (input) => { calls.push(input); if (refreshResult) throw refreshResult; return { message: 'Hot reload complete', mode: input.mode } }
   })
   auto.attach(run)
-  return { activity, auto, run, calls, set(value: AgentFileSnapshot) { current = value } }
+  return { activity, auto, run, calls, set(value: AgentFileSnapshot) { current = value }, fail(error: Error | null) { refreshResult = error } }
 }
 
 let eventClock = 0
@@ -69,6 +70,54 @@ test('waits for multiple agents and does not refresh on cancellation or waiting'
   fixture.activity.accept(event('done', 'success', 'agent-2'))
   await new Promise((resolve) => setTimeout(resolve, 10))
   assert.equal(fixture.calls.length, 1)
+  fixture.auto.dispose()
+})
+
+test('agent event, file diff and completion produce one confirmed coordinator refresh', async () => {
+  const fixture = makeFixture()
+  await new Promise((resolve) => setImmediate(resolve))
+  fixture.activity.accept(event('working'))
+  await new Promise((resolve) => setImmediate(resolve))
+  fixture.set(file('changed'))
+  fixture.activity.accept(event('done', 'success'))
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  assert.equal(fixture.calls.length, 1)
+  assert.equal((fixture.calls[0] as any).source, 'agent')
+  assert.equal((fixture.calls[0] as any).mode, 'restart')
+  fixture.auto.dispose()
+})
+
+test('stopping a run disposes observation and prevents a late refresh', async () => {
+  const fixture = makeFixture()
+  await new Promise((resolve) => setImmediate(resolve))
+  fixture.run.done = true
+  fixture.run.closed = Promise.resolve()
+  await fixture.run.closed
+  fixture.activity.accept(event('working'))
+  fixture.set(file('changed'))
+  fixture.activity.accept(event('done', 'success'))
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  assert.equal(fixture.calls.length, 0)
+  fixture.auto.dispose()
+})
+
+test('a failed refresh can be followed by a corrected agent change', async () => {
+  const fixture = makeFixture()
+  await new Promise((resolve) => setImmediate(resolve))
+  fixture.fail(new Error('compile error'))
+  fixture.activity.accept(event('working'))
+  await new Promise((resolve) => setImmediate(resolve))
+  fixture.set(file('broken'))
+  fixture.activity.accept(event('done', 'success'))
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  assert.equal(fixture.calls.length, 1)
+  fixture.fail(null)
+  fixture.activity.accept(event('working'))
+  await new Promise((resolve) => setImmediate(resolve))
+  fixture.set(file('fixed'))
+  fixture.activity.accept(event('done', 'success'))
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  assert.equal(fixture.calls.length, 2)
   fixture.auto.dispose()
 })
 

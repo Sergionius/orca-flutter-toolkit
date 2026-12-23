@@ -91,13 +91,23 @@ When `integration_test/` files are present, choose **Run host tests** or select 
 
 ## AI agent integration
 
-A local agent or a shell script can inspect a managed session, follow application logs and request a hot reload or restart. The CLI uses a private Unix socket on **macOS and Linux**. No agent configuration, TCP listener or cloud service is required.
+Flutter Toolkit observes Orca agent status events and can refresh the matching **debug** Run after an agent finishes. This works without the CLI, instruction files or Agent Bridge. Enable `agent:read` when Orca asks for permission, start Run, then ask Pi, Codex or Claude Code to edit the app. In **Run → Tools → Agent Integration**, use **Set up agent integration** to preview and explicitly apply the optional CLI and `AGENTS.md`/`CLAUDE.md` changes.
 
-![A local Flutter Toolkit CLI session checking status, reading application logs and requesting a reload](docs/media/agents.webp)
+### Automatic refresh modes
 
-### Connect a local client
+- **Smart** (default) batches a completed agent cycle and chooses Hot Reload or Hot Restart from the changed package files.
+- **Reload only** never restarts automatically. Changes that need a restart remain a manual action.
+- **Off** disables observation and automatic operations; manual Run controls still work.
 
-Use Node.js 22.18+ with native TypeScript support. From a checkout of this repository, put the CLI on your `PATH` once. Loading a development plugin is not necessary.
+Automatic refresh is different from **Hot Reload on Save**: save handling is for an explicit editor save, while agent refresh waits for Orca agent completion. **Agent Bridge** is the local Unix-socket transport for external clients. The diagnostic **CLI** uses that bridge to read status/logs and request an explicitly confirmed refresh; it is not required for automatic refresh.
+
+The complete first-run path is simply: install the plugin, approve the required Orca permissions, select a Flutter package, press Run, choose a mode in Settings if needed, and let the agent edit. No VS Code extension, MCP server, skill or manual file protocol is needed. A new agent session may be required after changing instruction files.
+
+### Manage the integration in Tools
+
+The Agent Integration section reports the automation, event permission, Agent Bridge, CLI, `AGENTS.md` and `CLAUDE.md` states. **Check integration** refreshes diagnostics. **Set up**, **Update** and **Remove integration** preview or manage only the selected components; project files are written only after the preview is confirmed. CLI changes affect this computer, while instruction changes affect the project and may appear in Git.
+
+The bundled CLI is installed from the trusted plugin worker into a private managed directory. If you prefer a manual installation, use a checkout and a symlink:
 
 ```sh
 git clone https://github.com/Sergionius/orca-flutter-toolkit.git
@@ -106,41 +116,44 @@ mkdir -p ~/.local/bin
 ln -s "$PWD/bin/flutter-toolkit.ts" ~/.local/bin/flutter-toolkit
 ```
 
-Start a debug app in Orca. In the **Flutter package**, run:
+This manual link is never overwritten by the plugin. Node.js with native TypeScript support is required; if `~/.local/bin` is not on `PATH`, run the displayed absolute command or add it to your shell configuration yourself.
+
+### Agent workflow and limits
+
+Use `flutter-toolkit status --json` first and `--project /path/to/package` for a monorepo. With automatic refresh enabled, do not send a duplicate refresh. With it disabled, send one `flutter-toolkit refresh` containing all relevant paths. Never start a second `flutter run` or stop the app unless asked. Multiple agents in one workspace are batched until all participants finish; a missing debug session leaves a manual diagnostic instead of selecting another workspace. Waiting, cancellation, failure and uncertain completion do not trigger a restart. Native changes require a new Run, and a compile error is reported without an infinite retry; fix the code and run the next confirmed refresh.
+
+The Unix-socket bridge is supported on macOS and Linux. The panel and automatic refresh can remain useful on other platforms when Orca and Flutter provide compatible APIs, but socket CLI features may be unavailable. The CLI needs a live session. Local processes running as your user can access the bridge while it is enabled; logs can contain sensitive data.
+
+### Manual instruction block
+
+Users who manage project instructions themselves can copy this block into `AGENTS.md` (or `CLAUDE.md` for Claude Code):
+
+```md
+## Flutter Toolkit agent integration
+
+This project may be running through Orca. Work on the existing application and do not start a second `flutter run`.
+Before claiming that the app changed, check `flutter-toolkit status --json` and wait for a confirmed operation result.
+Use `--project` for a specific package. Do not stop the application unless the user asks.
+If automatic refresh is active, do not send a duplicate refresh. If it is disabled, send one refresh with all relevant paths.
+Never use restart to bypass Reload only mode. Read limited logs because they may be sensitive.
+If the CLI, socket or running application is unavailable, report the limitation. Native changes require a new Run.
+```
+
+The previous VS Code file bridge is not restored. Existing projects should remove obsolete bridge-specific setup themselves; the supported external channel is the Flutter Toolkit Agent Bridge.
+
+<details>
+<summary>CLI options</summary>
 
 ```sh
 flutter-toolkit status --json
 flutter-toolkit logs --since 5m --level error --tail 50
 flutter-toolkit logs --follow
-# Ctrl+C stops following, not the app.
-flutter-toolkit refresh lib/widgets/header.dart --json
-```
-
-The client resolves the nearest `pubspec.yaml`. Use `--project /path/to/package` to target a different package explicitly. It never follows the active tab into another project. The CLI needs a live session, even if the panel still shows a completed run.
-
-**Privacy:** local processes running as your user can access the bridge while it is enabled. The bridge replaces URLs with `[link]` and excludes native device logs. Application messages may still contain sensitive data. Disable `agentBridge` and relaunch the app to opt out.
-
-<details>
-<summary>CLI options and automation</summary>
-
-```sh
-flutter-toolkit logs
-flutter-toolkit logs --tail 100
-flutter-toolkit logs --since 10m --level warning
-flutter-toolkit logs --tail 50 --follow --json
-flutter-toolkit logs --project /path/to/package --tail 200 --json
 flutter-toolkit reload
 flutter-toolkit restart
 flutter-toolkit refresh lib/widgets/header.dart lib/models/user.dart --json
 ```
 
-- Plain `logs` returns the last 60 messages. `--since` accepts intervals such as `30s`, `5m`, `2h` or `1d`, measured from command start. Time and level (`info`, `warning`, `error`) are applied before `--tail` (1–2,000).
-- `--follow` checks for new record IDs every 500 ms, reports gaps and stops when the session ends. It does not silently attach to a later run. Identical messages are preserved.
-- `--json` returns one object, including `logs` and, for extended reads, structured records and history metadata. `--follow --json` emits NDJSON events for data, skipped history and completion.
-- `refresh` takes explicit paths relative to the current directory or `--project`. It skips unrelated files, prefers restart for startup, DI, routing, models, generated code, assets and pubspec changes, and otherwise reloads Dart UI code. It does not inspect arbitrary diffs, run pub get or regenerate code. Restart resets app state. Use a fresh Run after native changes.
-- Exit codes: `0` success or skipped, `2` usage, `3` no session, `6` failure.
-
-For an Orca-managed app, use `flutter-toolkit status --json` to check the session, then send one `flutter-toolkit refresh` with all changed paths. The CLI communicates directly with the worker over its Unix socket. Disable any other refresh hooks for this package to avoid duplicate updates. If there is no session, ask the user to start Run in Orca rather than starting a second `flutter run`.
+`refresh` accepts paths relative to the current package or `--project`, skips unrelated files and reports confirmed results. It does not run `pub get`, regenerate code or replace a native rebuild. Exit codes are `0` for success or skip, `2` for usage, `3` for no session and `6` for failure.
 
 </details>
 

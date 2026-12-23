@@ -473,6 +473,31 @@ test('Agent Integration previews selected components and applies only after conf
   } finally { ui.unmount() }
 })
 
+test('Agent Integration shows absent, partial, complete and conflicting states', async () => {
+  const states = [
+    ['Not installed', 'missing', 'missing'],
+    ['Installed', 'current', 'missing'],
+    ['Installed', 'current', 'current'],
+    ['conflict', 'modified', 'corrupt']
+  ] as const
+  for (const [cli, agents, claude] of states) {
+    const { host } = hostWith({
+      'agent.setup': { workspaceId: 'app', packageName: '.', cli: { state: cli === 'Not installed' ? 'absent' : cli === 'conflict' ? 'conflict' : 'installed', version: null, expectedVersion: '1.7.0', pathReady: cli === 'Installed', commandPath: '/tmp/flutter-toolkit', reason: null }, agents: { file: 'AGENTS.md', path: '/app/AGENTS.md', state: agents, revision: 'r', preview: null }, claude: { file: 'CLAUDE.md', path: '/app/CLAUDE.md', state: claude, revision: 'r', preview: null }, location: 'workspace', partial: cli !== 'Installed' || agents !== 'current' || claude !== 'current' }
+    })
+    const ui = await mount(panel, { host })
+    try {
+      await ui.emit('workspace.changed', { context })
+      await ui.toggle({ type: 'Collapsible', label: 'Tools' })
+      await ui.toggle({ type: 'Collapsible', label: 'Agent Integration' })
+      const tree = JSON.stringify(ui.tree())
+      assert.ok(tree.includes(cli))
+      assert.ok(tree.includes(agents))
+      assert.ok(tree.includes(claude))
+      assert.deepEqual(ui.errors, [])
+    } finally { ui.unmount() }
+  }
+})
+
 test('the panel language follows Orca unless the setting forces one', async () => {
   const { host } = hostWith({})
   const ru = await mount(panel, { host, locale: 'ru-RU' })
