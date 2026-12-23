@@ -21,6 +21,14 @@ export type AgentActivitySource = {
   dispose(): void
 }
 
+export type AgentFileSnapshot = ReadonlyMap<string, { readonly size: number; readonly mtimeMs: number; readonly hash: string }>
+
+export type AgentChangeTracker = {
+  snapshot(signal?: AbortSignal): Promise<AgentFileSnapshot>
+  inspect?(signal?: AbortSignal): Promise<{ snapshot: AgentFileSnapshot; reliable: boolean; diagnostics: readonly string[] }>
+  watch(listener: (path: string) => void, signal?: AbortSignal): () => void
+}
+
 export type AgentActivity = {
   accept(event: AgentActivityEvent): boolean
   current(workspaceId: string): readonly AgentActivityEvent[]

@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { promisify } from 'node:util'
 import { refreshMode } from './adapters/agent/refresh.ts'
+import { classifyRefreshPath, classifyRefreshPaths } from './domain/run/refresh-policy.ts'
 import { createRunLogHistory } from './domain/run/logs.ts'
 import { requestAgent } from './adapters/agent/client.ts'
 import { followLogs, parseLogsArguments } from './adapters/agent/logs.ts'
@@ -13,6 +14,8 @@ import { serveAgent } from './adapters/agent/server.ts'
 const exec = promisify(execFile)
 
 test('agent refresh classifies UI, model, DI, localization and irrelevant changes', () => {
+  assert.equal(classifyRefreshPath('android/app/src/main/kotlin/Main.kt'), 'rebuild')
+  assert.equal(classifyRefreshPaths(['lib/ui.dart', 'README.md']), 'reload')
   const mode = (...files) => refreshMode('/project', files)
   assert.equal(mode('lib/widgets/header.dart'), 'reload')
   for (const changed of ['lib/models/user.dart', 'lib/config/di.dart', 'lib/main_dev.dart', 'lib/a.g.dart', 'lib/l10n/app.arb', 'assets/logo.svg', 'pubspec.yaml']) {
