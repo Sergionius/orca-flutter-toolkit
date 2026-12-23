@@ -59,7 +59,9 @@ const inputChecks: Record<CommandName, (value: unknown) => boolean> = {
   'flutter.logEditorContext': (v) => record(v) && typeof v.marker === 'string' && /^[a-f0-9]{64}$/.test(v.marker),
   'flutter.runLogs': (v) => runLogInput(v),
   'flutter.clearRunLogs': (v) => runLogInput(v),
-  'flutter.copyRunLogs': (v) => runLogInput(v, true)
+  'flutter.copyRunLogs': (v) => runLogInput(v, true),
+  'agent.integration': (v) => record(v) && optionalString(v.workspaceId) && optionalString(v.packageName),
+  'agent.refreshMode': (v) => record(v) && ['off', 'reload', 'smart'].includes(String(v.mode)) && optionalString(v.workspaceId)
 }
 
 export function assertCommandInput<K extends CommandName>(name: K, value: unknown): asserts value is CommandInput<K> {

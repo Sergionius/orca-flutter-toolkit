@@ -68,4 +68,6 @@ export function registerWorkerRequests(
   panelHandle('flutter.runLogs', (input) => session.runLogs(input))
   panelHandle('flutter.clearRunLogs', (input) => session.clearRunLogs(input))
   panelHandle('flutter.copyRunLogs', async (input) => { await session.copyRunLogs(input); return { message: 'Logs copied.' } })
+  panelHandle('agent.integration', (input) => session.agentIntegration(input?.workspaceId ?? null, input?.packageName ?? null))
+  panelHandle('agent.refreshMode', (input) => session.setAgentRefreshMode(input.mode, input.workspaceId ?? null))
 }

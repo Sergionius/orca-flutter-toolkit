@@ -397,10 +397,14 @@ export function createApplication(
     tracker: (root) => createChangeTracker(root),
     refresh: (input) => runService.refresh(input),
     onChange,
-    log: (message) => orca.log(message)
+    log: (message) => orca.log(message),
+    agentEventsAvailable: typeof orca.host.has === 'function' && orca.host.has('agents.list'),
+    agentBridgeEnabled: async () => await orca.settings.get('agentBridge') !== false
   })
 
   const startRun = (kindId = 'run') => runService.startRun(kindId)
+  const agentIntegration = (workspaceId: string | null, packageNameValue: string | null) => agentAutoRefresh?.state(workspaceId, packageNameValue) ?? Promise.resolve({ workspaceId, packageName: packageNameValue, mode: 'smart' as const, status: 'unavailable' as const, reason: 'Agent refresh is not initialized.', lastOperation: null, lastMessage: null, agentEvents: 'unavailable' as const, agentBridge: 'unavailable' as const })
+  const setAgentRefreshMode = async (value: 'off' | 'reload' | 'smart', workspaceId: string | null) => { agentAutoRefresh?.setMode(value); return agentIntegration(workspaceId, packageName()) }
   const control = (action: string, id = workspaceManager.id) => runService.control(action, id)
   const reloadForSave = (input: { workspaceId: string | null; path: string }) => runService.reloadForSave(input)
 
@@ -495,6 +499,8 @@ export function createApplication(
     init,
     focus,
     agentActivity,
+    agentIntegration,
+    setAgentRefreshMode,
     context,
     selectPackage,
     snapshot,
