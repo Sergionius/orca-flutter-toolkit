@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.7.0
+
+- **Visible loading**: opening the panel or refreshing no longer looks frozen — the header shows a Loading badge and an “Updating devices…” line while `flutter devices`/`emulators` run, and the device select reads “Loading devices…” until the first listing arrives. The “Select a device to run.” hint waits for it.
+- **Run output buttons above the log**: Open Logs, the editor shortcut and clear sit above the output instead of sinking under it.
+- **Quieter header**: the resting panel shows no Idle badge next to the title — the status bar keeps reporting “Flutter: Idle”, and the badge returns only when there is something to say (loading, building, cancelling, error or a live session).
+
 ## 1.6.0
 
 - **Compact panel**: Run, Build, Tests and Logs share one tab row; Emulators and platforms, DevTools and Tools collapse independently; Pub Get and Clean live at the top of Tools; expanded sections get frames and spacing.
