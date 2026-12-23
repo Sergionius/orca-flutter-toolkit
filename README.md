@@ -121,7 +121,7 @@ The client resolves the nearest `pubspec.yaml`. Use `--project /path/to/package`
 **Privacy:** local processes running as your user can access the bridge while it is enabled. The bridge replaces URLs with `[link]` and excludes native device logs. Application messages may still contain sensitive data. Disable `agentBridge` and relaunch the app to opt out.
 
 <details>
-<summary>CLI options, automation and Flutter Agent Refresh</summary>
+<summary>CLI options and automation</summary>
 
 ```sh
 flutter-toolkit logs
@@ -140,7 +140,7 @@ flutter-toolkit refresh lib/widgets/header.dart lib/models/user.dart --json
 - `refresh` takes explicit paths relative to the current directory or `--project`. It skips unrelated files, prefers restart for startup, DI, routing, models, generated code, assets and pubspec changes, and otherwise reloads Dart UI code. It does not inspect arbitrary diffs, run pub get or regenerate code. Restart resets app state. Use a fresh Run after native changes.
 - Exit codes: `0` success or skipped, `2` usage, `3` no session, `6` failure.
 
-The optional [Flutter Agent Refresh](https://github.com/Sergionius/flutter-agent-refresh) client can choose the operation after a Pi, Claude Code or Codex turn. It writes `.dart_tool/pi_flutter_refresh/request.json`. The plugin checks the request ID, age, package and mode, then replies under `responses` after Flutter responds. Only the signal directory is watched. Use one responder per project: close the VS Code workspace or disable its bridge when Orca manages the session. Do not schedule an extra CLI refresh for a turn already covered by automatic refresh.
+For an Orca-managed app, use `flutter-toolkit status --json` to check the session, then send one `flutter-toolkit refresh` with all changed paths. The CLI communicates directly with the worker over its Unix socket. Disable any other refresh hooks for this package to avoid duplicate updates. If there is no session, ask the user to start Run in Orca rather than starting a second `flutter run`.
 
 </details>
 
@@ -173,7 +173,6 @@ Open the gear in the Flutter header or use Orca’s plugin settings. The panel s
 | Setting | Default | Effect |
 | --- | --- | --- |
 | `agentBridge` | on | Expose the local session to clients running as your user. Applies on next launch. |
-| `agentRefresh` | on | Handle Flutter Agent Refresh v1 requests during managed debug sessions. Requires `agentBridge`. |
 | `hotReloadOnSave` | on | Reload or restart on explicit Dart saves inside the matching debug app. Autosave is excluded. |
 | `formatOnSave` | off | Run `dart format` before an explicit save. |
 | `sdkMode` | auto | `auto` follows the FVM pin; `fvm` forces FVM; `flutter` uses the SDK directly. |

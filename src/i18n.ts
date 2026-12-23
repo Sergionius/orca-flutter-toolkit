@@ -292,8 +292,6 @@ export const RU: Record<string, string> = {
   'Never FVM': 'Никогда FVM',
   'Local agent bridge': 'Локальный мост агентов',
   'Allow local clients running as your user to read status and recent logs and request reload or restart. Applies on next launch.': 'Разрешает локальным клиентам от вашего имени читать статус и последние логи и запрашивать reload или restart. Применяется при следующем запуске.',
-  'Agent refresh requests': 'Запросы автообновления от агентов',
-  'Respond to local .dart_tool/pi_flutter_refresh requests from Pi, Claude Code or Codex in managed debug sessions. Disable if VS Code handles this package. Requires the agent bridge.': 'Отвечать на локальные запросы .dart_tool/pi_flutter_refresh от Pi, Claude Code или Codex в управляемых debug-сессиях. Отключите, если этот пакет ведёт VS Code. Нужен мост агентов.',
   'Panel language': 'Язык панели',
   'Auto follows the Orca interface language.': 'Auto — как в интерфейсе Orca.',
   'Auto': 'Авто',

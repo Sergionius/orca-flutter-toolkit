@@ -6,7 +6,6 @@ import { createStatusBar } from './src/presentation/worker/status-bar.ts'
 import { registerEditorSave } from './src/presentation/worker/editor.ts'
 import { registerLifecycle } from './src/adapters/node/lifecycle.ts'
 import { serveAgent } from './src/adapters/agent/server.ts'
-import { watchRefreshRequests } from './src/adapters/agent/refresh.ts'
 import { TabUnavailable } from './src/adapters/orca/tabs.ts'
 import { createSdkSettingsAdapter } from './src/adapters/orca/settings.ts'
 import { directoryOf, formatDart } from './src/adapters/flutter/format.ts'
@@ -17,9 +16,6 @@ export default async function activate(orca: OrcaAPI) {
     try {
       if (await orca.settings.get('agentBridge') === false || run.done) return
       await serveAgent(run)
-      if (run.mode === 'debug' && await orca.settings.get('agentRefresh') !== false && !run.done) {
-        watchRefreshRequests(run, (error) => orca.log(`Agent refresh: ${(error as Error).message}`))
-      }
     } catch (error) {
       orca.log(`Agent bridge: ${(error as Error).message}`)
     }
