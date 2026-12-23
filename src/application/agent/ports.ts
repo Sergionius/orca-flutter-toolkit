@@ -76,3 +76,44 @@ export type CliSetup = {
   install(): Promise<CliInstallation>
   remove(): Promise<CliInstallation>
 }
+
+export type InstructionFile = 'AGENTS.md' | 'CLAUDE.md'
+export type InstructionLocation = 'workspace' | 'package'
+export type InstructionFileState = 'missing' | 'current' | 'outdated' | 'modified' | 'corrupt'
+export type InstructionTarget = {
+  workspaceRoot: string
+  packageRoot?: string | null
+  location?: InstructionLocation
+}
+export type InstructionSelection = {
+  agents: boolean
+  claude: boolean
+}
+export type InstructionFileStatus = {
+  file: InstructionFile
+  path: string
+  state: InstructionFileState
+  revision: string
+  preview: string
+  nextContent: string | null
+}
+export type InstructionPreview = {
+  target: InstructionLocation
+  paths: readonly string[]
+  files: readonly InstructionFileStatus[]
+}
+export type InstructionApplyResult = {
+  applied: readonly string[]
+  rejected: readonly string[]
+  refreshRequired: readonly string[]
+}
+export type InstructionFilesPort = {
+  preview(target: InstructionTarget, files: readonly InstructionFile[]): Promise<InstructionPreview>
+  apply(preview: InstructionPreview): Promise<InstructionApplyResult>
+  remove(target: InstructionTarget, files: readonly InstructionFile[]): Promise<InstructionApplyResult>
+}
+export type InstructionSetup = {
+  preview(target: InstructionTarget, selection: InstructionSelection): Promise<InstructionPreview>
+  apply(preview: InstructionPreview): Promise<InstructionApplyResult>
+  remove(target: InstructionTarget, selection: InstructionSelection): Promise<InstructionApplyResult>
+}

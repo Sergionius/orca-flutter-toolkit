@@ -25,3 +25,23 @@ export type AgentRefreshRequest = {
   paths: string[]
   fileVersion: string
 }
+
+export type AgentInstructionFile = 'AGENTS.md' | 'CLAUDE.md'
+export type AgentInstructionLocation = 'workspace' | 'package'
+export type AgentInstructionSelection = {
+  agents: boolean
+  claude: boolean
+}
+export type AgentInstructionStatus = {
+  file: AgentInstructionFile
+  path: string
+  state: 'missing' | 'current' | 'outdated' | 'modified' | 'corrupt'
+  revision: string
+  preview: string
+  nextContent: string | null
+}
+export type AgentInstructionPreview = {
+  target: AgentInstructionLocation
+  paths: string[]
+  files: AgentInstructionStatus[]
+}

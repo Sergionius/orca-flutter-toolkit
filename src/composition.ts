@@ -55,6 +55,8 @@ import { createAgentActivity } from './application/agent/activity.ts'
 import { createAgentAutoRefresh } from './application/agent/auto-refresh.ts'
 import { createCliInstallation } from './adapters/agent/cli-installation.ts'
 import { createCliSetup } from './application/agent/cli-setup.ts'
+import { createInstructionSetup } from './application/agent/instruction-setup.ts'
+import { createInstructionFiles } from './adapters/agent/instruction-files.ts'
 import type { AgentActivity } from './application/agent/ports.ts'
 import { createApplicationLifecycle } from './application/session/lifecycle.ts'
 import { createProjectsService } from './application/projects/service.ts'
@@ -126,6 +128,7 @@ export function createApplication(
   const activityCoordinator = options.activity ?? createActivityCoordinator()
   const agentActivity: AgentActivity = createAgentActivity()
   const cliSetup = createCliSetup(createCliInstallation())
+  const instructionSetup = createInstructionSetup(createInstructionFiles())
   let logsService: LogsService
   let deviceToolsService: ReturnType<typeof createDeviceToolsService>
   const workspaceHost = createOrcaWorkspaceHost(orca)
@@ -506,6 +509,7 @@ export function createApplication(
     agentActivity,
     agentIntegration,
     cliSetup,
+    instructionSetup,
     setAgentRefreshMode,
     context,
     selectPackage,
