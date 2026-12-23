@@ -98,6 +98,9 @@ export function previewInstructions(file: InstructionFile, content: string | nul
 export function removeManagedBlock(file: InstructionFile, content: string, revision: string): { nextContent: string; removable: boolean; deleteFile: boolean } {
   const analysis = analyzeInstructions(file, content, revision)
   if (!analysis.block || analysis.status === 'corrupt' || analysis.status === 'modified') return { nextContent: content, removable: false, deleteFile: false }
+  // Exact inverse of appending "\n + block + \n" to content without a trailing newline.
+  const appended = `\n${analysis.block}\n`
+  if (content.endsWith(appended)) return { nextContent: content.slice(0, content.length - appended.length), removable: true, deleteFile: content.slice(0, content.length - appended.length).trim() === '' }
   const next = content.replace(analysis.block, '').replace(/^\r?\n/, '').replace(/\r?\n$/, '')
   return { nextContent: next, removable: true, deleteFile: next.trim() === '' }
 }

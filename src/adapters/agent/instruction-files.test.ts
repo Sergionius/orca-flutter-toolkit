@@ -35,7 +35,7 @@ test('instruction files reject symlinks and targets outside the workspace', asyn
 test('removal preserves user content and removes only an owned empty file', async () => {
   const root = await mkdtemp(join(tmpdir(), 'flutter-toolkit-instructions-'))
   const path = join(root, 'AGENTS.md')
-  await writeFile(path, `User rules\n${managedBlock('AGENTS.md')}\n`)
+  await writeFile(path, `User rules\n\n${managedBlock('AGENTS.md')}\n`) // the exact shape apply writes after content that ends with a newline
   const files = createInstructionFiles()
   const kept = await files.remove({ workspaceRoot: root }, ['AGENTS.md'])
   assert.deepEqual(kept.applied, [path])

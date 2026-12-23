@@ -40,3 +40,13 @@ test('removal only deletes an otherwise empty managed file', () => {
   assert.equal(result.deleteFile, false)
   assert.match(result.nextContent, /^Keep/)
 })
+
+test('removal restores appended blocks byte-exactly, including a missing final newline', () => {
+  const block = managedBlock('CLAUDE.md')
+  const original = 'user rules\nlast line without newline'
+  assert.equal(removeManagedBlock('CLAUDE.md', `${original}\n${block}\n`, 'rev').nextContent, original)
+  const withFinalNewline = 'user rules\n'
+  assert.equal(removeManagedBlock('CLAUDE.md', `${withFinalNewline}\n${block}\n`, 'rev').nextContent, withFinalNewline)
+  const replaced = `intro\n${block}\noutro`
+  assert.equal(removeManagedBlock('CLAUDE.md', replaced, 'rev').nextContent, 'intro\n\noutro')
+})
