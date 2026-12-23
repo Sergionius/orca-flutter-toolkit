@@ -4,7 +4,7 @@
   "execution": "trusted-worker",
   "id": "flutter-toolkit",
   "name": "Flutter Toolkit",
-  "version": "1.7.0",
+  "version": "1.8.0",
   "description": "Run and hot reload Flutter apps, search live logs, inspect widgets, test, build and connect local AI agents in Orca.",
   "author": {
     "name": "Sergio Malkin (Sergionius)"

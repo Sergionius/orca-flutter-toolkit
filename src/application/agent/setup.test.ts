@@ -3,14 +3,14 @@ import test from 'node:test'
 import { createAgentSetup } from './setup.ts'
 import type { CliSetup, InstructionSetup } from './ports.ts'
 
-const cliStatus = { state: 'absent' as const, version: null, expectedVersion: '1.7.0', commandPath: '/home/.local/bin/flutter-toolkit', pathCommand: null, pathReady: false, node: { available: true, version: 'v24.0.0' }, sourceRoot: '/plugin' }
+const cliStatus = { state: 'absent' as const, version: null, expectedVersion: '1.8.0', commandPath: '/home/.local/bin/flutter-toolkit', pathCommand: null, pathReady: false, node: { available: true, version: 'v24.0.0' }, sourceRoot: '/plugin' }
 const instruction = { target: 'workspace' as const, paths: ['/workspace/AGENTS.md'], files: [{ file: 'AGENTS.md' as const, path: '/workspace/AGENTS.md', state: 'missing' as const, revision: 'before', preview: 'managed', nextContent: 'managed' }] }
 
 test('agent setup combines CLI and instruction diagnostics and gates apply on a preview', async () => {
   const calls: string[] = []
   const cli: CliSetup = {
     status: async () => cliStatus,
-    install: async () => { calls.push('install'); return { status: { ...cliStatus, state: 'installed' as const, version: '1.7.0' }, installed: true, message: 'installed' } },
+    install: async () => { calls.push('install'); return { status: { ...cliStatus, state: 'installed' as const, version: '1.8.0' }, installed: true, message: 'installed' } },
     remove: async () => { calls.push('remove'); return { status: cliStatus, installed: false, message: 'removed' } }
   }
   const files: InstructionSetup = {

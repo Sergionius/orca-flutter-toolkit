@@ -30,7 +30,7 @@ test('installs only the allowlisted CLI runtime into an isolated home and surviv
     assert.equal(installed.status.state, 'installed')
     const command = join(home, '.local/bin/flutter-toolkit')
     const result = await exec(command, ['--version'], { env: { ...process.env, HOME: home, PATH: '' } })
-    assert.match(result.stdout, /flutter-toolkit 1\.7\.0/)
+    assert.match(result.stdout, /flutter-toolkit 1\.8\.0/)
     await rm(source, { recursive: true, force: true })
     assert.equal((await installation.inspect()).state, 'installed')
   } finally {
@@ -46,7 +46,7 @@ test('reports damaged installs, detects incompatible Node.js and supports repeat
   const installation = createCliInstallation({ home: () => home, sourceRoot: source, env })
   try {
     await installation.install()
-    await rm(join(home, '.flutter-toolkit/cli/1.7.0/src'), { recursive: true, force: true })
+    await rm(join(home, '.flutter-toolkit/cli/1.8.0/src'), { recursive: true, force: true })
     assert.equal((await installation.inspect()).state, 'damaged')
     const incompatible = createCliInstallation({ home: () => home, sourceRoot: source, env, node: async () => ({ available: false, version: 'v20.0.0', reason: 'Node.js 22.6 or newer with TypeScript stripping is required.' }) })
     assert.equal((await incompatible.inspect()).state, 'node-unavailable')

@@ -16,7 +16,7 @@ const requests = {
   'flutter.launchConfigurations': { workspaceId: 'demo', configurations: [{ name: 'Development' }], selected: 'Development' },
   'flutter.project': { platforms: [], extensions: [] },
   'agent.integration': { workspaceId: 'demo', packageName: '.', mode: 'smart', status: 'idle', reason: null, reasonCode: null, refreshAvailable: true, refreshExpected: false, currentOperation: null, lastOperation: null, lastMessage: null, agentEvents: 'available', agentBridge: 'enabled' },
-  'agent.setup': { workspaceId: 'demo', packageName: '.', cli: { state: 'absent', version: null, expectedVersion: '1.7.0', pathReady: false, commandPath: '/home/.local/bin/flutter-toolkit', reason: null }, agents: { file: 'AGENTS.md', path: null, state: 'missing', revision: null, preview: null }, claude: { file: 'CLAUDE.md', path: null, state: 'missing', revision: null, preview: null }, location: 'workspace', partial: true }
+  'agent.setup': { workspaceId: 'demo', packageName: '.', cli: { state: 'absent', version: null, expectedVersion: '1.8.0', pathReady: false, commandPath: '/home/.local/bin/flutter-toolkit', reason: null }, agents: { file: 'AGENTS.md', path: null, state: 'missing', revision: null, preview: null }, claude: { file: 'CLAUDE.md', path: null, state: 'missing', revision: null, preview: null }, location: 'workspace', partial: true }
 }
 export default defineCheck({
   running: { events, requests },

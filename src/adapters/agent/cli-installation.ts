@@ -125,7 +125,7 @@ export function createCliInstallation(options: { home?: () => string; env?: Node
   const source = options.sourceRoot ?? pluginRoot()
   const nodeCheck = options.node ?? (() => nodeStatus(env))
   const platform = options.platform ?? process.platform
-  const version = '1.7.0'
+  const version = '1.8.0'
 
   async function inspect(): Promise<CliInstallationStatus> {
     const currentHome = home()
