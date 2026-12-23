@@ -50,6 +50,8 @@ import { createBuildArtifactsAdapter } from './adapters/node/build-artifacts.ts'
 import { buildPlan } from './adapters/flutter/build-plan.ts'
 import { LocalBuild } from './adapters/flutter/local-build.ts'
 import { createActivityCoordinator, type ActivityCoordinator } from './application/session/activity.ts'
+import { createAgentActivity } from './application/agent/activity.ts'
+import type { AgentActivity } from './application/agent/ports.ts'
 import { createApplicationLifecycle } from './application/session/lifecycle.ts'
 import { createProjectsService } from './application/projects/service.ts'
 import { createProjectAnalysis } from './application/projects/analysis.ts'
@@ -118,6 +120,7 @@ export function createApplication(
   const commandOverrides = options.deviceCommands ?? {}
   const widgetConnection = options.widgetConnect
   const activityCoordinator = options.activity ?? createActivityCoordinator()
+  const agentActivity: AgentActivity = createAgentActivity()
   let logsService: LogsService
   let deviceToolsService: ReturnType<typeof createDeviceToolsService>
   const workspaceHost = createOrcaWorkspaceHost(orca)
@@ -176,7 +179,8 @@ export function createApplication(
       () => testingService?.dispose(),
       () => logsService?.dispose(),
       () => runService?.dispose(),
-      () => devtoolsService?.dispose()
+      () => devtoolsService?.dispose(),
+      () => agentActivity.dispose()
     ]
   })
 
@@ -475,6 +479,7 @@ export function createApplication(
   return {
     init,
     focus,
+    agentActivity,
     context,
     selectPackage,
     snapshot,

@@ -14,7 +14,10 @@ async function load() {
   const hooks = []
   const orca = {
     log() {},
-    events: { on: (name) => assert.equal(name, 'workspace.changed') },
+    events: { on: (name) => {
+      assert.ok(name === 'workspace.changed' || name === 'agent.status.changed')
+      return { dispose() {} }
+    } },
     commands: { register: (id) => commands.push(id) },
     panels: { handle: (name) => panels.push(name), post() {} },
     hooks: { on: (event) => hooks.push(event) },

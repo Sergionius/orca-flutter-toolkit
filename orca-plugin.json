@@ -57,6 +57,9 @@
       "kind": "workspace:read"
     },
     {
+      "kind": "agent:read"
+    },
+    {
       "kind": "workspace:write"
     },
     {
@@ -73,6 +76,9 @@
     "events": [
       {
         "on": "workspace.changed"
+      },
+      {
+        "on": "agent.status.changed"
       }
     ],
     "panels": [

@@ -10,6 +10,7 @@ import { TabUnavailable } from './src/adapters/orca/tabs.ts'
 import { createSdkSettingsAdapter } from './src/adapters/orca/settings.ts'
 import { directoryOf, formatDart } from './src/adapters/flutter/format.ts'
 import { dartCommand } from './src/adapters/flutter/sdk.ts'
+import { createOrcaAgentEvents } from './src/adapters/orca/agent-events.ts'
 
 export default async function activate(orca: OrcaAPI) {
   const session = createApplication(orca, changed, { onLaunch: async (run) => {
@@ -20,6 +21,11 @@ export default async function activate(orca: OrcaAPI) {
       orca.log(`Agent bridge: ${(error as Error).message}`)
     }
   } })
+
+  const agentEvents = createOrcaAgentEvents(orca)
+  const unsubscribeAgentEvents = agentEvents.subscribe((event) => {
+    if (session.agentActivity.accept(event)) changed()
+  })
 
   const statusBar = createStatusBar(orca, session, (snapshot) => {
     orca.panels.post('flutter.state', snapshot as unknown as Parameters<typeof orca.panels.post>[1])
@@ -39,7 +45,12 @@ export default async function activate(orca: OrcaAPI) {
     sdkMode: async () => await sdkSettings.sdkMode() ?? 'auto',
     sdkPath: sdkSettings.sdkPath
   })
-  registerLifecycle({ dispose: () => { clearEditorTimers(); session.dispose() } })
+  registerLifecycle({ dispose: () => {
+    unsubscribeAgentEvents()
+    agentEvents.dispose()
+    clearEditorTimers()
+    session.dispose()
+  } })
 
   await session.init()
   orca.events.on('workspace.changed', ({ context }) => session.focus(context?.workspaceId ?? null))
