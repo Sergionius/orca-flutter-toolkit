@@ -102,8 +102,10 @@ export async function agentCommand(run: AgentRun, action: string | AgentLogReadR
   if (action === 'status') return { state: run.state, device: run.device, mode: run.mode, progress: run.progress, error: run.error }
   if (action === 'logs') return { logs: run.logs.slice(-60).map(hideLogLinks) }
   if (action !== 'reload' && action !== 'restart') throw new Error('Unsupported Flutter action.')
-  const message = await run.restart(action === 'restart', 'manual')
-  return { message, performedMode: action }
+  const result = run.refresh
+    ? await run.refresh({ mode: action, source: 'cli' })
+    : { message: await run.restart(action === 'restart', 'manual'), mode: action as 'reload' | 'restart' }
+  return { message: result.message, performedMode: result.mode ?? action, ...(result.skipped ? { skipped: true, reason: result.reason } : {}) }
 }
 
 export async function serveAgent(run: AgentRun, home: string = homedir()): Promise<(() => void) | undefined> {

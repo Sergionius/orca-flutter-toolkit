@@ -1,5 +1,6 @@
 import type { RunLogHistory } from '../../domain/run/logs.ts'
 import type { MachineState } from '../../domain/run/machine-state.ts'
+import type { RefreshRequest, RefreshResult } from './refresh-coordinator.ts'
 
 export type RunMode = 'debug' | 'profile' | 'release' | string
 
@@ -28,6 +29,7 @@ export type ManagedRun = {
   log?(text: string): void
   stop(): Promise<void>
   restart(fullRestart: boolean, reason?: string): Promise<string>
+  refresh?(request: RefreshRequest): Promise<RefreshResult>
   signal(signal: string): void
 }
 
@@ -67,6 +69,7 @@ export type RunService = {
   control(action: string, workspaceId?: string | null, guard?: RunActionGuard): Promise<string>
   rerun(): Promise<void>
   reloadForSave(input: { workspaceId: string | null; path: string }): (() => Promise<void>) & { fullRestart?: boolean; owner?: unknown } | null
+  refresh(input: RefreshRequest & { workspaceId?: string | null; runId?: string }): Promise<RefreshResult>
   active(workspaceId?: string | null): ManagedRun | null
   output(workspaceId?: string | null, packageName?: string | null): ManagedRun | null
   runLogs(input: import('../../contracts/run-logs.ts').RunLogPageInput): import('../../contracts/run-logs.ts').RunLogPage
