@@ -27,7 +27,7 @@ const watchedRoots = new Set(['lib', 'assets', 'config', 'l10n', 'locales', 'i18
 const maxFileBytes = 32 * 1024 * 1024
 
 function throwIfAborted(signal?: AbortSignal) {
-  if (signal?.aborted) throw signal.reason instanceof Error ? signal.reason : new Error('File snapshot cancelled.')
+  if (signal?.aborted) throw new Error('File snapshot cancelled.', { cause: signal.reason })
 }
 
 function configuredAssetRoots(yaml: string): string[] {
