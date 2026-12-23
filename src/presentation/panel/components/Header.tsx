@@ -27,9 +27,11 @@ export function Header({ t, busy, needsDevice, start, act, loadPackages, refresh
   const error = message?.tone === 'danger' ? message.text : read(runError)
   const job = read(build)
   const stateLabel = job?.state === 'cancelling' ? 'Cancelling' : building ? 'Building' : loading ? 'Loading' : state.charAt(0).toUpperCase() + state.slice(1)
+  // A resting panel says nothing: the status bar already shows "Flutter: Idle".
+  const atRest = !error && !building && !loading && state === 'idle' && !current
   return <Stack gap="xs">
     <Row justify="between" align="center"><Heading>Flutter</Heading>
-      <Badge tone={error ? 'danger' : building ? 'warning' : loading ? 'accent' : state === 'running' ? 'success' : current ? 'warning' : 'neutral'}>{error ? t('Error') : t(stateLabel)}</Badge>
+      {atRest ? null : <Badge tone={error ? 'danger' : building ? 'warning' : loading ? 'accent' : state === 'running' ? 'success' : current ? 'warning' : 'neutral'}>{error ? t('Error') : t(stateLabel)}</Badge>}
       <Row gap="none">
         <IconButton size="sm" icon="package" label={t('Packages')} tooltip={t('Packages')} variant={read(tab) === 'packages' ? 'solid' : 'ghost'} tone={read(tab) === 'packages' ? 'accent' : 'neutral'} onPress={() => { set(tab, 'packages'); loadPackages() }} />
         <IconButton size="sm" icon="warning" label={t('Problems')} tooltip={t('Problems')} variant={read(tab) === 'problems' ? 'solid' : 'ghost'} tone={read(tab) === 'problems' ? 'accent' : 'neutral'} onPress={() => set(tab, 'problems')} />

@@ -519,7 +519,7 @@ test('loading devices redraws the header and the device select as busy, not idle
   const ui = await mount(panel, { host })
   try {
     await ui.emit('workspace.changed', { context })
-    assert.ok(ui.find({ type: 'Badge', text: 'Idle' }))
+    assert.equal(ui.find({ type: 'Badge', text: 'Idle' }), null)
     assert.ok(ui.find({ type: 'IconButton', label: 'Refresh' }))
     set(loadingDevices, true)
     await ui.rerender()
@@ -536,7 +536,7 @@ test('loading devices redraws the header and the device select as busy, not idle
     assert.ok(ui.find({ type: 'Badge', text: 'Loading' }))
     set(loadingEmulators, false)
     await ui.rerender()
-    assert.ok(ui.find({ type: 'Badge', text: 'Idle' }))
+    assert.equal(ui.find({ type: 'Badge', text: 'Idle' }), null)
     assert.ok(ui.find({ type: 'IconButton', label: 'Refresh' }))
     assert.equal(ui.find({ type: 'Spinner' }), null)
     assert.equal(ui.find({ type: 'Select', label: 'Device' })?.props.placeholder, 'Select device')
