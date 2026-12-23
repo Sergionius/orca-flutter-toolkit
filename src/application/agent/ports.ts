@@ -31,6 +31,7 @@ export type AgentChangeTracker = {
 
 export type AgentActivity = {
   accept(event: AgentActivityEvent): boolean
+  subscribe(listener: (event: AgentActivityEvent) => void): () => void
   current(workspaceId: string): readonly AgentActivityEvent[]
   clear(workspaceId?: string): void
   dispose(): void

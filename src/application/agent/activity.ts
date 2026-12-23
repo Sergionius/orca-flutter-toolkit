@@ -9,6 +9,7 @@ function isNewer(next: AgentActivityEvent, previous: AgentActivityEvent): boolea
 
 export function createAgentActivity(): AgentActivity {
   const events = new Map<string, Map<string, AgentActivityEvent>>()
+  const listeners = new Set<(event: AgentActivityEvent) => void>()
 
   const accept = (event: AgentActivityEvent) => {
     if (!event.workspaceId || !event.agentId || !event.paneKey) return false
@@ -20,11 +21,16 @@ export function createAgentActivity(): AgentActivity {
     const previous = workspace.get(event.agentId)
     if (previous && !isNewer(event, previous)) return false
     workspace.set(event.agentId, event)
+    for (const listener of listeners) listener(event)
     return true
   }
 
   return {
     accept,
+    subscribe(listener) {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
     current(workspaceId) {
       return [...(events.get(workspaceId)?.values() ?? [])]
         .sort((a, b) => (a.receivedAt - b.receivedAt) || a.agentId.localeCompare(b.agentId))
@@ -33,6 +39,6 @@ export function createAgentActivity(): AgentActivity {
       if (workspaceId === undefined) events.clear()
       else events.delete(workspaceId)
     },
-    dispose() { events.clear() }
+    dispose() { events.clear(); listeners.clear() }
   }
 }

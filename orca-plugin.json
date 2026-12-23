@@ -385,6 +385,23 @@
     ],
     "settings": [
       {
+        "key": "agentAutoRefresh",
+        "title": "Automatic refresh after agent edits",
+        "description": "Automatically refresh the supported debug session after an agent finishes editing. Smart may use Hot Restart.",
+        "type": "string",
+        "enum": [
+          "off",
+          "reload",
+          "smart"
+        ],
+        "enumLabels": [
+          "Off",
+          "Reload only",
+          "Smart"
+        ],
+        "default": "smart"
+      },
+      {
         "key": "agentBridge",
         "title": "Local Flutter agent bridge",
         "description": "Allow local clients running as your user to read status and recent logs and request reload or restart. Applies on next launch.",

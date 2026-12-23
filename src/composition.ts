@@ -24,6 +24,7 @@ import { createReleaseChecksService } from './application/quality/release-checks
 import { createFlutterCommands, currentPlatform } from './adapters/flutter/commands.ts'
 import type { PubPlan } from './domain/quality/pub.ts'
 import { refreshMode } from './adapters/agent/refresh.ts'
+import { createChangeTracker } from './adapters/agent/change-tracker.ts'
 import { auditArb } from './adapters/node/localizations.ts'
 import { createDeviceToolsAdapter } from './adapters/flutter/device-tools.ts'
 import { createLogStreamAdapter } from './adapters/flutter/log-stream.ts'
@@ -51,6 +52,7 @@ import { buildPlan } from './adapters/flutter/build-plan.ts'
 import { LocalBuild } from './adapters/flutter/local-build.ts'
 import { createActivityCoordinator, type ActivityCoordinator } from './application/session/activity.ts'
 import { createAgentActivity } from './application/agent/activity.ts'
+import { createAgentAutoRefresh } from './application/agent/auto-refresh.ts'
 import type { AgentActivity } from './application/agent/ports.ts'
 import { createApplicationLifecycle } from './application/session/lifecycle.ts'
 import { createProjectsService } from './application/projects/service.ts'
@@ -179,6 +181,7 @@ export function createApplication(
       () => testingService?.dispose(),
       () => logsService?.dispose(),
       () => runService?.dispose(),
+      () => agentAutoRefresh?.dispose(),
       () => devtoolsService?.dispose(),
       () => agentActivity.dispose()
     ]
@@ -360,6 +363,7 @@ export function createApplication(
 
   const startBuild = (input: { workspaceId: string; packageName: string; target: string; mode: string; configuration: string | null }) => buildService.start(input)
 
+  let agentAutoRefresh: ReturnType<typeof createAgentAutoRefresh> | undefined
   const runPorts: RunServicePorts = {
     workspace: {
       id: () => workspaceManager.id,
@@ -376,7 +380,10 @@ export function createApplication(
     refreshMode,
     createRun: (plan, notify) => new FlutterMachine(plan as MachinePlan, notify, spawnFlutter),
     activities: activityCoordinator,
-    onLaunch: launchCallback ?? undefined,
+    onLaunch: async (run) => {
+      await launchCallback?.(run)
+      agentAutoRefresh?.attach(run)
+    },
     onChange: () => {
       onChange()
       void devtoolsService?.syncTooling().catch(() => {})
@@ -384,6 +391,14 @@ export function createApplication(
     copyToClipboard: (value) => copyToClipboard(value)
   }
   runService = createRunService(runPorts)
+  agentAutoRefresh = createAgentAutoRefresh({
+    activity: agentActivity,
+    setting: () => orca.settings.get('agentAutoRefresh'),
+    tracker: (root) => createChangeTracker(root),
+    refresh: (input) => runService.refresh(input),
+    onChange,
+    log: (message) => orca.log(message)
+  })
 
   const startRun = (kindId = 'run') => runService.startRun(kindId)
   const control = (action: string, id = workspaceManager.id) => runService.control(action, id)
