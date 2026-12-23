@@ -3,6 +3,7 @@ import { createConnection } from 'node:net'
 import { homedir } from 'node:os'
 import { lstatSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
+import type { AgentRefreshRequest } from '../../contracts/agent.ts'
 import type { AgentLogReadRequest, AgentLogReadResponse } from '../../contracts/run-logs.ts'
 
 function endpoint(root: string, home: string): string {
@@ -14,7 +15,7 @@ function endpoint(root: string, home: string): string {
   return path
 }
 
-export async function requestAgent(root: string, action: string | AgentLogReadRequest, home: string = homedir()): Promise<unknown> {
+export async function requestAgent(root: string, action: string | AgentLogReadRequest | AgentRefreshRequest, home: string = homedir()): Promise<unknown> {
   const structured = typeof action !== 'string'
   try {
     const path = endpoint(root, home)

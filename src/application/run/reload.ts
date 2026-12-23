@@ -10,7 +10,8 @@ export function createReloadForSave(
   if (!run || run.mode !== 'debug' || !isInside(run.root, input.path)) return null
   const refresh = async () => {
     if (active(input.workspaceId) === run && run.state === 'running') {
-      await run.restart(refresh.fullRestart === true, 'save')
+      if (run.refresh) await run.refresh({ mode: refresh.fullRestart === true ? 'restart' : 'reload', source: 'save' })
+      else await run.restart(refresh.fullRestart === true, 'save')
     }
   }
   refresh.fullRestart = refreshMode(run.root, [input.path]) === 'restart'

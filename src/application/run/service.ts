@@ -3,6 +3,7 @@ import { createReloadForSave } from './reload.ts'
 import type { RunLogClearInput, RunLogCopyInput, RunLogPage, RunLogPageInput } from '../../contracts/run-logs.ts'
 import { filterRunLogs } from '../../domain/run/logs.ts'
 import type { ManagedRun, RunKind, RunLaunchPlan, RunService, RunWorkspace } from './ports.ts'
+import { createRefreshCoordinator, type RefreshRequest, type RefreshResult } from './refresh-coordinator.ts'
 
 export type RunServicePorts = {
   workspace: {
@@ -36,6 +37,7 @@ const kinds: Record<string, RunKind> = {
 
 export function createRunService(ports: RunServicePorts): RunService {
   const runs = new Map<string, ManagedRun>()
+  const coordinators = new Map<ManagedRun, ReturnType<typeof createRefreshCoordinator>>()
   const last = new Map<string, string>()
 
   const output = (id?: string | null, packageName?: string | null) => {
@@ -94,6 +96,10 @@ export function createRunService(ports: RunServicePorts): RunService {
     const metadata = run as ManagedRun & { workspaceId?: string; packageName?: string | null }
     metadata.workspaceId = ws.id
     metadata.packageName = plan.packageName ?? null
+    const coordinator = createRefreshCoordinator(run)
+    coordinators.set(run, coordinator)
+    run.refresh = (request) => coordinator.request(request)
+    run.closed.then(() => { coordinator.dispose(); coordinators.delete(run) })
     runs.set(ws.id, run)
     last.set(ws.id, kindId)
     ;(run as ManagedRun & { start?: () => void }).start?.()
@@ -115,7 +121,22 @@ export function createRunService(ports: RunServicePorts): RunService {
       return 'Stopped'
     }
     if (guard && (!guard.isCurrent() || active(targetId) !== guard.run)) throw new Error('Flutter session changed. Try again.')
-    return run.restart(action === 'restart')
+    return (await refreshRun(run, { mode: action === 'restart' ? 'restart' : 'reload', source: 'panel' })).message
+  }
+
+  async function refreshRun(run: ManagedRun, request: RefreshRequest): Promise<RefreshResult> {
+    const coordinator = coordinators.get(run)
+    if (!coordinator) throw new Error('Flutter session changed. Try again.')
+    return coordinator.request(request)
+  }
+
+  async function refresh(input: RefreshRequest & { workspaceId?: string | null; runId?: string }) {
+    const targetId = input.workspaceId ?? (await ports.workspace.current()).id
+    const run = output(targetId)
+    if (!run || (input.runId && run.history.id !== input.runId)) throw new Error('Flutter session changed. Try again.')
+    if (!(await ports.workspace.isCurrent(targetId)) && input.source !== 'agent') throw new Error('Workspace changed. Try again.')
+    const { workspaceId: _workspaceId, runId: _runId, ...request } = input
+    return refreshRun(run, request)
   }
 
   async function rerun() {
@@ -162,6 +183,7 @@ export function createRunService(ports: RunServicePorts): RunService {
     control,
     rerun,
     reloadForSave: (input) => createReloadForSave(active, (root, path) => ports.isInside(root, path), ports.refreshMode, input),
+    refresh,
     active,
     output,
     runLogs,
@@ -170,6 +192,8 @@ export function createRunService(ports: RunServicePorts): RunService {
     lastKind: (id) => last.get(id) ?? null,
     dispose() {
       for (const run of runs.values()) if (!run.done) run.signal('SIGTERM')
+      for (const coordinator of coordinators.values()) coordinator.dispose()
+      coordinators.clear()
       runs.clear()
     }
   }

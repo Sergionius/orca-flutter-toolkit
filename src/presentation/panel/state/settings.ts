@@ -7,5 +7,6 @@ export const language = atom<Language>('en')
 
 export const SDK_MODES: string[] = ['auto', 'fvm', 'flutter']
 export const LANGUAGES: string[] = ['auto', 'en', 'ru']
-export const BOOLEAN_SETTINGS: string[] = ['hotReloadOnSave', 'formatOnSave', 'agentBridge', 'agentRefresh']
+export const AGENT_AUTO_REFRESH_MODES: string[] = ['off', 'reload', 'smart']
+export const BOOLEAN_SETTINGS: string[] = ['hotReloadOnSave', 'formatOnSave', 'agentBridge']
 export const OFF_BY_DEFAULT = new Set<string>(['formatOnSave'])

@@ -4,7 +4,7 @@
   "execution": "trusted-worker",
   "id": "flutter-toolkit",
   "name": "Flutter Toolkit",
-  "version": "1.7.0",
+  "version": "1.8.0",
   "description": "Run and hot reload Flutter apps, search live logs, inspect widgets, test, build and connect local AI agents in Orca.",
   "author": {
     "name": "Sergio Malkin (Sergionius)"
@@ -57,6 +57,9 @@
       "kind": "workspace:read"
     },
     {
+      "kind": "agent:read"
+    },
+    {
       "kind": "workspace:write"
     },
     {
@@ -73,6 +76,9 @@
     "events": [
       {
         "on": "workspace.changed"
+      },
+      {
+        "on": "agent.status.changed"
       }
     ],
     "panels": [
@@ -379,16 +385,26 @@
     ],
     "settings": [
       {
+        "key": "agentAutoRefresh",
+        "title": "Automatic refresh after agent edits",
+        "description": "Automatically refresh the supported debug session after an agent finishes editing. Smart may use Hot Restart.",
+        "type": "string",
+        "enum": [
+          "off",
+          "reload",
+          "smart"
+        ],
+        "enumLabels": [
+          "Off",
+          "Reload only",
+          "Smart"
+        ],
+        "default": "smart"
+      },
+      {
         "key": "agentBridge",
         "title": "Local Flutter agent bridge",
         "description": "Allow local clients running as your user to read status and recent logs and request reload or restart. Applies on next launch.",
-        "type": "boolean",
-        "default": true
-      },
-      {
-        "key": "agentRefresh",
-        "title": "Flutter Agent Refresh requests",
-        "description": "Respond to local .dart_tool/pi_flutter_refresh requests from Pi, Claude Code or Codex in managed debug sessions. Disable if VS Code handles this package. Requires the agent bridge.",
         "type": "boolean",
         "default": true
       },

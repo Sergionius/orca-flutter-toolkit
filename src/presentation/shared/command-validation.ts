@@ -6,6 +6,27 @@ const record = (value: unknown): value is RecordInput => typeof value === 'objec
 const optionalString = (value: unknown): boolean => value === undefined || value === null || typeof value === 'string'
 const optionalBoolean = (value: unknown): boolean => value === undefined || typeof value === 'boolean'
 const hasString = (value: RecordInput, key: string): boolean => typeof value[key] === 'string'
+const setupRequest = (value: unknown, apply = false): boolean => {
+  if (!record(value) || typeof value.cli !== 'boolean' || typeof value.agents !== 'boolean' || typeof value.claude !== 'boolean' || !['workspace', 'package'].includes(String(value.location))) return false
+  if (!optionalBoolean(value.remove) || optionalString(value.workspaceId) === false || optionalString(value.packageName) === false) return false
+  return !apply || hasString(value, 'previewId')
+}
+const setupInstructionState = (value: unknown): boolean => record(value) && ['AGENTS.md', 'CLAUDE.md'].includes(String(value.file)) && (typeof value.path === 'string' || value.path === null) && ['missing', 'current', 'outdated', 'modified', 'corrupt', 'not selected'].includes(String(value.state)) && (typeof value.revision === 'string' || value.revision === null) && (typeof value.preview === 'string' || value.preview === null)
+const setupState = (value: unknown): boolean => {
+  if (!record(value) || !hasString(value, 'workspaceId') || !optionalString(value.packageName) || !record(value.cli) || !setupInstructionState(value.agents) || !setupInstructionState(value.claude)) return false
+  return ['workspace', 'package'].includes(String(value.location)) && typeof value.partial === 'boolean' && ['absent', 'installed', 'manual', 'outdated', 'damaged', 'conflict', 'node-unavailable', 'unsupported'].includes(String(value.cli.state))
+}
+const setupPreview = (value: unknown): boolean => {
+  if (!record(value) || !hasString(value, 'id') || !hasString(value, 'workspaceId') || !optionalString(value.packageName) || !record(value.request) || !setupRequest(value.request)) return false
+  if (value.cli !== null && (!record(value.cli) || !hasString(value.cli, 'state') || !hasString(value.cli, 'expectedVersion'))) return false
+  if (value.instruction !== null && (!record(value.instruction) || !['workspace', 'package'].includes(String(value.instruction.target)) || !Array.isArray(value.instruction.paths) || !Array.isArray(value.instruction.files))) return false
+  return true
+}
+const setupResult = (value: unknown): boolean => {
+  if (!record(value) || !hasString(value, 'workspaceId') || !optionalString(value.packageName) || (value.cli !== null && !record(value.cli)) || (value.instructions !== null && !record(value.instructions))) return false
+  const instructions = value.instructions as RecordInput | null
+  return !instructions || ['applied', 'rejected', 'refreshRequired'].every((key) => Array.isArray(instructions[key]) && instructions[key].every((item) => typeof item === 'string'))
+}
 const runLogInput = (value: unknown, copy = false): boolean => {
   if (!record(value) || !hasString(value, 'workspaceId') || !hasString(value, 'runId') || (value.packageName !== null && !optionalString(value.packageName))) return false
   if (value.limit !== undefined && (typeof value.limit !== 'number' || !Number.isInteger(value.limit) || value.limit < 1 || value.limit > 100)) return false
@@ -59,7 +80,15 @@ const inputChecks: Record<CommandName, (value: unknown) => boolean> = {
   'flutter.logEditorContext': (v) => record(v) && typeof v.marker === 'string' && /^[a-f0-9]{64}$/.test(v.marker),
   'flutter.runLogs': (v) => runLogInput(v),
   'flutter.clearRunLogs': (v) => runLogInput(v),
-  'flutter.copyRunLogs': (v) => runLogInput(v, true)
+  'flutter.copyRunLogs': (v) => runLogInput(v, true),
+  'agent.integration': (v) => record(v) && optionalString(v.workspaceId) && optionalString(v.packageName),
+  'agent.refreshMode': (v) => record(v) && ['off', 'reload', 'smart'].includes(String(v.mode)) && optionalString(v.workspaceId),
+  'agent.setup': (v) => record(v) && optionalString(v.workspaceId) && optionalString(v.packageName),
+  'agent.setup.prepare': (v) => setupRequest(v),
+  'agent.setup.apply': (v) => record(v) && hasString(v, 'previewId') && optionalString(v.workspaceId) && optionalString(v.packageName),
+  'agent.setup.check': (v) => record(v) && optionalString(v.workspaceId) && optionalString(v.packageName),
+  'agent.setup.update': (v) => setupRequest(v),
+  'agent.setup.remove': (v) => setupRequest(v)
 }
 
 export function assertCommandInput<K extends CommandName>(name: K, value: unknown): asserts value is CommandInput<K> {
@@ -68,5 +97,17 @@ export function assertCommandInput<K extends CommandName>(name: K, value: unknow
 
 export function assertCommandOutput<K extends CommandName>(name: K, value: unknown): asserts value is CommandOutput<K> {
   if (['flutter.prepareAvd', 'flutter.openBuildDirectory', 'flutter.startLogStream', 'flutter.stopLogStream', 'flutter.pub'].includes(name) && typeof value === 'string') return
+  if (name === 'agent.setup' || name === 'agent.setup.check') {
+    if (!setupState(value)) throw new Error(`Invalid output for ${name}`)
+    return
+  }
+  if (name === 'agent.setup.prepare' || name === 'agent.setup.update' || name === 'agent.setup.remove') {
+    if (!setupPreview(value)) throw new Error(`Invalid output for ${name}`)
+    return
+  }
+  if (name === 'agent.setup.apply') {
+    if (!setupResult(value)) throw new Error(`Invalid output for ${name}`)
+    return
+  }
   if (!record(value)) throw new Error(`Invalid output for ${name}`)
 }
