@@ -28,7 +28,7 @@ function makeFixture(starting = false) {
     tracker: () => tracker,
     setting: async () => 'smart',
     stabilizationMs: 1,
-    refresh: async (input) => { calls.push(input); if (refreshResult) throw refreshResult; return { message: 'Hot reload complete', mode: input.mode } }
+    refresh: async (input) => { calls.push(input); if (refreshResult) throw refreshResult; return { message: input.mode === 'restart' ? 'Hot restart complete' : 'Hot reload complete', mode: input.mode } }
   })
   auto.attach(run)
   return { activity, auto, run, calls, set(value: AgentFileSnapshot) { current = value }, fail(error: Error | null) { refreshResult = error } }
@@ -143,24 +143,81 @@ test('onLaunch before app.start, waiting and resume preserve one baseline', asyn
   f.auto.dispose()
 })
 
-test('plain terminal done can reload UI but cannot reset app state; explicit failure never refreshes', async () => {
+test('plain terminal and unconfirmed completions refresh automatically; explicit cancellation and failure never refresh', async () => {
   const f = makeFixture()
   const ui = (hash: string) => new Map([['lib/ui.dart', { hash, size: 1, mtimeMs: 1 }]])
   await new Promise(resolve => setImmediate(resolve))
   f.set(ui('old'))
-  for (const outcome of [null, 'unknown', 'cancelled', 'error'] as const) {
+  let calls = 0
+  for (const outcome of [null, 'unknown'] as const) {
     f.activity.accept(event('working'))
     f.set(ui(String(outcome)))
     f.activity.accept(event('done', outcome))
     await new Promise(resolve => setTimeout(resolve, 10))
-    assert.equal(f.calls.length, 1)
+    calls++
+    assert.equal(f.calls.length, calls)
+    assert.equal((f.calls[calls - 1] as any).mode, 'reload')
   }
-  f.activity.accept(event('working'))
-  f.set(file('main'))
-  f.activity.accept(event('done'))
-  await new Promise(resolve => setTimeout(resolve, 10))
-  assert.equal((await f.auto.state('workspace-a', null)).reasonCode, 'manual_restart_required')
-  assert.equal(f.calls.length, 1)
+  for (const outcome of ['cancelled', 'error'] as const) {
+    f.activity.accept(event('working'))
+    f.set(ui(String(outcome)))
+    f.activity.accept(event('done', outcome))
+    await new Promise(resolve => setTimeout(resolve, 10))
+    assert.equal(f.calls.length, calls)
+    assert.equal((await f.auto.state('workspace-a', null)).reasonCode, 'agent_failed')
+  }
+  f.auto.dispose()
+})
+
+test('restart is applied automatically after success, missing outcome and unconfirmed completion', async () => {
+  const f = makeFixture()
+  const state = () => f.auto.state('workspace-a', null)
+  await new Promise(resolve => setImmediate(resolve))
+  let calls = 0
+  for (const outcome of ['success', null, 'unknown'] as const) {
+    f.activity.accept(event('working'))
+    await new Promise(resolve => setImmediate(resolve))
+    f.set(file(`restart-${outcome ?? 'plain'}`))
+    f.activity.accept(event('done', outcome))
+    await new Promise(resolve => setTimeout(resolve, 10))
+    calls++
+    assert.equal(f.calls.length, calls)
+    const request = f.calls[calls - 1] as any
+    assert.equal(request.mode, 'restart')
+    assert.equal(request.source, 'agent')
+    assert.equal(request.automatic, true)
+    assert.equal(request.automation, 'smart')
+    const current = await state()
+    assert.equal(current.status, 'restart complete')
+    assert.equal(current.lastOperation, 'restart')
+    assert.equal(current.lastMessage, 'Hot restart complete')
+    assert.notEqual(current.reasonCode, 'manual_restart_required')
+  }
+  f.auto.dispose()
+})
+
+test('reload is applied automatically after success, missing outcome and unconfirmed completion', async () => {
+  const f = makeFixture()
+  const ui = (hash: string) => new Map([['lib/ui.dart', { hash, size: 1, mtimeMs: 1 }]])
+  const state = () => f.auto.state('workspace-a', null)
+  await new Promise(resolve => setImmediate(resolve))
+  f.set(ui('initial'))
+  let calls = 0
+  for (const outcome of ['success', null, 'unknown'] as const) {
+    f.activity.accept(event('working'))
+    await new Promise(resolve => setImmediate(resolve))
+    f.set(ui(`reload-${outcome ?? 'plain'}`))
+    f.activity.accept(event('done', outcome))
+    await new Promise(resolve => setTimeout(resolve, 10))
+    calls++
+    assert.equal(f.calls.length, calls)
+    assert.equal((f.calls[calls - 1] as any).mode, 'reload')
+    const current = await state()
+    assert.equal(current.status, 'reload complete')
+    assert.equal(current.lastOperation, 'reload')
+    assert.equal(current.lastMessage, 'Hot reload complete')
+    assert.notEqual(current.reasonCode, 'manual_restart_required')
+  }
   f.auto.dispose()
 })
 
@@ -170,6 +227,12 @@ test('off cancels observation and reload only requires manual restart', async ()
   f.activity.accept(event('working'))
   assert.equal(f.run.captureRefreshVersion(), undefined)
   f.auto.setMode('reload')
+  f.activity.accept(event('working'))
+  f.set(file('unconfirmed'))
+  f.activity.accept(event('done', 'unknown'))
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal((await f.auto.state('workspace-a', null)).reasonCode, 'agent_failed')
+  assert.equal(f.calls.length, 0)
   f.activity.accept(event('working'))
   f.set(file('new-main'))
   f.activity.accept(event('done', 'success'))

@@ -24,7 +24,6 @@ type Cycle = {
   abort: AbortController
   generation: number
   submitted: boolean
-  needsConfirmation?: boolean
 }
 type Watch = {
   run: ManagedRun
@@ -111,7 +110,7 @@ export function createAgentAutoRefresh(options: AgentAutoRefreshOptions) {
     const automation = watch.mode
     if (!automation || automation === 'off' || category === 'ignore' || !paths.length) return finish('idle')
     if (category === 'rebuild') return finish('manual action required', 'native_rebuild_required', 'Native changes require a new Run.')
-    if ((automation === 'reload' || cycle.needsConfirmation) && category === 'restart') return finish('manual action required', 'manual_restart_required', 'These changes require Hot Restart.')
+    if (automation === 'reload' && category === 'restart') return finish('manual action required', 'manual_restart_required', 'These changes require Hot Restart.')
     if (!ready(watch)) return finish('unavailable', 'unsupported_session')
     cycle.submitted = true
     watch.operation = category
@@ -157,8 +156,8 @@ export function createAgentAutoRefresh(options: AgentAutoRefreshOptions) {
     clearTimeout(cycle.timer)
     const generation = ++cycle.generation
     if (event.state !== 'done') return update(watch, 'waiting', 'waiting_for_agent', 'The agent is waiting for input.')
-    if (event.outcome === null) cycle.needsConfirmation = true
-    else if (event.outcome !== 'success') {
+    const accepted = event.outcome === 'success' || event.outcome === null || (event.outcome === 'unknown' && watch.mode !== 'reload')
+    if (!accepted) {
       cancel(watch)
       const message = event.outcome === 'unknown' ? 'Agent completion was not confirmed.' : event.outcome === 'cancelled' ? 'The agent was cancelled.' : 'The agent did not finish successfully.'
       return update(watch, 'error', 'agent_failed', message)
