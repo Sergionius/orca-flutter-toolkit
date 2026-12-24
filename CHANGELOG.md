@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.8.1
+
+- **Smart auto-refresh** now applies one Hot Reload or Hot Restart after a terminal agent finishes without an outcome or reports an unconfirmed, interrupted or superseded turn. Hot Restart can reset app state and may apply unfinished changes. Explicit cancellation and failure still skip refresh.
+- **Reload only** and **Off** are unchanged. In Reload only, a missing outcome still permits Hot Reload, while an explicit `unknown` result skips both operations.
+
 ## 1.8.0
 
 - **Automatic refresh after agent edits**: managed debug sessions watch the Flutter package and apply one confirmed hot reload (or hot restart in Smart mode) when AI agents finish their turn — no VS Code extension, file protocol, MCP server or skill needed. Smart picks reload vs restart from the changed files, batches several agents into a single update, waits out user input, and never resets app state on cancelled, failed or unconfirmed turns — those offer a one-click Restart instead. Choose Off / Reload only / Smart in Settings; observation states and reasons are visible in Run → Tools → Agent Integration. Updating grants the new `agent:read` permission.

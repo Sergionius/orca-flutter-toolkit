@@ -8,7 +8,7 @@ import { refreshMode } from '../src/adapters/agent/refresh.ts'
 import { requestAgent } from '../src/adapters/agent/client.ts'
 import { formatRecord, followLogs, parseLogsArguments, readAllLogs } from '../src/adapters/agent/logs.ts'
 
-const CLI_VERSION = '1.8.0'
+const CLI_VERSION = '1.8.1'
 const input = process.argv.slice(2)
 const usage = `Usage: flutter-toolkit <status|logs|reload|restart|refresh> [files...] [--project <directory>] [--json]
 
