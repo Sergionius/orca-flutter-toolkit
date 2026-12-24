@@ -95,9 +95,11 @@ Flutter Toolkit observes Orca agent status events and can refresh the matching *
 
 ### Automatic refresh modes
 
-- **Smart** (default) batches a completed agent cycle and chooses Hot Reload or Hot Restart from the changed package files.
-- **Reload only** never restarts automatically. Changes that need a restart remain a manual action.
+- **Smart** (default) batches a completed agent cycle and automatically applies one operation — Hot Reload or Hot Restart — chosen from the changed package files. No manual confirmation is required, including when the agent finishes without an outcome or with an unconfirmed result: Orca reports interruptions and superseded work as `unknown`.
+- **Reload only** never restarts automatically. Changes that need a restart remain a manual action, and unconfirmed completions do not trigger an operation.
 - **Off** disables observation and automatic operations; manual Run controls still work.
+
+Hot Restart restarts the Dart isolate and can reset in-memory application state. When Smart applies an unconfirmed or unfinished batch of changes and the code does not compile, the error is reported once without infinite retries. Standard automation requires no CLI, agent instructions or Agent Bridge — only the `agent:read` permission and a running debug session.
 
 Automatic refresh is different from **Hot Reload on Save**: save handling is for an explicit editor save, while agent refresh waits for Orca agent completion. **Agent Bridge** is the local Unix-socket transport for external clients. The diagnostic **CLI** uses that bridge to read status/logs and request an explicitly confirmed refresh; it is not required for automatic refresh.
 
@@ -120,7 +122,7 @@ This manual link is never overwritten by the plugin. Node.js with native TypeScr
 
 ### Agent workflow and limits
 
-Use `flutter-toolkit status --json` first and `--project /path/to/package` for a monorepo. With automatic refresh enabled, do not send a duplicate refresh. With it disabled, send one `flutter-toolkit refresh` containing all relevant paths. Never start a second `flutter run` or stop the app unless asked. Multiple agents in one workspace are batched until all participants finish; a missing debug session leaves a manual diagnostic instead of selecting another workspace. Waiting, cancellation, failure and uncertain completion do not trigger a restart. If a terminal reports `working` → `done` without an outcome, UI changes can reload but a restart requires confirmation in Tools. An explicit unconfirmed result skips both operations. Native changes require a new Run, and a compile error is reported without an infinite retry; fix the code and run the next confirmed refresh.
+Use `flutter-toolkit status --json` first and `--project /path/to/package` for a monorepo. With automatic refresh enabled, do not send a duplicate refresh. With it disabled, send one `flutter-toolkit refresh` containing all relevant paths. Never start a second `flutter run` or stop the app unless asked. Multiple agents in one workspace are batched until all participants finish; a missing debug session leaves a manual diagnostic instead of selecting another workspace. Waiting agents hold the shared cycle; explicit cancellation or an agent error cancels it and triggers no refresh. In Smart, a terminal completion without an outcome, an unconfirmed completion and an interrupted or superseded run are accepted automatically: the plugin may apply the unfinished changes as they stand, and a compile error is reported without an infinite retry. In Reload only, such completions skip both operations and a restart stays manual. Native changes require a new Run; fix the code and run the next confirmed refresh.
 
 The Unix-socket bridge is supported on macOS and Linux. The panel and automatic refresh can remain useful on other platforms when Orca and Flutter provide compatible APIs, but socket CLI features may be unavailable. The CLI needs a live session. Local processes running as your user can access the bridge while it is enabled; logs can contain sensitive data.
 
@@ -185,6 +187,7 @@ Open the gear in the Flutter header or use Orca’s plugin settings. The panel s
 
 | Setting | Default | Effect |
 | --- | --- | --- |
+| `agentAutoRefresh` | smart | Apply changes automatically after agent edits in the matching debug Run. `smart` picks Hot Reload or Hot Restart, `reload` never restarts, `off` disables automation. |
 | `agentBridge` | on | Expose the local session to clients running as your user. Applies on next launch. |
 | `hotReloadOnSave` | on | Reload or restart on explicit Dart saves inside the matching debug app. Autosave is excluded. |
 | `formatOnSave` | off | Run `dart format` before an explicit save. |
