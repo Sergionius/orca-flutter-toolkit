@@ -33,7 +33,7 @@ test('real Unix socket and CLI isolate packages, return confirmations, reject un
   t.after(() => { finish(); rmSync(home, { recursive: true, force: true }) })
   const cli = async (cwd, ...args) => JSON.parse((await exec(process.execPath, ['--experimental-strip-types', new URL('../bin/flutter-toolkit.ts', import.meta.url).pathname, ...args, '--json'], { cwd, env: { ...process.env, HOME: home } })).stdout)
   const version = await exec(process.execPath, ['--experimental-strip-types', new URL('../bin/flutter-toolkit.ts', import.meta.url).pathname, '--version'], { cwd: home, env: { ...process.env, HOME: home } })
-  assert.match(version.stdout, /flutter-toolkit 1\.8\.0/)
+  assert.match(version.stdout, /flutter-toolkit 1\.8\.1/)
   const help = await exec(process.execPath, ['--experimental-strip-types', new URL('../bin/flutter-toolkit.ts', import.meta.url).pathname, '--help'], { cwd: home, env: { ...process.env, HOME: home } })
   assert.match(help.stdout, /Usage: flutter-toolkit/)
   for (const name of ['a', 'b']) {

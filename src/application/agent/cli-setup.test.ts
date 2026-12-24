@@ -6,9 +6,9 @@ import type { CliInstallationPort } from './ports.ts'
 test('cli setup delegates status, install and remove to the installation port', async () => {
   const calls: string[] = []
   const port: CliInstallationPort = {
-    version: '1.8.0',
+    version: '1.8.1',
     runtimeFiles: [],
-    inspect: async () => { calls.push('status'); return { state: 'absent', version: null, expectedVersion: '1.8.0', commandPath: '/tmp/flutter-toolkit', pathCommand: null, pathReady: false, node: { available: true, version: 'v22.6.0' }, sourceRoot: '/plugin' } },
+    inspect: async () => { calls.push('status'); return { state: 'absent', version: null, expectedVersion: '1.8.1', commandPath: '/tmp/flutter-toolkit', pathCommand: null, pathReady: false, node: { available: true, version: 'v22.6.0' }, sourceRoot: '/plugin' } },
     install: async () => { calls.push('install'); return { status: await port.inspect(), installed: true, message: 'installed' } },
     remove: async () => { calls.push('remove'); return { status: await port.inspect(), installed: false, message: 'removed' } }
   }
