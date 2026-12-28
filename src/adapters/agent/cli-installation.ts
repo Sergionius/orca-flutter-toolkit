@@ -27,7 +27,7 @@ function pluginRoot(): string {
 }
 
 function nodeVersion(value: string): { major: number; minor: number } | null {
-  const match = /^v?(\d+)\.(\d+)/.exec(value.trim())
+  const match = /^v(\d+)\.(\d+)\.\d+$/.exec(value)
   return match ? { major: Number(match[1]), minor: Number(match[2]) } : null
 }
 
@@ -41,42 +41,33 @@ function standardNodePaths(platform: NodeJS.Platform): string[] {
   return []
 }
 
-function nodeCandidates(env: NodeJS.ProcessEnv, platform: NodeJS.Platform, runtimePath: string, standardPaths: string[]): string[] {
+function nodeCandidates(env: NodeJS.ProcessEnv, runtimePath: string, standardPaths: string[]): string[] {
   const candidates = [runtimePath]
   for (const directory of (env.PATH ?? '').split(delimiter).filter(Boolean)) candidates.push(join(directory, 'node'))
   candidates.push(...standardPaths)
   return [...new Set(candidates.map((candidate) => resolve(candidate)))]
 }
 
-async function checkNode(candidate: string, env: NodeJS.ProcessEnv): Promise<CliNodeStatus> {
-  try {
-    const result = await execFileAsync(candidate, ['--experimental-strip-types', '-e', 'const value: string = process.version; process.stdout.write(value)'], {
-      env,
-      timeout: 10_000,
-    })
-    const output = result.stdout.trim()
-    const version = nodeVersion(output)
-    if (!version || version.major < 22 || (version.major === 22 && version.minor < 6))
-      return {
-        available: false,
-        version: output || 'unknown',
-        reason: MIN_NODE_REASON,
-      }
-    return { available: true, version: output }
-  } catch {
-    return {
-      available: false,
-      version: 'unknown',
-      reason: 'Candidate is not a compatible Node.js runtime.',
-    }
-  }
-}
+// Bun also reports process.release.name === 'node' and a compatible process.version.
+const NODE_PROBE = `
+  const version: string = process.version
+  process.stdout.write(JSON.stringify({ name: process.release.name, version, bun: process.versions.bun }))
+`
 
-async function selectNode(env: NodeJS.ProcessEnv, platform: NodeJS.Platform, runtimePath: string, standardPaths: string[]): Promise<NodeSelection | null> {
-  for (const candidate of nodeCandidates(env, platform, runtimePath, standardPaths)) {
+async function selectNode(env: NodeJS.ProcessEnv, runtimePath: string, standardPaths: string[]): Promise<NodeSelection | null> {
+  for (const candidate of nodeCandidates(env, runtimePath, standardPaths)) {
     if (!(await canAccess(candidate, constants.X_OK))) continue
-    const status = await checkNode(candidate, env)
-    if (status.available) return { path: candidate, status }
+    try {
+      const { stdout } = await execFileAsync(candidate, ['--experimental-strip-types', '-e', NODE_PROBE], { env, timeout: 10_000 })
+      const runtime = JSON.parse(stdout)
+      if (runtime?.name !== 'node' || runtime.bun !== undefined || typeof runtime.version !== 'string') continue
+      const version = nodeVersion(runtime.version)
+      if (!version || version.major < 22 || (version.major === 22 && version.minor < 6)) continue
+      return { path: candidate, status: { available: true, version: runtime.version } }
+    } catch {
+      // A host executable can reject Node flags or print its own CLI output.
+      continue
+    }
   }
   return null
 }
@@ -180,7 +171,6 @@ export function createCliInstallation(
     home?: () => string
     env?: NodeJS.ProcessEnv
     sourceRoot?: string
-    node?: () => Promise<CliNodeStatus>
     platform?: NodeJS.Platform
     workerRuntime?: string
     standardNodePaths?: string[]
@@ -192,25 +182,19 @@ export function createCliInstallation(
   const platform = options.platform ?? process.platform
   const runtimePath = options.workerRuntime ?? process.execPath
   const standardPaths = options.standardNodePaths ?? standardNodePaths(platform)
-  const nodeCheck = options.node
   const version = '1.9.0'
 
-  async function checkedNode(): Promise<NodeSelection | null> {
-    if (nodeCheck) {
-      const status = await nodeCheck()
-      return { path: runtimePath, status }
-    }
-    return selectNode(env, platform, runtimePath, standardPaths)
+  async function inspect(): Promise<CliInstallationStatus> {
+    return inspectWithNode(await selectNode(env, runtimePath, standardPaths))
   }
 
-  async function inspect(): Promise<CliInstallationStatus> {
+  async function inspectWithNode(selectedNode: NodeSelection | null): Promise<CliInstallationStatus> {
     const currentHome = home()
     const target = paths(currentHome, version)
-    const selectedNode = await checkedNode()
     const node = selectedNode?.status ?? {
       available: false,
       version: 'unknown',
-      reason: 'No compatible Node.js runtime was found.',
+      reason: MIN_NODE_REASON,
     }
     const command = await existingCommand(target.bin)
     const pathCommand = await commandOnPath(env.PATH, target.bin)
@@ -258,12 +242,11 @@ export function createCliInstallation(
   }
 
   async function install(): Promise<CliInstallation> {
-    const before = await inspect()
+    const selectedNode = await selectNode(env, runtimePath, standardPaths)
+    const before = await inspectWithNode(selectedNode)
     if (before.state === 'unsupported') throw new Error(before.reason ?? 'This platform is not supported.')
-    if (!before.node.available) throw new Error(before.node.reason ?? 'Node.js is unavailable.')
+    if (!selectedNode) throw new Error(MIN_NODE_REASON)
     if (before.state === 'conflict' || before.state === 'manual') throw new Error(before.reason ?? `Cannot replace ${before.commandPath}.`)
-    const selectedNode = await checkedNode()
-    if (!selectedNode) throw new Error(before.node.reason ?? 'No compatible Node.js runtime was found.')
     const target = paths(home(), version)
     await checkLocation(home(), target)
     if (await exists(target.version)) await verifyOwnedTree(target.version, version)
@@ -322,7 +305,7 @@ export function createCliInstallation(
       await rm(temporary, { recursive: true, force: true })
       throw error
     }
-    const status = await inspect()
+    const status = await inspectWithNode(selectedNode)
     return {
       status,
       installed: status.state === 'installed',
