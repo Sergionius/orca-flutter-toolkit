@@ -182,7 +182,7 @@ export function createCliInstallation(
   const platform = options.platform ?? process.platform
   const runtimePath = options.workerRuntime ?? process.execPath
   const standardPaths = options.standardNodePaths ?? standardNodePaths(platform)
-  const version = '1.9.0'
+  const version = '1.9.1'
 
   async function inspect(): Promise<CliInstallationStatus> {
     return inspectWithNode(await selectNode(env, runtimePath, standardPaths))

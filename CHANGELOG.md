@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.9.1
+
+- Fixed Agent Integration reporting Node.js as unavailable when Orca uses its own runtime. The managed CLI now checks `PATH` and common installation directories on macOS and Linux, skips Bun, and uses the verified Node.js executable even when `node` is missing from the shell’s `PATH`.
+
 ## 1.9.0
 
 - Added Simplified Chinese to the Flutter panel and log editor. Select 简体中文 in Settings or follow Orca’s `zh-CN` or `zh-Hans` locale automatically.
