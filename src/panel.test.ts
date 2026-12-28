@@ -500,6 +500,28 @@ test('Agent Integration shows absent, partial, complete and conflicting states',
   }
 })
 
+test('auto selects Simplified Chinese for a zh-CN Orca locale', async () => {
+  const { host } = hostWith({})
+  const ui = await mount(panel, { host, locale: 'zh-CN' })
+  try {
+    await ui.emit('workspace.changed', { context })
+    assert.ok(ui.find({ type: 'Button', text: '运行' }))
+    assert.ok(ui.find({ type: 'Tabs', label: 'Flutter 区域' }))
+    assert.ok(ui.find({ type: 'Select', label: '设备' }))
+    assert.deepEqual(ui.errors, [])
+  } finally { ui.unmount() }
+})
+
+test('a forced Simplified Chinese setting overrides an English Orca locale', async () => {
+  const { host } = hostWith({}, { panelLanguage: 'zh-CN' })
+  const ui = await mount(panel, { host, locale: 'en-US' })
+  try {
+    await ui.emit('workspace.changed', { context })
+    assert.ok(ui.find({ type: 'Button', text: '运行' }))
+    assert.ok(ui.find({ type: 'Tabs', label: 'Flutter 区域' }))
+  } finally { ui.unmount() }
+})
+
 test('the panel language follows Orca unless the setting forces one', async () => {
   const { host } = hostWith({})
   const ru = await mount(panel, { host, locale: 'ru-RU' })
@@ -626,6 +648,77 @@ test('a refused setting change restores the shown value and reports the error', 
     assert.ok(ui.find({ type: 'Text', text: 'Settings are locked' }))
     assert.equal(ui.find({ type: 'Switch', label: 'Format Dart on save' })?.props.checked, false)
     assert.equal(host.data().settings.formatOnSave, false)
+    assert.deepEqual(ui.errors, [])
+  } finally { ui.unmount() }
+})
+
+test('switching from English to Simplified Chinese redraws settings, navigation and actions', async () => {
+  const { host } = hostWith({}, { panelLanguage: 'en' })
+  const ui = await mount(panel, { host, locale: 'en-US' })
+  try {
+    await ui.emit('workspace.changed', { context })
+    await ui.press({ type: 'IconButton', label: 'Settings' })
+    await ui.select({ type: 'Select', label: 'Panel language' }, 'zh-CN')
+    await ui.settled()
+    assert.ok(ui.find({ type: 'Select', label: '面板语言' }))
+    assert.ok(ui.find({ type: 'IconButton', label: '返回标签页' }))
+    await ui.press({ type: 'IconButton', label: '返回标签页' })
+    assert.ok(ui.find({ type: 'Tabs', label: 'Flutter 区域' }))
+    assert.ok(ui.find({ type: 'Button', text: '运行' }))
+    assert.deepEqual(ui.errors, [])
+  } finally { ui.unmount() }
+})
+
+test('Simplified Chinese selection persists when the panel is reopened', async () => {
+  const { host } = hostWith({})
+  const first = await mount(panel, { host, locale: 'en-US' })
+  await first.emit('workspace.changed', { context })
+  await first.press({ type: 'IconButton', label: 'Settings' })
+  await first.select({ type: 'Select', label: 'Panel language' }, 'zh-CN')
+  await first.settled()
+  assert.equal(host.data().settings.panelLanguage, 'zh-CN')
+  first.unmount()
+  const second = await mount(panel, { host, locale: 'en-US' })
+  try {
+    await second.emit('workspace.changed', { context })
+    assert.ok(second.find({ type: 'Button', text: '运行' }))
+    assert.deepEqual(second.errors, [])
+  } finally { second.unmount() }
+})
+
+test('Simplified Chinese can switch back to Russian, English and auto', async () => {
+  const { host } = hostWith({}, { panelLanguage: 'zh-CN' })
+  const ui = await mount(panel, { host, locale: 'ru-RU' })
+  try {
+    await ui.emit('workspace.changed', { context })
+    await ui.press({ type: 'IconButton', label: '设置' })
+    await ui.select({ type: 'Select', label: '面板语言' }, 'ru')
+    await ui.settled()
+    assert.ok(ui.find({ type: 'Select', label: 'Язык панели' }))
+    assert.ok(ui.find({ type: 'Button', text: 'Запустить' }))
+    await ui.select({ type: 'Select', label: 'Язык панели' }, 'en')
+    await ui.settled()
+    assert.ok(ui.find({ type: 'Select', label: 'Panel language' }))
+    assert.ok(ui.find({ type: 'Button', text: 'Run' }))
+    await ui.select({ type: 'Select', label: 'Panel language' }, 'auto')
+    await ui.settled()
+    assert.ok(ui.find({ type: 'Select', label: 'Язык панели' }))
+    assert.ok(ui.find({ type: 'Button', text: 'Запустить' }))
+    assert.deepEqual(ui.errors, [])
+  } finally { ui.unmount() }
+})
+
+test('a refused Chinese language change restores the previous language', async () => {
+  const { host } = hostWith({}, { panelLanguage: 'en' })
+  host.respond('settings.set', () => { throw hostError('not_permitted', 'Settings are locked') })
+  const ui = await mount(panel, { host, locale: 'en-US' })
+  try {
+    await ui.emit('workspace.changed', { context })
+    await ui.press({ type: 'IconButton', label: 'Settings' })
+    await ui.select({ type: 'Select', label: 'Panel language' }, 'zh-CN')
+    await ui.settled()
+    assert.ok(ui.find({ type: 'Select', label: 'Panel language' }))
+    assert.ok(ui.find({ type: 'Text', text: 'Settings are locked' }))
     assert.deepEqual(ui.errors, [])
   } finally { ui.unmount() }
 })

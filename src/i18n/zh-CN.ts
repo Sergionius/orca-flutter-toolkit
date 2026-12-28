@@ -356,5 +356,6 @@ export const ZH_CN: Record<string, string> = {
   'Auto follows the Orca interface language.': '自动跟随 Orca 界面语言。',
   'Auto': '自动',
   'English': 'English',
-  'Русский': 'Русский'
+  'Русский': 'Русский',
+  '简体中文': '简体中文'
 }

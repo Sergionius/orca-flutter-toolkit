@@ -356,5 +356,6 @@ export const RU: Record<string, string> = {
   'Auto follows the Orca interface language.': 'Auto — как в интерфейсе Orca.',
   'Auto': 'Авто',
   'English': 'English',
-  'Русский': 'Русский'
+  'Русский': 'Русский',
+  '简体中文': '简体中文'
 }

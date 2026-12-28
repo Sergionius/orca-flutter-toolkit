@@ -454,12 +454,14 @@
         "enum": [
           "auto",
           "en",
-          "ru"
+          "ru",
+          "zh-CN"
         ],
         "enumLabels": [
           "Auto",
           "English",
-          "Русский"
+          "Русский",
+          "简体中文"
         ],
         "default": "auto"
       }
