@@ -65,6 +65,15 @@ test('translation replaces placeholders and falls back to English for unknown te
   }
 })
 
+test('inherited properties are not translations or placeholder values', () => {
+  const keys = ['constructor', 'toString', '__proto__']
+  for (const language of ['ru', 'zh-CN'] as const) {
+    assert.deepEqual(missingTranslations(keys, dictionaries[language]), keys)
+    for (const key of keys) assert.equal(translate(key, language, {}), key)
+    assert.equal(translate('{constructor}', language, {}), '{constructor}')
+  }
+})
+
 test('dictionary placeholders match their English source text', () => {
   const placeholders = (text: string) => [...text.matchAll(/\{([A-Za-z0-9_]+)\}/g)].map((match) => match[1]).sort()
   const texts = panelTexts()

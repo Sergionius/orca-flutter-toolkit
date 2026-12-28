@@ -20,12 +20,13 @@ export function resolveLanguage(locale: string, preference: unknown): Language {
 
 /** `vars` replace `{name}` placeholders after translation. */
 export function translate(text: string, language: Language, vars?: Record<string, string | number | boolean | null | undefined>): string {
-  const result = language === 'en' ? text : dictionaries[language][text] ?? text
+  const dictionary = language === 'en' ? undefined : dictionaries[language]
+  const result = dictionary && Object.hasOwn(dictionary, text) ? dictionary[text] : text
   if (!vars) return result
-  return result.replace(/\{([A-Za-z0-9_]+)\}/g, (match, key: string) => (key in vars ? String(vars[key]) : match))
+  return result.replace(/\{([A-Za-z0-9_]+)\}/g, (match, key: string) => (Object.hasOwn(vars, key) ? String(vars[key]) : match))
 }
 
 /** Return source texts missing from a dictionary. */
 export function missingTranslations(texts: readonly string[], dictionary: Dictionary): string[] {
-  return texts.filter((text) => !(text in dictionary))
+  return texts.filter((text) => !Object.hasOwn(dictionary, text))
 }

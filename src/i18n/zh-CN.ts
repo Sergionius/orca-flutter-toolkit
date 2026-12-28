@@ -315,7 +315,7 @@ export const ZH_CN: Record<string, string> = {
   'The agent is waiting for input.': '代理正在等待输入。',
   'These changes require Hot Restart.': '这些更改需要 Hot Restart。',
   'File state could not be verified.': '无法验证文件状态。',
-  'Native changes require a new Run.': '原生更改需要新的 Run。',
+  'Native changes require a new Run.': '原生代码更改后需要重新运行应用。',
   'Remove the managed Flutter CLI.': '移除由插件管理的 Flutter CLI。',
   'Remove the managed instructions only.': '仅移除受管理的说明。',
   'Install or update Flutter CLI': '安装或更新 Flutter CLI',
