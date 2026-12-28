@@ -49,7 +49,7 @@ function roleOf(file, root) {
   if (relative === 'bin/flutter-toolkit.ts') return 'cli'
   if (relative === 'src/panel.tsx') return 'panel-entrypoint'
   if (relative === 'src/composition.ts') return 'composition'
-  if (relative === 'src/i18n.ts') return 'panel-shared'
+  if (relative === 'src/i18n.ts' || relative.startsWith('src/i18n/')) return 'panel-shared'
   if (relative === 'src/orca-ambient.ts') return 'shared-types'
   if (relative.startsWith('src/presentation/shared/')) return 'presentation-shared'
   if (relative.startsWith('src/presentation/panel/')) return 'panel'

@@ -30,8 +30,8 @@ function hostWith(requests: Record<string, unknown>, settings?: Record<string, u
     'flutter.prepareAvd': (input: unknown) => ({ message: 'Review the AVD command in the terminal.' }),
     'flutter.project': { extensions: [], platforms: [] },
     'agent.integration': { workspaceId: 'app', packageName: '.', mode: 'smart', status: 'idle', reason: null, reasonCode: null, refreshAvailable: false, refreshExpected: false, currentOperation: null, lastOperation: null, lastMessage: null, agentEvents: 'available', agentBridge: 'enabled' },
-    'agent.setup': { workspaceId: 'app', packageName: '.', cli: { state: 'absent', version: null, expectedVersion: '1.8.1', pathReady: false, commandPath: '/tmp/flutter-toolkit', reason: null }, agents: { file: 'AGENTS.md', path: null, state: 'missing', revision: null, preview: null }, claude: { file: 'CLAUDE.md', path: null, state: 'missing', revision: null, preview: null }, location: 'workspace', partial: true },
-    'agent.setup.check': { workspaceId: 'app', packageName: '.', cli: { state: 'absent', version: null, expectedVersion: '1.8.1', pathReady: false, commandPath: '/tmp/flutter-toolkit', reason: null }, agents: { file: 'AGENTS.md', path: null, state: 'missing', revision: null, preview: null }, claude: { file: 'CLAUDE.md', path: null, state: 'missing', revision: null, preview: null }, location: 'workspace', partial: true }
+    'agent.setup': { workspaceId: 'app', packageName: '.', cli: { state: 'absent', version: null, expectedVersion: '1.9.0', pathReady: false, commandPath: '/tmp/flutter-toolkit', reason: null }, agents: { file: 'AGENTS.md', path: null, state: 'missing', revision: null, preview: null }, claude: { file: 'CLAUDE.md', path: null, state: 'missing', revision: null, preview: null }, location: 'workspace', partial: true },
+    'agent.setup.check': { workspaceId: 'app', packageName: '.', cli: { state: 'absent', version: null, expectedVersion: '1.9.0', pathReady: false, commandPath: '/tmp/flutter-toolkit', reason: null }, agents: { file: 'AGENTS.md', path: null, state: 'missing', revision: null, preview: null }, claude: { file: 'CLAUDE.md', path: null, state: 'missing', revision: null, preview: null }, location: 'workspace', partial: true }
   }
   // A function reply is recorded and answers with what it returns; any other reply is returned as is.
   const replies = Object.fromEntries(Object.entries({ ...defaults, ...requests }).map(([name, reply]) => [name, typeof reply !== 'function' ? reply : (input: unknown) => {
@@ -455,7 +455,7 @@ test('settings tab shows and changes the plugin settings', async () => {
 
 test('Agent Integration previews selected components and applies only after confirmation', async () => {
   const { host, calls } = hostWith({
-    'agent.setup.prepare': (input: { cli: boolean; agents: boolean; claude: boolean; location: string }) => ({ id: 'preview-1', workspaceId: 'app', packageName: '.', request: input, cli: input.cli ? { state: 'absent', version: null, expectedVersion: '1.8.1', commandPath: '/tmp/flutter-toolkit', pathReady: false } : null, instruction: input.agents ? { target: input.location, paths: ['/app/AGENTS.md'], files: [{ file: 'AGENTS.md', path: '/app/AGENTS.md', state: 'missing', revision: 'r', preview: 'managed' }] } : null }),
+    'agent.setup.prepare': (input: { cli: boolean; agents: boolean; claude: boolean; location: string }) => ({ id: 'preview-1', workspaceId: 'app', packageName: '.', request: input, cli: input.cli ? { state: 'absent', version: null, expectedVersion: '1.9.0', commandPath: '/tmp/flutter-toolkit', pathReady: false } : null, instruction: input.agents ? { target: input.location, paths: ['/app/AGENTS.md'], files: [{ file: 'AGENTS.md', path: '/app/AGENTS.md', state: 'missing', revision: 'r', preview: 'managed' }] } : null }),
     'agent.setup.apply': () => ({ workspaceId: 'app', packageName: '.', cli: { message: 'installed', installed: true, state: 'installed' }, instructions: { applied: ['/app/AGENTS.md'], rejected: [], refreshRequired: [] } })
   })
   const ui = await mount(panel, { host })
@@ -484,7 +484,7 @@ test('Agent Integration shows absent, partial, complete and conflicting states',
   ] as const
   for (const [cli, agents, claude] of states) {
     const { host } = hostWith({
-      'agent.setup': { workspaceId: 'app', packageName: '.', cli: { state: cli === 'Not installed' ? 'absent' : cli === 'conflict' ? 'conflict' : 'installed', version: null, expectedVersion: '1.8.1', pathReady: cli === 'Installed', commandPath: '/tmp/flutter-toolkit', reason: null }, agents: { file: 'AGENTS.md', path: '/app/AGENTS.md', state: agents, revision: 'r', preview: null }, claude: { file: 'CLAUDE.md', path: '/app/CLAUDE.md', state: claude, revision: 'r', preview: null }, location: 'workspace', partial: cli !== 'Installed' || agents !== 'current' || claude !== 'current' }
+      'agent.setup': { workspaceId: 'app', packageName: '.', cli: { state: cli === 'Not installed' ? 'absent' : cli === 'conflict' ? 'conflict' : 'installed', version: null, expectedVersion: '1.9.0', pathReady: cli === 'Installed', commandPath: '/tmp/flutter-toolkit', reason: null }, agents: { file: 'AGENTS.md', path: '/app/AGENTS.md', state: agents, revision: 'r', preview: null }, claude: { file: 'CLAUDE.md', path: '/app/CLAUDE.md', state: claude, revision: 'r', preview: null }, location: 'workspace', partial: cli !== 'Installed' || agents !== 'current' || claude !== 'current' }
     })
     const ui = await mount(panel, { host })
     try {
@@ -498,6 +498,28 @@ test('Agent Integration shows absent, partial, complete and conflicting states',
       assert.deepEqual(ui.errors, [])
     } finally { ui.unmount() }
   }
+})
+
+test('auto selects Simplified Chinese for a zh-CN Orca locale', async () => {
+  const { host } = hostWith({})
+  const ui = await mount(panel, { host, locale: 'zh-CN' })
+  try {
+    await ui.emit('workspace.changed', { context })
+    assert.ok(ui.find({ type: 'Button', text: '运行' }))
+    assert.ok(ui.find({ type: 'Tabs', label: 'Flutter 区域' }))
+    assert.ok(ui.find({ type: 'Select', label: '设备' }))
+    assert.deepEqual(ui.errors, [])
+  } finally { ui.unmount() }
+})
+
+test('a forced Simplified Chinese setting overrides an English Orca locale', async () => {
+  const { host } = hostWith({}, { panelLanguage: 'zh-CN' })
+  const ui = await mount(panel, { host, locale: 'en-US' })
+  try {
+    await ui.emit('workspace.changed', { context })
+    assert.ok(ui.find({ type: 'Button', text: '运行' }))
+    assert.ok(ui.find({ type: 'Tabs', label: 'Flutter 区域' }))
+  } finally { ui.unmount() }
 })
 
 test('the panel language follows Orca unless the setting forces one', async () => {
@@ -626,6 +648,77 @@ test('a refused setting change restores the shown value and reports the error', 
     assert.ok(ui.find({ type: 'Text', text: 'Settings are locked' }))
     assert.equal(ui.find({ type: 'Switch', label: 'Format Dart on save' })?.props.checked, false)
     assert.equal(host.data().settings.formatOnSave, false)
+    assert.deepEqual(ui.errors, [])
+  } finally { ui.unmount() }
+})
+
+test('switching from English to Simplified Chinese redraws settings, navigation and actions', async () => {
+  const { host } = hostWith({}, { panelLanguage: 'en' })
+  const ui = await mount(panel, { host, locale: 'en-US' })
+  try {
+    await ui.emit('workspace.changed', { context })
+    await ui.press({ type: 'IconButton', label: 'Settings' })
+    await ui.select({ type: 'Select', label: 'Panel language' }, 'zh-CN')
+    await ui.settled()
+    assert.ok(ui.find({ type: 'Select', label: '面板语言' }))
+    assert.ok(ui.find({ type: 'IconButton', label: '返回标签页' }))
+    await ui.press({ type: 'IconButton', label: '返回标签页' })
+    assert.ok(ui.find({ type: 'Tabs', label: 'Flutter 区域' }))
+    assert.ok(ui.find({ type: 'Button', text: '运行' }))
+    assert.deepEqual(ui.errors, [])
+  } finally { ui.unmount() }
+})
+
+test('Simplified Chinese selection persists when the panel is reopened', async () => {
+  const { host } = hostWith({})
+  const first = await mount(panel, { host, locale: 'en-US' })
+  await first.emit('workspace.changed', { context })
+  await first.press({ type: 'IconButton', label: 'Settings' })
+  await first.select({ type: 'Select', label: 'Panel language' }, 'zh-CN')
+  await first.settled()
+  assert.equal(host.data().settings.panelLanguage, 'zh-CN')
+  first.unmount()
+  const second = await mount(panel, { host, locale: 'en-US' })
+  try {
+    await second.emit('workspace.changed', { context })
+    assert.ok(second.find({ type: 'Button', text: '运行' }))
+    assert.deepEqual(second.errors, [])
+  } finally { second.unmount() }
+})
+
+test('Simplified Chinese can switch back to Russian, English and auto', async () => {
+  const { host } = hostWith({}, { panelLanguage: 'zh-CN' })
+  const ui = await mount(panel, { host, locale: 'ru-RU' })
+  try {
+    await ui.emit('workspace.changed', { context })
+    await ui.press({ type: 'IconButton', label: '设置' })
+    await ui.select({ type: 'Select', label: '面板语言' }, 'ru')
+    await ui.settled()
+    assert.ok(ui.find({ type: 'Select', label: 'Язык панели' }))
+    assert.ok(ui.find({ type: 'Button', text: 'Запустить' }))
+    await ui.select({ type: 'Select', label: 'Язык панели' }, 'en')
+    await ui.settled()
+    assert.ok(ui.find({ type: 'Select', label: 'Panel language' }))
+    assert.ok(ui.find({ type: 'Button', text: 'Run' }))
+    await ui.select({ type: 'Select', label: 'Panel language' }, 'auto')
+    await ui.settled()
+    assert.ok(ui.find({ type: 'Select', label: 'Язык панели' }))
+    assert.ok(ui.find({ type: 'Button', text: 'Запустить' }))
+    assert.deepEqual(ui.errors, [])
+  } finally { ui.unmount() }
+})
+
+test('a refused Chinese language change restores the previous language', async () => {
+  const { host } = hostWith({}, { panelLanguage: 'en' })
+  host.respond('settings.set', () => { throw hostError('not_permitted', 'Settings are locked') })
+  const ui = await mount(panel, { host, locale: 'en-US' })
+  try {
+    await ui.emit('workspace.changed', { context })
+    await ui.press({ type: 'IconButton', label: 'Settings' })
+    await ui.select({ type: 'Select', label: 'Panel language' }, 'zh-CN')
+    await ui.settled()
+    assert.ok(ui.find({ type: 'Select', label: 'Panel language' }))
+    assert.ok(ui.find({ type: 'Text', text: 'Settings are locked' }))
     assert.deepEqual(ui.errors, [])
   } finally { ui.unmount() }
 })

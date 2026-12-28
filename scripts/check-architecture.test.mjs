@@ -20,6 +20,25 @@ function errors(files) {
   try { return checkArchitecture(root).join('\n') } finally { rmSync(root, { recursive: true, force: true }) }
 }
 
+test('accepts i18n entrypoint importing dictionary modules', () => {
+  const root = fixture({
+    'src/panel.tsx': "import { value } from './i18n.ts'\nexport const panel = value\n",
+    'src/i18n.ts': "import { RU } from './i18n/ru.ts'\nexport const value = RU.Run\n",
+    'src/i18n/ru.ts': 'export const RU = { Run: \'Run\' }\n',
+  })
+  try { assert.deepEqual(checkArchitecture(root), []) } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+test('rejects dictionary modules importing worker or infrastructure dependencies', () => {
+  const result = errors({
+    'src/i18n.ts': "export { RU } from './i18n/ru.ts'\n",
+    'src/i18n/ru.ts': "import { worker } from '../worker.ts'\nimport fs from 'node:fs'\nexport const RU = { value: worker + fs }\n",
+    'src/worker.ts': 'export const worker = 1\n',
+  })
+  assert.match(result, /panel-shared may not import worker/)
+  assert.match(result, /infrastructure import node:fs is not allowed in panel-shared/)
+})
+
 test('accepts production entrypoints, relative files, index modules, type imports, re-exports and dynamic imports', () => {
   const root = fixture({
     'main.ts': "import { createApplication } from './src/composition.ts'\nvoid createApplication\n",
