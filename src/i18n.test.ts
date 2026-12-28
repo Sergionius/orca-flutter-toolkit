@@ -15,7 +15,7 @@ test('every panel text has a complete translation dictionary and no extra keys',
 })
 
 test('dictionary files have no duplicate keys: a second entry would silently replace the first', () => {
-  for (const file of ['i18n/ru.ts']) {
+  for (const file of ['i18n/ru.ts', 'i18n/zh-CN.ts']) {
     const source = readFileSync(new URL(`./${file}`, import.meta.url), 'utf8')
     const keys = [...source.matchAll(/^  ('(?:[^'\\]|\\.)*'): /gm)].map((m) => m[1])
     assert.deepEqual(keys.filter((key, index) => keys.indexOf(key) !== index), [])
@@ -25,9 +25,25 @@ test('dictionary files have no duplicate keys: a second entry would silently rep
 test('the panel language follows Orca unless the setting forces one', () => {
   assert.equal(resolveLanguage('en-US', undefined), 'en')
   assert.equal(resolveLanguage('ru-RU', undefined), 'ru')
+  assert.equal(resolveLanguage('zh-CN', undefined), 'zh-CN')
+  assert.equal(resolveLanguage('zh-cn', 'auto'), 'zh-CN')
+  assert.equal(resolveLanguage('zh_CN', 'auto'), 'zh-CN')
+  assert.equal(resolveLanguage('zh-Hans', 'auto'), 'zh-CN')
+  assert.equal(resolveLanguage('zh-Hans-CN', 'auto'), 'zh-CN')
+  assert.equal(resolveLanguage('zh_Hans_SG', 'auto'), 'zh-CN')
+  assert.equal(resolveLanguage('ZH-hANS-cn', 'auto'), 'zh-CN')
+  assert.equal(resolveLanguage('zh-Hant', 'auto'), 'en')
+  assert.equal(resolveLanguage('zh-TW', 'auto'), 'en')
+  assert.equal(resolveLanguage('zh-HK', 'auto'), 'en')
+  assert.equal(resolveLanguage('zh', 'auto'), 'en')
   assert.equal(resolveLanguage('ru', 'en'), 'en')
   assert.equal(resolveLanguage('en-US', 'ru'), 'ru')
+  assert.equal(resolveLanguage('en-US', 'zh-CN'), 'zh-CN')
+  assert.equal(resolveLanguage('ru-RU', 'zh-CN'), 'zh-CN')
+  assert.equal(resolveLanguage('zh-CN', 'ru'), 'ru')
+  assert.equal(resolveLanguage('zh-CN', 'en'), 'en')
   assert.equal(resolveLanguage('de-DE', 'auto'), 'en')
+  assert.equal(resolveLanguage('zh-CN', 'klingon'), 'zh-CN')
   assert.equal(resolveLanguage('en-US', 'klingon'), 'en')
   assert.equal(resolveLanguage('ru-RU', true), 'ru')
 })
@@ -38,8 +54,21 @@ test('translation replaces placeholders and falls back to English for unknown te
   assert.equal(translate('{count} problems.', 'ru', { count: 3 }), 'Проблем: 3.')
   assert.equal(translate('{count} problems.', 'ru', {}), 'Проблем: {count}.')
   assert.equal(translate('Not in the dictionary', 'ru'), 'Not in the dictionary')
+  assert.equal(translate('Enable {platform} for this project', 'zh-CN', { platform: 'iOS' }), '为此项目启用 iOS')
+  assert.equal(translate('Building {target} · {mode}', 'zh-CN', { target: 'app', mode: 'debug' }), '正在构建 app · debug')
+  assert.equal(translate('{count} problems.', 'zh-CN', { count: 3 }), '3 个问题。')
+  assert.equal(translate('{count} problems.', 'zh-CN', {}), '{count} 个问题。')
   assert.equal(translate('Run', 'en'), 'Run')
+  assert.equal(translate('Not in the dictionary', 'zh-CN'), 'Not in the dictionary')
   for (const dictionary of Object.values(dictionaries)) {
     for (const value of Object.values(dictionary)) assert.ok(value.trim().length > 0)
+  }
+})
+
+test('dictionary placeholders match their English source text', () => {
+  const placeholders = (text: string) => [...text.matchAll(/\{([A-Za-z0-9_]+)\}/g)].map((match) => match[1]).sort()
+  const texts = panelTexts()
+  for (const dictionary of Object.values(dictionaries)) {
+    for (const text of texts) assert.deepEqual(placeholders(dictionary[text]), placeholders(text), text)
   }
 })

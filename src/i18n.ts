@@ -1,17 +1,21 @@
 // Panel strings. English is the source: translations are optional and fall back to it.
 // This module is the single entry point used by the panel and the log editor.
 import { RU } from './i18n/ru.ts'
+import { ZH_CN } from './i18n/zh-CN.ts'
 
-export type Language = 'en' | 'ru'
+export type Language = 'en' | 'ru' | 'zh-CN'
 export type NonEnglishLanguage = Exclude<Language, 'en'>
-export { RU }
+export { RU, ZH_CN }
 
 type Dictionary = Readonly<Record<string, string>>
-export const dictionaries: Readonly<Record<NonEnglishLanguage, Dictionary>> = { ru: RU }
+export const dictionaries: Readonly<Record<NonEnglishLanguage, Dictionary>> = { ru: RU, 'zh-CN': ZH_CN }
 
 export function resolveLanguage(locale: string, preference: unknown): Language {
-  if (preference === 'en' || preference === 'ru') return preference
-  return /^ru\b/i.test(locale ?? '') ? 'ru' : 'en'
+  if (preference === 'en' || preference === 'ru' || preference === 'zh-CN') return preference
+  const normalized = String(locale ?? '').replaceAll('_', '-').toLowerCase()
+  if (/^ru(?:-|$)/.test(normalized)) return 'ru'
+  if (/^zh-hans(?:-|$)/.test(normalized) || /^zh-cn(?:-|$)/.test(normalized)) return 'zh-CN'
+  return 'en'
 }
 
 /** `vars` replace `{name}` placeholders after translation. */
