@@ -183,7 +183,9 @@ Use **+** to add a profile or the pencil to edit, duplicate or remove one. **Sho
 
 ### Settings and shortcuts
 
-Open the gear in the Flutter header or use Orca’s plugin settings. The panel supports English and Russian.
+Open the gear in the Flutter header or use Orca’s plugin settings. The panel supports English, Russian and Simplified Chinese. Traditional Chinese is not supported.
+
+`panelLanguage` accepts `auto`, `en`, `ru` and `zh-CN`. In `auto`, the panel follows the Orca interface locale: Russian locales select Russian, Simplified Chinese locales such as `zh-CN` and `zh-Hans` select Simplified Chinese, and other locales use English. Choose `en`, `ru` or `zh-CN` to force a language regardless of the Orca locale. Changes apply immediately without restarting the plugin.
 
 | Setting | Default | Effect |
 | --- | --- | --- |
@@ -193,7 +195,7 @@ Open the gear in the Flutter header or use Orca’s plugin settings. The panel s
 | `formatOnSave` | off | Run `dart format` before an explicit save. |
 | `sdkMode` | auto | `auto` follows the FVM pin; `fvm` forces FVM; `flutter` uses the SDK directly. |
 | `flutterSdkPath` | empty | SDK root containing `bin/flutter`, not the executable. Ignored in FVM mode. |
-| `panelLanguage` | auto | Follow Orca’s interface language or force `en` or `ru`. |
+| `panelLanguage` | auto | Follow the Orca interface language or force `en`, `ru` or `zh-CN`; changes apply immediately without restarting the plugin. |
 
 Type `Flutter` in the command palette. Use **Cmd** on macOS and **Ctrl** elsewhere with **Shift** and one of these keys: **X** Run, **L** Hot Reload, **K** Hot Restart, **S** Doctor, **U** Run Tests, **P** Create Project.
 

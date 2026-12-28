@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.9.0
+
+- Added Simplified Chinese to the Flutter panel and log editor. Select 简体中文 in Settings or follow Orca’s `zh-CN` or `zh-Hans` locale automatically.
+- Fixed translation fallback for text and placeholders matching inherited JavaScript properties.
+
 ## 1.8.1
 
 - **Smart auto-refresh** now applies one Hot Reload or Hot Restart after a terminal agent finishes without an outcome or reports an unconfirmed, interrupted or superseded turn. Hot Restart can reset app state and may apply unfinished changes. Explicit cancellation and failure still skip refresh.
