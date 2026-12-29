@@ -398,5 +398,15 @@ export const RU: Record<string, string> = {
   'Working': 'Работает',
   'Blocked': 'Заблокирован',
   'Waiting': 'Ожидает ответа',
-  'Done': 'Завершил'
+  'Done': 'Завершил',
+  'Workspace': 'Workspace',
+  'Recipient': 'Получатель',
+  'Send to Agent': 'Отправить агенту',
+  'Confirm Send': 'Подтвердить отправку',
+  'Sending…': 'Отправка…',
+  'Review the message and press Send to Agent again to confirm.': 'Проверьте сообщение и нажмите «Отправить агенту» ещё раз для подтверждения.',
+  'Feedback accepted by the terminal.': 'Терминал принял задание.',
+  'Feedback could not be sent.': 'Не удалось отправить задание.',
+  'Select an available AI agent and add at least one annotation.': 'Выберите доступного AI-агента и добавьте хотя бы одну аннотацию.',
+  'The selected AI agent is no longer available.': 'Выбранный AI-агент больше недоступен.'
 }

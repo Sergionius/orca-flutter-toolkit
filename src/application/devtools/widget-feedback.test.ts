@@ -6,6 +6,7 @@ function adapter(list: () => Promise<any>) {
   let listener: ((workspaceId: string | null) => void) | null = null
   return {
     list,
+    send: async () => ({ accepted: true }),
     subscribe(value: (workspaceId: string | null) => void) { listener = value; return () => { listener = null } },
     dispose() {},
     refresh(workspaceId: string | null) { listener?.(workspaceId) }

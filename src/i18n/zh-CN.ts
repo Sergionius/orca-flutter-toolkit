@@ -398,5 +398,15 @@ export const ZH_CN: Record<string, string> = {
   'Working': '工作中',
   'Blocked': '已阻止',
   'Waiting': '等待回复',
-  'Done': '已完成'
+  'Done': '已完成',
+  'Workspace': '工作区',
+  'Recipient': '接收者',
+  'Send to Agent': '发送给代理',
+  'Confirm Send': '确认发送',
+  'Sending…': '发送中…',
+  'Review the message and press Send to Agent again to confirm.': '请检查消息，再次点击“发送给代理”以确认。',
+  'Feedback accepted by the terminal.': '终端已接受任务。',
+  'Feedback could not be sent.': '无法发送任务。',
+  'Select an available AI agent and add at least one annotation.': '请选择可用的 AI 代理并至少添加一条批注。',
+  'The selected AI agent is no longer available.': '所选 AI 代理已不可用。'
 }

@@ -5,6 +5,8 @@ export const widgetFeedback = atom<WidgetFeedbackSnapshot | null>(null)
 export const widgetFeedbackMessage = atom<string | null>(null)
 export const widgetFeedbackAgents = atom<WidgetFeedbackAgentsSnapshot | null>(null)
 export const widgetFeedbackAgentId = atom<string | null>(null)
+export const widgetFeedbackSending = atom<boolean>(false)
+export const widgetFeedbackSendArmed = atom<boolean>(false)
 
 export function ensureWidgetFeedback(context: WidgetFeedbackContext): WidgetFeedbackSnapshot {
   const current = read(widgetFeedback)
@@ -14,4 +16,4 @@ export function ensureWidgetFeedback(context: WidgetFeedbackContext): WidgetFeed
   }
   return current
 }
-export function resetWidgetFeedback(): void { set(widgetFeedback, null); set(widgetFeedbackMessage, null); set(widgetFeedbackAgents, null); set(widgetFeedbackAgentId, null) }
+export function resetWidgetFeedback(): void { set(widgetFeedback, null); set(widgetFeedbackMessage, null); set(widgetFeedbackAgents, null); set(widgetFeedbackAgentId, null); set(widgetFeedbackSending, false); set(widgetFeedbackSendArmed, false) }

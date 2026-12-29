@@ -13,6 +13,7 @@ function host(apiMinor: number, agents: unknown[], contexts: (string | undefined
       call: async (method: string, input: unknown) => {
         calls.push({ method, input })
         if (method === 'workspace.readContext') return { workspaceId: contexts[Math.min(contextIndex++, contexts.length - 1)] }
+        if (method === 'terminal.sendText') return { accepted: true }
         return { agents }
       }
     },
@@ -44,6 +45,15 @@ test('legacy host verifies focus before and after the focused-workspace list', a
   assert.equal(result.workspaceVerified, true)
   assert.deepEqual(fixture.calls.map((call) => call.method), ['workspace.readContext', 'agents.list', 'workspace.readContext'])
   assert.deepEqual(fixture.calls[1].input, {})
+})
+
+test('revalidates the selected session immediately before sending one intact Markdown message', async () => {
+  const fixture = host(10, [{ terminalId: 'pi-terminal', title: 'Pi', agent: 'pi', state: 'done', stateStartedAt: 1, sessionId: 's1' }])
+  const adapter = createFeedbackAgentsAdapter(fixture.orca)
+  const result = await adapter.send('workspace', 'pi-terminal:s1', '## Flutter UI Feedback\\n\\nRequest:\\nline one\\nline two')
+  assert.deepEqual(result, { accepted: true })
+  assert.deepEqual(fixture.calls.map((call) => call.method), ['agents.list', 'terminal.sendText'])
+  assert.deepEqual(fixture.calls[1].input, { terminalId: 'pi-terminal', text: '## Flutter UI Feedback\\n\\nRequest:\\nline one\\nline two', enter: true })
 })
 
 test('legacy host rejects a focus change and emits workspace updates', async () => {

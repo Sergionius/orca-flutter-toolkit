@@ -73,6 +73,7 @@ function mapAgents(records: AgentRecord[]): AdapterAgent[] {
 
 export type FeedbackAgentsAdapter = {
   list(workspaceId: string): Promise<{ agents: AdapterAgent[]; workspaceVerified: boolean }>
+  send(workspaceId: string, agentId: string, text: string): Promise<{ accepted: boolean }>
   subscribe(listener: (workspaceId: string | null) => void): () => void
   dispose(): void
 }
@@ -101,8 +102,18 @@ export function createFeedbackAgentsAdapter(orca: OrcaAPI): FeedbackAgentsAdapte
     return { agents: mapAgents(result.agents), workspaceVerified: verified }
   }
 
+  const send = async (workspaceId: string, agentId: string, text: string) => {
+    const result = await list(workspaceId)
+    if (!result.workspaceVerified) throw new Error('Agent workspace could not be verified.')
+    const agent = result.agents.find((item) => item.id === agentId)
+    if (!agent || !agent.canSend) throw new Error('The selected AI agent is no longer available.')
+    const response = await orca.host.call('terminal.sendText', { terminalId: agent.terminalId, text, enter: true }) as { accepted?: unknown }
+    return { accepted: response?.accepted === true }
+  }
+
   return {
     list,
+    send,
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener) },
     dispose() { for (const subscription of subscriptions) subscription.dispose(); listeners.clear() }
   }

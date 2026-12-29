@@ -26,6 +26,9 @@ export type WidgetFeedbackSnapshot = {
 export type WidgetFeedbackCopyInput = WidgetFeedbackContext & {
   annotations: WidgetFeedbackAnnotation[]
 }
+export type WidgetFeedbackSendInput = WidgetFeedbackCopyInput & {
+  agentId: string
+}
 
 export type WidgetFeedbackAgentState = 'working' | 'blocked' | 'waiting' | 'done'
 export type WidgetFeedbackAgent = {

@@ -42,11 +42,12 @@ const widgetFeedbackAgentSnapshot = (value: unknown): boolean => {
   if (!record(value) || (typeof value.workspaceId !== 'string' && value.workspaceId !== null) || !Number.isInteger(value.generation) || !['ready', 'unavailable'].includes(String(value.status)) || (value.error !== null && typeof value.error !== 'string') || !Array.isArray(value.agents) || value.agents.length > 50) return false
   return value.agents.every((agent: unknown) => record(agent) && typeof agent.id === 'string' && agent.id.length > 0 && agent.id.length <= 512 && typeof agent.label === 'string' && agent.label.length > 0 && agent.label.length <= 200 && ['Pi', 'Codex', 'Claude Code'].includes(String(agent.agent)) && ['working', 'blocked', 'waiting', 'done'].includes(String(agent.state)) && (agent.sessionId === null || typeof agent.sessionId === 'string') && typeof agent.canSend === 'boolean')
 }
-const widgetFeedbackCopy = (value: unknown): boolean => {
-  if (!record(value) || !widgetPickerContext(value)) return false
+const widgetFeedbackAnnotations = (value: RecordInput): boolean => {
   if (!Array.isArray(value.annotations) || value.annotations.length < 1 || value.annotations.length > MAX_FEEDBACK_ANNOTATIONS) return false
-  return value.annotations.every((item: unknown) => record(item) && typeof item.id === 'string' && ['change', 'question'].includes(String(item.intent)) && typeof item.widgetName === 'string' && item.widgetName.length <= 200 && Array.isArray(item.widgetPath) && item.widgetPath.length <= 100 && item.widgetPath.every((part) => typeof part === 'string' && part.length <= 200) && typeof item.comment === 'string' && item.comment.length > 0 && item.comment.length <= MAX_FEEDBACK_COMMENT_LENGTH && (item.source === null || widgetSource(item.source)))
+  return value.annotations.every((item: unknown) => record(item) && typeof item.id === 'string' && item.id.length > 0 && item.id.length <= 512 && ['change', 'question'].includes(String(item.intent)) && typeof item.widgetName === 'string' && item.widgetName.length <= 200 && Array.isArray(item.widgetPath) && item.widgetPath.length <= 100 && item.widgetPath.every((part) => typeof part === 'string' && part.length <= 200) && typeof item.comment === 'string' && item.comment.length > 0 && item.comment.length <= MAX_FEEDBACK_COMMENT_LENGTH && (item.source === null || widgetSource(item.source)))
 }
+const widgetFeedbackCopy = (value: unknown): boolean => record(value) && widgetPickerContext(value) && widgetFeedbackAnnotations(value)
+const widgetFeedbackSend = (value: unknown): boolean => record(value) && widgetPickerContext(value) && typeof value.agentId === 'string' && value.agentId.length > 0 && value.agentId.length <= 512 && widgetFeedbackAnnotations(value)
 const widgetPickerSnapshot = (value: unknown): boolean => {
   if (!record(value) || !['idle', 'connecting', 'waiting', 'loading', 'selected', 'error'].includes(String(value.status)) || !Number.isInteger(value.generation) || (value.context !== null && !widgetPickerContext(value.context)) || (value.error !== null && typeof value.error !== 'string')) return false
   if (value.widget === null) return true
@@ -99,6 +100,7 @@ const inputChecks: Record<CommandName, (value: unknown) => boolean> = {
   'flutter.widgetPicker.cancel': widgetPickerContext,
   'flutter.widgetPicker.state': widgetPickerContext,
   'flutter.widgetFeedback.copy': widgetFeedbackCopy,
+  'flutter.widgetFeedback.send': widgetFeedbackSend,
   'flutter.widgetFeedback.agents': widgetFeedbackAgents,
   'flutter.startLogStream': (v) => record(v) && optionalString(v.workspaceId) && optionalString(v.id),
   'flutter.stopLogStream': (v) => record(v) && optionalString(v.workspaceId),

@@ -3,7 +3,10 @@ export const MAX_COMMENT_LENGTH = 4000
 export const MAX_MARKDOWN_LENGTH = 100_000
 
 function clean(value: string, limit: number): string {
-  return value.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, limit)
+  return value
+    .replace(/\u001b(?:\[[0-?]*[ -/]*[@-~]|\][^\u0007]*(?:\u0007|\u001b\\))/g, '')
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '')
+    .trim().slice(0, limit)
 }
 function escapeMarkdown(value: string): string {
   return value.replace(/([\\`*_[\]{}])/g, '\\$1').replace(/^([#>+-])/gm, '\\$1')

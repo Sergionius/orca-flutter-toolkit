@@ -3,6 +3,7 @@ import type { WidgetFeedbackAgent, WidgetFeedbackAgentsSnapshot } from '../../co
 type InternalAgent = WidgetFeedbackAgent & { terminalId: string }
 type FeedbackAgentsPort = {
   list(workspaceId: string): Promise<{ agents: InternalAgent[]; workspaceVerified: boolean }>
+  send(workspaceId: string, agentId: string, text: string): Promise<{ accepted: boolean }>
   subscribe(listener: (workspaceId: string | null) => void): () => void
   dispose(): void
 }
@@ -14,6 +15,7 @@ function errorMessage(error: unknown): string {
 
 export type WidgetFeedbackAgentsService = {
   list(workspaceId: string): Promise<WidgetFeedbackAgentsSnapshot>
+  send(workspaceId: string, agentId: string, text: string): Promise<{ accepted: boolean }>
   snapshot(workspaceId: string | null): WidgetFeedbackAgentsSnapshot
   subscribe(listener: (snapshot: WidgetFeedbackAgentsSnapshot) => void): () => void
   dispose(): void
@@ -53,6 +55,14 @@ export function createWidgetFeedbackAgents(options: Options): WidgetFeedbackAgen
     }
   }
 
+  const send = async (workspaceId: string, agentId: string, text: string) => {
+    if (options.currentWorkspace() !== workspaceId) throw new Error('Workspace changed. Try again.')
+    const result = await options.adapter.send(workspaceId, agentId, text)
+    if (!result.accepted) throw new Error('The terminal did not accept the feedback.')
+    if (options.currentWorkspace() !== workspaceId) throw new Error('Workspace changed. Try again.')
+    return result
+  }
+
   const unsubscribe = options.adapter.subscribe((workspaceId) => {
     const currentWorkspace = options.currentWorkspace()
     if (!currentWorkspace || workspaceId !== null && workspaceId !== currentWorkspace) return
@@ -61,6 +71,7 @@ export function createWidgetFeedbackAgents(options: Options): WidgetFeedbackAgen
 
   return {
     list,
+    send,
     snapshot(workspaceId) { return current.workspaceId === workspaceId ? current : empty(workspaceId, generation) },
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener) },
     dispose() { request += 1; unsubscribe(); options.adapter.dispose(); listeners.clear() }

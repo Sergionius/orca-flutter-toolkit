@@ -2,7 +2,7 @@ import { read, set } from 'orca'
 import type { WidgetPickerSnapshot } from '../../../contracts/devtools.ts'
 import type { WidgetFeedbackAgent, WidgetFeedbackAnnotation, WidgetFeedbackContext, WidgetFeedbackIntent } from '../../../contracts/widget-feedback.ts'
 import { MAX_ANNOTATIONS, MAX_COMMENT_LENGTH, formatWidgetFeedbackMarkdown, validateComment } from '../../../domain/devtools/widget-feedback.ts'
-import { widgetFeedback, widgetFeedbackAgentId, widgetFeedbackAgents, widgetFeedbackMessage, ensureWidgetFeedback } from '../state/widget-feedback.ts'
+import { widgetFeedback, widgetFeedbackAgentId, widgetFeedbackAgents, widgetFeedbackMessage, widgetFeedbackSending, widgetFeedbackSendArmed, ensureWidgetFeedback } from '../state/widget-feedback.ts'
 
 type Rpc = { request(name: string, input: unknown, options?: { timeoutMs?: number }): Promise<any> }
 function contextOf(workspaceId: () => string | null, packageName: () => string | null, runId: () => string | null): WidgetFeedbackContext | null {
@@ -45,7 +45,26 @@ export function createWidgetFeedbackActions(rpc: Rpc, workspaceId: () => string 
     }),
     selectAgent: (id: string | null) => {
       const found = read(widgetFeedbackAgents)?.agents.find((agent) => agent.id === id)
-      set(widgetFeedbackAgentId, found ? id : null)
+      set(widgetFeedbackAgentId, found ? id : null); set(widgetFeedbackSendArmed, false)
+    },
+    send: async () => {
+      const ctx = context(); const state = ctx ? ensureWidgetFeedback(ctx) : null; const agentId = read(widgetFeedbackAgentId)
+      if (!ctx || !state?.annotations.length || !agentId) { set(widgetFeedbackMessage, 'Select an available AI agent and add at least one annotation.'); return }
+      const agent = read(widgetFeedbackAgents)?.agents.find((item) => item.id === agentId)
+      if (!agent?.canSend) { set(widgetFeedbackMessage, 'The selected AI agent is no longer available.'); set(widgetFeedbackAgentId, null); return }
+      if (!read(widgetFeedbackSendArmed)) { set(widgetFeedbackSendArmed, true); set(widgetFeedbackMessage, 'Review the message and press Send to Agent again to confirm.'); return }
+      if (read(widgetFeedbackSending)) return
+      const annotations = state.annotations.slice(); set(widgetFeedbackSending, true); set(widgetFeedbackSendArmed, false)
+      try {
+        await rpc.request('flutter.widgetFeedback.send', { ...ctx, agentId, annotations }, { timeoutMs: 30000 })
+        const current = read(widgetFeedback)
+        if (current?.context?.workspaceId === ctx.workspaceId && current.context.runId === ctx.runId) {
+          const sent = new Map(annotations.map((item) => [item.id, JSON.stringify(item)]))
+          set(widgetFeedback, { ...current, annotations: current.annotations.filter((item) => sent.get(item.id) !== JSON.stringify(item)) })
+        }
+        set(widgetFeedbackMessage, 'Feedback accepted by the terminal.')
+      } catch (error) { set(widgetFeedbackMessage, error instanceof Error ? error.message : 'Feedback could not be sent.') }
+      finally { set(widgetFeedbackSending, false) }
     },
     copy: async () => {
       const ctx = context(); const state = ctx ? ensureWidgetFeedback(ctx) : null; if (!ctx || !state?.annotations.length) { set(widgetFeedbackMessage, 'Add at least one annotation before copying.'); return }

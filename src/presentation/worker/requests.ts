@@ -59,6 +59,11 @@ export function registerWorkerRequests(
   panelHandle('flutter.widgetPicker.cancel', (input) => session.cancelWidgetPicker(input))
   panelHandle('flutter.widgetPicker.state', (input) => session.widgetPickerState(input))
   panelHandle('flutter.widgetFeedback.copy', async (input) => { await session.copyWidgetFeedback(input); return { message: 'Feedback copied.' } })
+  panelHandle('flutter.widgetFeedback.send', async (input) => {
+    const result = await session.sendWidgetFeedback(input)
+    if (!result.accepted) throw new Error('The terminal did not accept the feedback.')
+    return { message: 'Feedback accepted by the terminal.' }
+  })
   panelHandle('flutter.widgetFeedback.agents', (input) => session.widgetFeedbackAgents(input.workspaceId))
   panelHandle('flutter.startLogStream', (input) => session.startLogStream(input))
   panelHandle('flutter.stopLogStream', (input) => session.stopLogStream(input?.workspaceId))
