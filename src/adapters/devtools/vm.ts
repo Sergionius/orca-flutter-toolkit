@@ -23,57 +23,154 @@ export function vmWsUrl(uri: string): string | null {
   }
 }
 
+export const VM_STREAMS = ['Debug', 'ToolEvent', 'Isolate', 'Extension'] as const
+export type VmStream = typeof VM_STREAMS[number]
+
+export type VmEvent = {
+  streamId: string
+  eventKind: string
+  eventData: unknown
+}
+
+export type VmCallOptions = {
+  signal?: AbortSignal
+  timeout?: number
+}
+
+export type VmListenOptions = {
+  optional?: boolean
+}
+
 export type VmClient = {
-  call: (method: string, params?: Record<string, unknown>) => Promise<unknown>
+  call: (method: string, params?: Record<string, unknown>, options?: VmCallOptions) => Promise<unknown>
+  listen: (streamId: string, handler: (event: VmEvent) => void, options?: VmListenOptions) => Promise<() => void>
   close: () => void
 }
 
-type PendingEntry = { resolve: (value: unknown) => void; reject: (error: Error) => void }
+type PendingEntry = { resolve: (value: unknown) => void; reject: (error: Error) => void; timer?: ReturnType<typeof setTimeout>; abort?: () => void }
 
-// One short connection per call: nothing to keep alive and nothing to clean up after a hot restart.
+const vmError = (message: unknown, fallback: string): Error => {
+  const text = typeof message === 'string' && message ? message : fallback
+  // VM errors can echo request parameters. Never let a service URI or its token reach the panel.
+  const safe = text.replace(/\b(?:https?|wss?):\/\/\S+/gi, '[redacted]').slice(0, 300)
+  return new Error(safe)
+}
+
+// One connection can serve commands and VM Service notifications for the whole selection mode.
 export function createVmClient(uri: string): Promise<VmClient> {
   const url = vmWsUrl(uri)
   if (!url) return Promise.reject(new Error('No VM service. Run the app first.'))
   return new Promise((resolve, reject) => {
     const socket = new WebSocket(url)
     let next = 1
+    let settled = false
+    let closed = false
     const pending = new Map<number, PendingEntry>()
-    socket.addEventListener('error', () => reject(new Error('Could not connect to the VM service.')))
-    // A call in flight when the socket drops would otherwise wait for the panel's timeout.
-    socket.addEventListener('close', () => {
-      for (const { reject: fail } of pending.values()) fail(new Error('VM service connection closed'))
+    const listeners = new Map<string, Set<(event: VmEvent) => void>>()
+    const listening = new Set<string>()
+
+    const failPending = (error: Error) => {
+      for (const entry of pending.values()) {
+        if (entry.timer) clearTimeout(entry.timer)
+        entry.abort?.()
+        entry.reject(error)
+      }
       pending.clear()
+    }
+    const failConnection = (error: Error) => {
+      if (!settled) { settled = true; reject(error) }
+      if (!closed) { closed = true; failPending(error) }
+    }
+
+    socket.addEventListener('error', () => failConnection(new Error('Could not connect to the VM service.')))
+    socket.addEventListener('close', () => {
+      closed = true
+      failPending(new Error('VM service connection closed'))
+      listeners.clear()
+      listening.clear()
+      if (!settled) { settled = true; reject(new Error('Could not connect to the VM service.')) }
     })
     socket.addEventListener('message', (event) => {
       let message: Record<string, unknown>
-      try {
-        message = JSON.parse(String((event as MessageEvent).data)) as Record<string, unknown>
-      } catch {
+      try { message = JSON.parse(String((event as MessageEvent).data)) as Record<string, unknown> } catch { return }
+      if (message.method === 'streamNotify') {
+        const params = message.params as Record<string, unknown> | undefined
+        const streamId = typeof params?.streamId === 'string' ? params.streamId : ''
+        const eventKind = typeof params?.eventKind === 'string' ? params.eventKind : ''
+        for (const handler of listeners.get(streamId) ?? []) {
+          try { handler({ streamId, eventKind, eventData: params?.eventData }) } catch { /* listener failures do not break the socket */ }
+        }
         return
       }
-      const entry = pending.get(message.id as number)
+      if (typeof message.id !== 'number') return
+      const entry = pending.get(message.id)
       if (!entry) return
-      pending.delete(message.id as number)
+      pending.delete(message.id)
+      if (entry.timer) clearTimeout(entry.timer)
+      entry.abort?.()
       const error = message.error as Record<string, unknown> | undefined
-      if (error) entry.reject(new Error((error.message as string | undefined) ?? 'VM service error'))
+      if (error) entry.reject(vmError(error.message, 'VM service error'))
       else entry.resolve(message.result)
     })
-    socket.addEventListener('open', () =>
-      resolve({
-        call: (method: string, params: Record<string, unknown> = {}) =>
-          new Promise<unknown>((ok, fail) => {
-            const id = next++
-            pending.set(id, { resolve: ok, reject: fail })
-            socket.send(JSON.stringify({ jsonrpc: '2.0', id, method, params }))
-          }),
-        close: () => socket.close()
-      })
-    )
+
+    socket.addEventListener('open', () => {
+      if (settled || closed) return
+      settled = true
+      const call = (method: string, params: Record<string, unknown> = {}, options: VmCallOptions = {}) =>
+        new Promise<unknown>((ok, fail) => {
+          if (closed || socket.readyState !== WebSocket.OPEN) { fail(new Error('VM service connection closed')); return }
+          const id = next++
+          const entry: PendingEntry = { resolve: ok, reject: fail }
+          const finish = (error: Error) => {
+            if (!pending.delete(id)) return
+            if (entry.timer) clearTimeout(entry.timer)
+            entry.abort?.()
+            fail(error)
+          }
+          if (options.timeout !== undefined) entry.timer = setTimeout(() => finish(new Error('VM service request timed out')), options.timeout)
+          if (options.signal) {
+            const abort = () => finish(new Error('VM service request cancelled'))
+            if (options.signal.aborted) { abort(); return }
+            options.signal.addEventListener('abort', abort, { once: true })
+            entry.abort = () => options.signal?.removeEventListener('abort', abort)
+          }
+          pending.set(id, entry)
+          try { socket.send(JSON.stringify({ jsonrpc: '2.0', id, method, params })) } catch (error) { finish(vmError((error as Error).message, 'Could not send VM service request')) }
+        })
+      const listen = async (streamId: string, handler: (event: VmEvent) => void, options: VmListenOptions = {}) => {
+        let handlers = listeners.get(streamId)
+        if (!handlers) { handlers = new Set(); listeners.set(streamId, handlers) }
+        handlers.add(handler)
+        if (!listening.has(streamId)) {
+          try {
+            await call('streamListen', { streamId })
+            listening.add(streamId)
+          } catch (error) {
+            handlers.delete(handler)
+            if (!handlers.size) listeners.delete(streamId)
+            if (options.optional) return () => {}
+            throw error
+          }
+        }
+        let active = true
+        return () => {
+          if (!active) return
+          active = false
+          const current = listeners.get(streamId)
+          current?.delete(handler)
+          if (!current?.size) {
+            listeners.delete(streamId)
+            if (listening.delete(streamId)) void call('streamCancel', { streamId }).catch(() => {})
+          }
+        }
+      }
+      resolve({ call, listen, close: () => { if (!closed) { closed = true; failPending(new Error('VM service connection closed')); socket.close() } } })
+    })
   })
 }
 
 // The isolate that registered the extension (the UI isolate of a Flutter app).
-async function isolateFor(client: VmClient, method: string): Promise<string> {
+export async function isolateFor(client: VmClient, method: string): Promise<string> {
   const vm = (await client.call('getVM')) as { isolates?: Array<{ id: string }> } | undefined
   for (const { id } of vm?.isolates ?? []) {
     const isolate = (await client.call('getIsolate', { isolateId: id })) as { extensionRPCs?: string[] } | undefined
