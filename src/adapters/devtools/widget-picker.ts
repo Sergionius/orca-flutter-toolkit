@@ -1,0 +1,275 @@
+import { createVmClient, isolateFor, type VmClient, type VmEvent } from './vm.ts'
+import { parseTreeJson, sourceOf, widgetName, type WidgetSource } from './widgets.ts'
+import type { SelectedWidget, WidgetParentCandidate, WidgetSourcePosition } from '../../contracts/devtools.ts'
+
+export const INSPECTOR_SHOW = 'ext.flutter.inspector.show'
+export const SELECTED_SUMMARY = 'ext.flutter.inspector.getSelectedSummaryWidget'
+export const SELECTED_WIDGET = 'ext.flutter.inspector.getSelectedWidget'
+export const PARENT_CHAIN = 'ext.flutter.inspector.getParentChain'
+export const DISPOSE_GROUP = 'ext.flutter.inspector.disposeGroup'
+
+export const MAX_PARENT_DEPTH = 32
+export const MAX_PARENT_CANDIDATES = 32
+export const MAX_RESULT_BYTES = 16_000
+
+const MAX_EVENT_KEY = 500
+
+type AnyRecord = Record<string, unknown>
+type InspectorNode = AnyRecord & { valueId?: string }
+type InternalSelection = {
+  node: InspectorNode
+  valueId: string | null
+  parents: InspectorNode[]
+}
+
+const isRecord = (value: unknown): value is AnyRecord => value !== null && typeof value === 'object' && !Array.isArray(value)
+
+const unwrap = (raw: unknown): unknown => {
+  if (typeof raw === 'string') {
+    try { return unwrap(JSON.parse(raw)) } catch { return null }
+  }
+  if (isRecord(raw) && 'result' in raw && !raw.creationLocation && !raw.description && !raw.type) return unwrap(raw.result)
+  return parseTreeJson(raw) ?? raw
+}
+
+const source = (node: unknown): WidgetSource | null => isRecord(node) ? sourceOf(node.creationLocation) : null
+const valueIdOf = (node: unknown): string | null => {
+  if (!isRecord(node)) return null
+  for (const key of ['valueId', 'objectId', 'id']) {
+    const value = node[key]
+    if (typeof value === 'string' && value && value.length <= 300) return value
+  }
+  return null
+}
+
+const asNode = (value: unknown): InspectorNode | null => isRecord(value) ? value as InspectorNode : null
+
+function findNodeWithSource(value: unknown, depth = 0): InspectorNode | null {
+  if (depth > 8 || !isRecord(value)) return null
+  if (source(value)) return value as InspectorNode
+  for (const child of Object.values(value)) {
+    if (Array.isArray(child)) {
+      for (const item of child) {
+        const found = findNodeWithSource(item, depth + 1)
+        if (found) return found
+      }
+    } else {
+      const found = findNodeWithSource(child, depth + 1)
+      if (found) return found
+    }
+  }
+  return null
+}
+
+const toSafeSource = (value: WidgetSource | null): WidgetSourcePosition | null => value ? {
+  file: value.file.slice(0, 400),
+  line: value.line,
+  column: value.column
+} : null
+
+const candidateOf = (node: InspectorNode): WidgetParentCandidate => ({
+  name: widgetName(node),
+  source: toSafeSource(source(node))
+})
+
+export function normalizeParentChain(raw: unknown): WidgetParentCandidate[] {
+  const value = unwrap(raw)
+  const candidates: InspectorNode[] = []
+  const visit = (item: unknown, depth: number) => {
+    if (depth > MAX_PARENT_DEPTH || candidates.length >= MAX_PARENT_CANDIDATES) return
+    if (Array.isArray(item)) {
+      for (const child of item) visit(child, depth + 1)
+      return
+    }
+    if (!isRecord(item)) return
+    const node = asNode(item)
+    if (node && (node.creationLocation || node.description || node.type || node.widgetRuntimeType || node.valueId)) {
+      candidates.push(node)
+      return
+    }
+    for (const key of ['parents', 'parentChain', 'children', 'elements', 'result', 'value', 'element', 'parent']) visit(item[key], depth + 1)
+  }
+  if (isRecord(value)) {
+    for (const key of ['parents', 'parentChain', 'children', 'elements', 'result', 'value', 'element', 'parent']) visit(value[key], 0)
+    if (!candidates.length) visit(value, 0)
+  } else visit(value, 0)
+
+  const unique: WidgetParentCandidate[] = []
+  const seen = new Set<string>()
+  for (const node of candidates) {
+    const candidate = candidateOf(node)
+    const key = `${candidate.name}|${candidate.source?.file ?? ''}|${candidate.source?.line ?? ''}|${candidate.source?.column ?? ''}`
+    if (!seen.has(key)) {
+      seen.add(key)
+      unique.push(candidate)
+    }
+  }
+  return unique.slice(0, MAX_PARENT_CANDIDATES)
+}
+
+export function normalizeSelectedWidget(summary: unknown, detail?: unknown, parents?: unknown): SelectedWidget | null {
+  const summaryNode = asNode(unwrap(summary))
+  const detailNode = asNode(unwrap(detail))
+  const preferred = source(summaryNode) ? summaryNode : source(detailNode) ? detailNode : findNodeWithSource(detailNode) ?? findNodeWithSource(summaryNode) ?? detailNode ?? summaryNode
+  if (!preferred) return null
+  const normalizedParents = normalizeParentChain(parents)
+  const result: SelectedWidget = {
+    name: widgetName(preferred),
+    source: toSafeSource(source(preferred) ?? source(summaryNode) ?? source(detailNode)),
+    parents: normalizedParents
+  }
+  return JSON.stringify(result).length <= MAX_RESULT_BYTES ? result : {
+    ...result,
+    name: result.name.slice(0, 80),
+    parents: result.parents.slice(0, 8).map((item) => ({ ...item, name: item.name.slice(0, 80) }))
+  }
+}
+
+export function navigationSource(eventData: unknown): WidgetSourcePosition | null {
+  if (!isRecord(eventData)) return null
+  const candidates = [eventData, eventData.data, eventData.position, eventData.location]
+  for (const candidate of candidates) {
+    if (!isRecord(candidate)) continue
+    const file = candidate.uri ?? candidate.file ?? candidate.path
+    const position = sourceOf({ file, line: candidate.line, column: candidate.column })
+    if (position) return toSafeSource(position)
+  }
+  return null
+}
+
+export type WidgetPickerOptions = {
+  connect?: (uri: string) => Promise<VmClient>
+  onSelected?: (widget: SelectedWidget) => void
+}
+
+export class WidgetPickerAdapter {
+  private client: VmClient | null = null
+  private isolate: string | null = null
+  private unlisten: Array<() => void> = []
+  private generation = 0
+  private active = false
+  private lastEvent = ''
+  private lastRequestAt = 0
+  private navigation: WidgetSourcePosition | null = null
+  private readonly connect: (uri: string) => Promise<VmClient>
+  private readonly onSelected?: (widget: SelectedWidget) => void
+
+  constructor(options: WidgetPickerOptions = {}) {
+    this.connect = options.connect ?? createVmClient
+    this.onSelected = options.onSelected
+  }
+
+  async start(uri: string): Promise<void> {
+    await this.cancel(false)
+    const client = await this.connect(uri)
+    this.client = client
+    try {
+      const isolate = await isolateFor(client, INSPECTOR_SHOW)
+      const vmIsolate = await client.call('getIsolate', { isolateId: isolate }) as AnyRecord | undefined
+      const extensions = Array.isArray(vmIsolate?.extensionRPCs) ? vmIsolate.extensionRPCs : []
+      if (!extensions.includes(INSPECTOR_SHOW) || !extensions.includes(SELECTED_SUMMARY) || !extensions.includes(SELECTED_WIDGET)) {
+        throw new Error('Flutter Inspector widget selection is not available in this app.')
+      }
+      this.isolate = isolate
+      this.active = true
+      // Subscribe before enabling selection: the first Inspect event may be emitted immediately.
+      this.unlisten.push(await client.listen('Debug', (event) => this.handleEvent(event)))
+      this.unlisten.push(await client.listen('ToolEvent', (event) => this.handleEvent(event), { optional: true }))
+      await client.call(INSPECTOR_SHOW, { isolateId: isolate, enabled: true })
+    } catch (error) {
+      await this.cancel(false)
+      throw error
+    }
+  }
+
+  async cancel(disable = true): Promise<void> {
+    this.active = false
+    this.generation++
+    for (const stop of this.unlisten.splice(0)) stop()
+    const client = this.client
+    const isolate = this.isolate
+    this.client = null
+    this.isolate = null
+    this.navigation = null
+    if (client && disable && isolate) {
+      try { await client.call(INSPECTOR_SHOW, { isolateId: isolate, enabled: false }) } catch { /* best effort */ }
+    }
+    client?.close()
+  }
+
+  private handleEvent(event: VmEvent): void {
+    if (!this.active || event.eventData === undefined || (this.isolate && !eventMatchesIsolate(event.eventData, this.isolate))) return
+    if (event.streamId === 'ToolEvent' && event.eventKind === 'navigate') {
+      const record = event.eventData as AnyRecord
+      if (!hasFlutterInspectorSource(record)) return
+      this.navigation = navigationSource(record)
+      this.requestSelection(event)
+      return
+    }
+    if (event.streamId === 'Debug' && event.eventKind === 'Inspect') {
+      if (Date.now() - this.lastRequestAt >= 75) this.navigation = null
+      this.requestSelection(event)
+    }
+  }
+
+  private requestSelection(event: VmEvent): void {
+    const key = JSON.stringify(event.eventData).slice(0, MAX_EVENT_KEY)
+    const now = Date.now()
+    if ((key && key === this.lastEvent) || now - this.lastRequestAt < 75) return
+    this.lastEvent = key
+    this.lastRequestAt = now
+    const generation = ++this.generation
+    void this.readSelection(generation)
+  }
+
+  private async readSelection(generation: number): Promise<void> {
+    const client = this.client
+    const isolate = this.isolate
+    if (!client || !isolate || !this.active) return
+    const groups = [this.group(), this.group(), this.group()]
+    let summary: unknown
+    let detail: unknown
+    let parents: unknown
+    try {
+      summary = await client.call(SELECTED_SUMMARY, { isolateId: isolate, objectGroup: groups[0] })
+      if (!this.isCurrent(generation)) return
+      const summaryNode = asNode(unwrap(summary))
+      const valueId = valueIdOf(summaryNode)
+      detail = await client.call(SELECTED_WIDGET, { isolateId: isolate, objectGroup: groups[1], ...(valueId ? { arg: valueId } : {}) })
+      if (valueId && this.isCurrent(generation)) {
+        const extensions = await client.call('getIsolate', { isolateId: isolate }) as AnyRecord | undefined
+        if (Array.isArray(extensions?.extensionRPCs) && extensions.extensionRPCs.includes(PARENT_CHAIN)) {
+          try { parents = await client.call(PARENT_CHAIN, { isolateId: isolate, arg: valueId, objectGroup: groups[2] }) } catch { parents = null }
+        }
+      }
+      if (!this.isCurrent(generation)) return
+      const selected = normalizeSelectedWidget(summary, detail, parents)
+      if (!selected) return
+      if (!selected.source && this.navigation) selected.source = this.navigation
+      if (this.onSelected) this.onSelected(selected)
+    } catch {
+      // A disappearing selection or an internal Flutter node must not terminate picker mode.
+    } finally {
+      for (const group of groups) {
+        try { await client.call(DISPOSE_GROUP, { isolateId: isolate, objectGroup: group }) } catch { /* best effort */ }
+      }
+    }
+  }
+
+  private isCurrent(generation: number): boolean {
+    return this.active && generation === this.generation && !!this.client && !!this.isolate
+  }
+
+  private group(): string { return `oft-picker-${Math.random().toString(36).slice(2, 12)}` }
+}
+
+const eventMatchesIsolate = (value: unknown, isolate: string): boolean => {
+  if (!isRecord(value)) return true
+  for (const key of ['isolateId', 'isolate']) if (typeof value[key] === 'string') return value[key] === isolate
+  return true
+}
+
+const hasFlutterInspectorSource = (value: AnyRecord): boolean => {
+  const strings = [value.source, isRecord(value.data) ? value.data.source : undefined]
+  return strings.some((item) => item === 'flutter.inspector')
+}

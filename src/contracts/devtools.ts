@@ -14,3 +14,20 @@ export type WidgetTreeSnapshot = {
   nodes: number
   root: WidgetTreeNode | null
 }
+
+export type WidgetSourcePosition = {
+  file: string
+  line: number | null
+  column: number | null
+}
+
+export type WidgetParentCandidate = {
+  name: string
+  source: WidgetSourcePosition | null
+}
+
+export type SelectedWidget = {
+  name: string
+  source: WidgetSourcePosition | null
+  parents: WidgetParentCandidate[]
+}
