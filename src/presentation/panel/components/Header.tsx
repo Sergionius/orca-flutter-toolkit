@@ -16,9 +16,10 @@ export type HeaderProps = {
   refresh: () => void
   building: boolean
   result: { tone: string; text: string } | null
+  pickWidget: () => void
 }
 
-export function Header({ t, busy, needsDevice, start, act, loadPackages, refresh, building, result }: HeaderProps) {
+export function Header({ t, busy, needsDevice, start, act, loadPackages, refresh, building, result, pickWidget }: HeaderProps) {
   const current = read(session)
   const state = read(status)
   const canReload = state === 'running' && current?.mode === 'debug' && current.canReload
@@ -42,6 +43,7 @@ export function Header({ t, busy, needsDevice, start, act, loadPackages, refresh
       <Button size="sm" icon="play" disabled={busy || needsDevice} onPress={start}>{t('Run')}</Button>
       <Button size="sm" variant="outline" icon="zap" disabled={!canReload} onPress={() => act('hotReload')}>{t('Reload')}</Button>
       <Button size="sm" variant="outline" icon="refresh" disabled={!canReload} onPress={() => act('hotRestart')}>{t('Restart')}</Button>
+      <IconButton size="sm" icon="search" label={t('Pick widget')} tooltip={t('Pick widget')} disabled={!canReload} onPress={pickWidget} />
       <IconButton size="sm" tone="danger" icon="stop" label={t('Stop')} tooltip={t('Stop')} disabled={!current || state === 'stopping'} onPress={() => act('stop')} />
     </Row>
     {loading ? <Text muted>{t('Updating devices…')}</Text> : read(pending) ? <Text muted>{t('Updating selection…')}</Text> : needsDevice ? <Text muted>{t('Select a device to run.')}</Text> : null}
