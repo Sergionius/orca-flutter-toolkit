@@ -32,6 +32,52 @@ test('context invalidation leaves the previous workspace Run untouched', async (
   service.dispose()
 })
 
+test('session checks accept a recreated run object with the same identity and reject a new history', async () => {
+  const fixture = createDevToolsFixture()
+  const baseCurrentRun = fixture.ports.currentRun
+  const run = { root: '/tmp/devtools-one', mode: 'debug', state: 'running' as const, deviceId: 'phone', links: { vmService: 'ws://127.0.0.1:1/ws' }, runId: 'run-1', historyId: 'run-1' }
+  fixture.setCurrentRun(run)
+  // Mirrors src/composition.ts: every read rebuilds the run object with the same ids.
+  fixture.ports.currentRun = (id) => {
+    const current = baseCurrentRun.call(fixture.ports, id)
+    return current ? { ...current } : null
+  }
+  let gateTree = false
+  let releaseTree: (() => void) | null = null
+  fixture.ports.widgetTree = async () => {
+    if (!gateTree) return { workspaceId: null, truncated: false, nodes: 0, root: null }
+    await new Promise<void>((resolve) => { releaseTree = resolve })
+    return { workspaceId: null, truncated: false, nodes: 0, root: null }
+  }
+  let gateExtension = false
+  let releaseExtension: (() => void) | null = null
+  const baseCallExtension = fixture.ports.vm.callExtension
+  fixture.ports.vm.callExtension = async (uri, method, params) => {
+    const result = await baseCallExtension(uri, method, params)
+    if (gateExtension) await new Promise<void>((resolve) => { releaseExtension = resolve })
+    return result
+  }
+  const service = createDevToolsService(fixture.ports)
+
+  await service.widgetTree()
+  await service.vm('dumpWidgets')
+
+  gateTree = true
+  const tree = service.widgetTree()
+  while (!releaseTree) await new Promise((resolve) => setImmediate(resolve))
+  fixture.setCurrentRun({ ...run, runId: 'run-2', historyId: 'run-2' })
+  releaseTree!()
+  await assert.rejects(tree, /Flutter session changed/)
+
+  gateExtension = true
+  const dump = service.vm('dumpWidgets')
+  while (!releaseExtension) await new Promise((resolve) => setImmediate(resolve))
+  fixture.setCurrentRun({ ...run, runId: 'run-3', historyId: 'run-3' })
+  releaseExtension!()
+  await assert.rejects(dump, /Flutter session changed/)
+  service.dispose()
+})
+
 test('unchanged context keeps the existing tooling session', async () => {
   const fixture = createDevToolsFixture()
   const service = createDevToolsService(fixture.ports)

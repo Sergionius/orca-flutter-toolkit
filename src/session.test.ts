@@ -77,6 +77,39 @@ test('widget picker commands reject stale or absent run context', async (t) => {
   await assert.rejects(session.startWidgetPicker({ ...request, workspaceId: 'A' }), /Flutter session changed/)
 })
 
+test('widget picker starts against a recreated run object from the real composition and waits for a tap', async (t) => {
+  const calls: Array<{ method: string; params?: Record<string, unknown> }> = []
+  const extensions = ['ext.flutter.inspector.show', 'ext.flutter.inspector.getSelectedSummaryWidget', 'ext.flutter.inspector.getSelectedWidget']
+  const client = {
+    call: (method: string, params?: Record<string, unknown>) => {
+      calls.push({ method, params })
+      if (method === 'getVM') return Promise.resolve({ isolates: [{ id: 'isolates/1' }] })
+      if (method === 'getIsolate') return Promise.resolve({ extensionRPCs: extensions })
+      if (method === 'ext.flutter.inspector.show') return Promise.resolve({ data: { enabled: true } })
+      return Promise.resolve({})
+    },
+    listen: async () => () => {},
+    onClose: () => () => {},
+    close: () => {}
+  }
+  const { session, children } = await fixture(t, { widgetConnect: async () => client })
+  await session.startRun()
+  children[0].ready('app-A')
+  children[0].event('app.debugPort', { appId: 'app-A', wsUri: 'ws://127.0.0.1:1234/private/ws' })
+  await flush()
+  const runId = session.snapshot().logHistory?.historyId
+  assert.ok(runId)
+  // The real composition rebuilds the run object on every currentRun call; the picker
+  // must still reach waiting instead of reporting a false session change.
+  const snapshot = await session.startWidgetPicker({ workspaceId: 'A', packageName: '.', runId })
+  assert.equal(snapshot.status, 'waiting')
+  assert.deepEqual(snapshot.context, { workspaceId: 'A', packageName: '.', runId })
+  assert.equal(session.widgetPickerState({ workspaceId: 'A', packageName: '.', runId }).status, 'waiting')
+  await session.cancelWidgetPicker({ workspaceId: 'A', packageName: '.', runId })
+  assert.equal(session.widgetPickerState({ workspaceId: 'A', packageName: '.', runId }).status, 'idle')
+  assert.ok(calls.some(({ method }) => method === 'ext.flutter.inspector.show'))
+})
+
 test('session snapshot has one stable transport shape across workspace changes', async (t) => {
   const { session, focus } = await fixture(t)
   const idle = session.snapshot()

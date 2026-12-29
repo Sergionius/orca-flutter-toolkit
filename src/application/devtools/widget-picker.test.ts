@@ -4,18 +4,24 @@ import { createWidgetPickerService } from './widget-picker.ts'
 import { createRunLogHistory } from '../../domain/run/logs.ts'
 import type { SelectedWidget } from '../../contracts/devtools.ts'
 
-function fixture() {
-  let currentRun: any = {
-    root: '/project', mode: 'debug', state: 'running', deviceId: 'phone', links: { vmService: 'http://127.0.0.1:1/' },
-    historyId: 'run-1', done: false, closed: new Promise<void>(() => {}), history: createRunLogHistory('run-1')
+function fixture({ freshRunPerCall = false } = {}) {
+  const closeGates: Array<() => void> = []
+  const makeRun = (historyId: string) => {
+    const closed = new Promise<void>((resolve) => closeGates.push(resolve))
+    return {
+      root: '/project', mode: 'debug', state: 'running', deviceId: 'phone', links: { vmService: 'http://127.0.0.1:1/' },
+      historyId, done: false, closed, history: createRunLogHistory(historyId)
+    }
   }
+  let currentRun: any = makeRun('run-1')
   let selected: ((widget: SelectedWidget) => void) | undefined
   let starts = 0
   let cancels = 0
   const service = createWidgetPickerService({
     workspace: async () => ({ id: 'workspace', path: '/project' }),
     packageName: () => 'app',
-    activeRun: () => currentRun,
+    // Mirrors src/composition.ts: every read rebuilds the run object with the same identity.
+    activeRun: () => (freshRunPerCall && currentRun ? { ...currentRun } : currentRun),
     picker: (onSelected) => {
       selected = onSelected
       return { start: async () => { starts++ }, cancel: async () => { cancels++ } }
@@ -23,7 +29,7 @@ function fixture() {
     isInside: (root, file) => file === root || file.startsWith(`${root}/`),
     relativePath: (root, file) => file.slice(root.length + 1)
   })
-  return { service, get selected() { return selected }, currentRun, replace(run: any) { currentRun = run }, get starts() { return starts }, get cancels() { return cancels } }
+  return { service, get selected() { return selected }, currentRun, replace(run: any) { currentRun = run }, makeRun, closeRun: (index = 0) => closeGates[index]?.(), get starts() { return starts }, get cancels() { return cancels } }
 }
 
 const widget: SelectedWidget = {
@@ -66,5 +72,90 @@ test('widget picker invalidation cancels a stale connection and ignores a replac
   await new Promise((resolve) => setImmediate(resolve))
   old(widget)
   assert.equal(f.service.snapshot().status, 'idle')
+  assert.equal(f.cancels, 1)
+})
+
+test('widget picker accepts a selection when activeRun returns a new object for the same run history', async () => {
+  const f = fixture({ freshRunPerCall: true })
+  const snapshot = await f.service.start()
+  assert.equal(snapshot.status, 'waiting')
+  f.selected?.(widget)
+  assert.equal(f.service.snapshot().status, 'selected')
+  assert.equal(f.service.snapshot().widget?.name, 'ElevatedButton')
+})
+
+test('widget picker keeps an early selected result instead of overwriting it with waiting', async () => {
+  let selectedFn: ((widget: SelectedWidget) => void) | undefined
+  let resolveStart: (() => void) | undefined
+  const service = createWidgetPickerService({
+    workspace: async () => ({ id: 'workspace', path: '/project' }),
+    packageName: () => 'app',
+    activeRun: () => ({ root: '/project', mode: 'debug', state: 'running', deviceId: 'phone', links: { vmService: 'http://127.0.0.1:1/' }, historyId: 'run-1', done: false, closed: new Promise<void>(() => {}) }),
+    picker: (onSelected) => {
+      selectedFn = onSelected
+      return { start: () => new Promise<void>((resolve) => { resolveStart = resolve }), cancel: async () => {} }
+    },
+    isInside: (root, file) => file === root || file.startsWith(`${root}/`),
+    relativePath: (root, file) => file.slice(root.length + 1)
+  })
+  const pending = service.start()
+  while (!resolveStart) await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(service.snapshot().status, 'connecting')
+  selectedFn?.(widget)
+  assert.equal(service.snapshot().status, 'selected')
+  resolveStart!()
+  const snapshot = await pending
+  assert.equal(snapshot.status, 'selected')
+  assert.equal(service.snapshot().status, 'selected')
+})
+
+test('widget picker rejects a selection after the run history actually changes', async () => {
+  const f = fixture({ freshRunPerCall: true })
+  await f.service.start()
+  f.replace(f.makeRun('run-2'))
+  f.selected?.(widget)
+  assert.equal(f.service.snapshot().status, 'waiting')
+  assert.equal(f.service.snapshot().widget, null)
+})
+
+test('widget picker rejects a selection after the app stops and activeRun returns null', async () => {
+  const f = fixture()
+  await f.service.start()
+  f.replace(null)
+  f.selected?.(widget)
+  assert.equal(f.service.snapshot().status, 'waiting')
+  assert.equal(f.service.snapshot().widget, null)
+})
+
+test('widget picker ignores a selection delivered after an explicit cancel', async () => {
+  const f = fixture({ freshRunPerCall: true })
+  await f.service.start()
+  const old = f.selected!
+  await f.service.cancel()
+  old(widget)
+  assert.equal(f.service.snapshot().status, 'idle')
+  assert.equal(f.service.snapshot().widget, null)
+})
+
+test('widget picker releases its adapter when the bound run closes even if activeRun already returns null', async () => {
+  const f = fixture()
+  await f.service.start()
+  f.replace(null)
+  f.closeRun()
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(f.cancels, 1)
+  assert.equal(f.service.snapshot().status, 'idle')
+})
+
+test('a late close of the previous run does not cancel a newer selection', async () => {
+  const f = fixture()
+  await f.service.start()
+  await f.service.cancel()
+  f.replace(f.makeRun('run-2'))
+  await f.service.start()
+  assert.equal(f.service.snapshot().status, 'waiting')
+  f.closeRun(0)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(f.service.snapshot().status, 'waiting')
   assert.equal(f.cancels, 1)
 })

@@ -1,5 +1,5 @@
 import type { SelectedWidget, WidgetPickerSnapshot, WidgetPickerContext, WidgetPickerStatus, WidgetSourcePosition } from '../../contracts/devtools.ts'
-import type { DevToolsRun } from './ports.ts'
+import { sameRun, type DevToolsRun } from './ports.ts'
 
 export type { WidgetPickerSnapshot, WidgetPickerContext, WidgetPickerStatus }
 
@@ -63,12 +63,13 @@ export function createWidgetPickerService(ports: WidgetPickerPorts): WidgetPicke
       publish()
       throw new Error(state.error ?? 'Widget selection is unavailable.')
     }
-    const context: WidgetPickerContext = { workspaceId: ws.id, packageName: ports.packageName(), runId: run.historyId ?? '' }
-    if (!context.runId) context.runId = `${ws.id}:${run.root}`
+    // The public runId mirrors the run history id used by composition and panel RPC;
+    // workspace/path-based synthetic ids are never substituted for a missing run identity.
+    const context: WidgetPickerContext = { workspaceId: ws.id, packageName: ports.packageName(), runId: run.historyId ?? run.runId ?? '' }
     state = { status: 'connecting', context, generation: token, widget: null, error: null }
     publish()
     const selected = (widget: SelectedWidget) => {
-      if (token !== operation || disposed || ports.activeRun(ws.id) !== run) return
+      if (token !== operation || disposed || !sameRun(ports.activeRun(ws.id), run)) return
       state = { ...state, status: 'loading', error: null }
       publish()
       state = { ...state, status: 'selected', widget: safeWidget(widget, ws.path!), error: null }
@@ -81,14 +82,19 @@ export function createWidgetPickerService(ports: WidgetPickerPorts): WidgetPicke
       publish()
     })
     activeAdapter = adapter
+    // The bound run finishing releases its adapter even when activeRun() is already empty;
+    // the operation token keeps a late close from cancelling a newer selection.
     void run.closed?.then(() => {
-      if (token === operation && ports.activeRun(ws.id) === run) void cancel()
+      if (token === operation && !disposed) void cancel()
     })
     try {
       await adapter.start(run.links.vmService)
-      if (token !== operation || disposed || ports.activeRun(ws.id) !== run) throw new Error('Flutter session changed.')
-      state = { ...state, status: 'waiting' }
-      publish()
+      if (token !== operation || disposed || !sameRun(ports.activeRun(ws.id), run)) throw new Error('Flutter session changed.')
+      // A selection that arrived while connecting is not overwritten back to waiting.
+      if (state.status === 'connecting') {
+        state = { ...state, status: 'waiting' }
+        publish()
+      }
       return state
     } catch (error) {
       if (token !== operation || disposed) throw error

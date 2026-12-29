@@ -2,7 +2,7 @@ import { DEVTOOLS_PAGES, STATIC_DEVTOOLS_PAGES, pageTitle } from '../../domain/d
 import type { WidgetTreeSnapshot, WidgetTreeNode } from '../../contracts/devtools.ts'
 import { validDeviceId } from '../../domain/devices/devices.ts'
 import type { DebugSession } from '../../domain/devtools/debug-session.ts'
-import type { DevToolsPorts, DevToolsRun, Tooling } from './ports.ts'
+import { sameRun, type DevToolsPorts, type Tooling } from './ports.ts'
 import { createWidgetPickerService, type WidgetPickerService } from './widget-picker.ts'
 
 export type DevToolsService = {
@@ -197,9 +197,6 @@ export function createDevToolsService(ports: DevToolsPorts): DevToolsService {
     const entry = tooling
     return Boolean(entry && !entry.released && entry.value === value && value.client.open)
   }
-  const sameRun = (left: DevToolsRun | null, right: DevToolsRun | null) => Boolean(
-    left && right && (left === right || (left.runId && right.runId ? left.runId === right.runId : left.historyId && right.historyId ? left.historyId === right.historyId : false))
-  )
 
   const widgetPreview = async () => {
     const ws = await ports.workspace()

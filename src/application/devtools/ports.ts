@@ -64,6 +64,13 @@ export type DevToolsRun = {
   readonly log?: (text: string) => void
 }
 
+// Run objects are rebuilt on every state read (see composition), so identity is
+// compared by stable ids, falling back to reference equality for legacy id-less runs.
+// Matching paths, devices or workspaces alone never make two runs the same.
+export const sameRun = (left: DevToolsRun | null, right: DevToolsRun | null): boolean => Boolean(
+  left && right && (left === right || (left.runId && right.runId ? left.runId === right.runId : left.historyId && right.historyId ? left.historyId === right.historyId : false))
+)
+
 export type DevToolsPorts = {
   workspace: () => Promise<{ id: string; path: string | null; workspaceRoot: string | null; dart: string; flutter: string }>
   currentDevice: () => string | null
