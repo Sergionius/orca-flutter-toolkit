@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { createVmClient } from './vm.ts'
 import { WidgetPickerAdapter, normalizeParentChain, normalizeSelectedWidget, navigationSource, SELECTION_TIMEOUT, PARENT_CHAIN, SELECTED_SUMMARY, SELECTED_WIDGET, DISPOSE_GROUP, INSPECTOR_SHOW } from './widget-picker.ts'
 
 const source = { file: 'file:///workspace/lib/main.dart', line: 42, column: 7 }
@@ -53,6 +54,117 @@ function fakeClient(overrides: Record<string, (params: Record<string, unknown>) 
 }
 
 const wait = (ms = 10) => new Promise((resolve) => setTimeout(resolve, ms))
+
+// A scripted WebSocket for the real `createVmClient`: JSON-RPC requests are answered by a
+// Flutter-shaped brain and notifications carry the real `params.event` envelopes, so the adapter
+// is exercised over the actual wire decoding instead of direct handler calls.
+class FakeProtocolSocket {
+  static instances: FakeProtocolSocket[] = []
+  static brain: ((frame: { id: number; method: string; params: Record<string, unknown> }) => unknown) | null = null
+  static OPEN = 1
+  readyState = 0
+  sent: string[] = []
+  private handlers = new Map<string, Set<(event?: unknown) => void>>()
+  readonly url: string
+  constructor(url: string) {
+    this.url = url
+    FakeProtocolSocket.instances.push(this)
+    // A real WebSocket starts connecting on construction; the fake opens itself the same way.
+    queueMicrotask(() => { if (this.readyState === 0) this.open() })
+  }
+  addEventListener(kind: string, handler: (event?: unknown) => void) {
+    const handlers = this.handlers.get(kind) ?? new Set()
+    handlers.add(handler)
+    this.handlers.set(kind, handlers)
+  }
+  send(value: string) {
+    this.sent.push(value)
+    const frame = JSON.parse(value) as { id?: number; method: string; params?: Record<string, unknown> }
+    if (typeof frame.id !== 'number' || !FakeProtocolSocket.brain) return
+    const result = FakeProtocolSocket.brain({ id: frame.id, method: frame.method, params: frame.params ?? {} })
+    if (result !== undefined) this.message({ jsonrpc: '2.0', id: frame.id, result })
+  }
+  close() { this.readyState = 3; this.emit('close') }
+  emit(kind: string, event: unknown = {}) { for (const handler of this.handlers.get(kind) ?? []) handler(event) }
+  open() { this.readyState = FakeProtocolSocket.OPEN; this.emit('open') }
+  message(value: unknown) { this.emit('message', { data: JSON.stringify(value) }) }
+  notify(streamId: string, event: Record<string, unknown>) { this.message({ jsonrpc: '2.0', method: 'streamNotify', params: { streamId, event } }) }
+  requests(method: string) {
+    return this.sent.map((raw) => JSON.parse(raw) as { method: string; params?: Record<string, unknown> }).filter((frame) => frame.method === method)
+  }
+}
+
+test('through the real VM client the adapter reads a realistic tap with exact frames and full cleanup', async () => {
+  FakeProtocolSocket.instances = []
+  const originalWebSocket = globalThis.WebSocket
+  globalThis.WebSocket = FakeProtocolSocket as unknown as typeof WebSocket
+  try {
+    const fileUri = 'file:///workspace/lib/main.dart'
+    const extensions = [INSPECTOR_SHOW, SELECTED_SUMMARY, SELECTED_WIDGET, PARENT_CHAIN]
+    const state = { selectionOn: false, chainArgs: [] as string[], disposed: [] as string[] }
+    FakeProtocolSocket.brain = (frame) => {
+      const { method, params } = frame
+      if (method === 'getVM') return { isolates: [{ id: 'isolates/9' }] }
+      if (method === 'getIsolate') return { extensionRPCs: extensions }
+      if (method === 'streamListen' || method === 'streamCancel') return {}
+      if (method === INSPECTOR_SHOW) {
+        if (params.enabled === undefined) return { enabled: state.selectionOn }
+        state.selectionOn = params.enabled === true
+        return { enabled: state.selectionOn }
+      }
+      if (method === SELECTED_SUMMARY) return { result: { description: 'ElevatedButton', valueId: 'button' } }
+      if (method === SELECTED_WIDGET) return { result: { description: 'ElevatedButton', valueId: 'button', creationLocation: { file: fileUri, line: 42, column: 12 } } }
+      if (method === PARENT_CHAIN) {
+        state.chainArgs.push(String(params.arg))
+        return { result: [
+          { node: { description: 'LoginScreen', valueId: 'root' }, children: [], childIndex: 0 },
+          { node: { description: 'Column', valueId: 'column', creationLocation: { file: fileUri, line: 30, column: 7 } }, children: [
+            { description: 'Text', valueId: 'sibling' },
+            { description: 'ElevatedButton', valueId: 'button' }
+          ], childIndex: 1 },
+          { node: { description: 'ElevatedButton', valueId: 'button' }, children: [], childIndex: -1 }
+        ] }
+      }
+      if (method === DISPOSE_GROUP) { state.disposed.push(String(params.objectGroup)); return {} }
+      return {}
+    }
+    const selected: any[] = []
+    const errors: Error[] = []
+    const picker = new WidgetPickerAdapter({ connect: (uri) => createVmClient(uri), onSelected: (widget) => selected.push(widget), onError: (error) => errors.push(error) })
+    await picker.start('http://127.0.0.1:8123/token=abc/')
+    const socket = FakeProtocolSocket.instances[0]
+    assert.equal(socket.url, 'ws://127.0.0.1:8123/token=abc/ws')
+    assert.deepEqual(socket.requests('streamListen').map((frame) => frame.params?.streamId), ['Debug', 'ToolEvent', 'Isolate'])
+    for (const raw of socket.sent) assert.equal((JSON.parse(raw) as { jsonrpc?: string }).jsonrpc, '2.0')
+    // The same tap Flutter emits in production: the navigate extension event, then Debug/Inspect.
+    socket.notify('ToolEvent', { type: 'Event', kind: 'Extension', extensionKind: 'navigate', extensionData: { source: 'flutter.inspector', fileUri, line: 42, column: 12 }, isolate: { id: 'isolates/9' } })
+    socket.notify('Debug', { type: 'Event', kind: 'Inspect', timestamp: 1, inspectObject: 'button', isolate: { id: 'isolates/9' } })
+    await wait()
+    assert.equal(errors.length, 0)
+    assert.deepEqual(selected, [{
+      name: 'ElevatedButton',
+      source: { file: '/workspace/lib/main.dart', line: 42, column: 12 },
+      parents: [
+        { name: 'Column', source: { file: '/workspace/lib/main.dart', line: 30, column: 7 } },
+        { name: 'LoginScreen', source: null }
+      ]
+    }])
+    const chain = socket.requests(PARENT_CHAIN).at(-1)
+    const widget = socket.requests(SELECTED_WIDGET).at(-1)
+    assert.equal(chain?.params?.arg, 'button')
+    assert.equal(chain?.params?.isolateId, 'isolates/9')
+    assert.equal('arg' in (widget?.params ?? {}), false)
+    const groups = [SELECTED_SUMMARY, SELECTED_WIDGET, PARENT_CHAIN].map((method) => socket.requests(method).at(-1)?.params?.objectGroup)
+    assert.equal(new Set(groups).size, 3)
+    assert.deepEqual([...state.disposed].sort(), [...groups].sort())
+    assert.ok(socket.requests(INSPECTOR_SHOW).some((frame) => frame.params?.enabled === false))
+    // The successful selection closed the mode's connection and unsubscribed its streams.
+    assert.equal(socket.readyState, 3)
+    assert.equal(socket.requests('streamCancel').length, 3)
+  } finally {
+    globalThis.WebSocket = originalWebSocket
+  }
+})
 
 test('normalizers accept JSON strings and result wrappers without leaking VM identifiers', () => {
   const summary = JSON.stringify({ result: { valueId: 'secret-id', description: 'Button', creationLocation: source } })

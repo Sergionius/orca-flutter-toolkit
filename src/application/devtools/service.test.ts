@@ -748,3 +748,34 @@ test('adapter errors travel through DevToolsService into the published widget pi
   assert.equal(failed.context?.runId, 'run-1')
   service.dispose()
 })
+
+test('widget picker snapshots are published to the panel channel while selections and errors arrive', async () => {
+  const fixture = createDevToolsFixture()
+  const run = { root: '/tmp/devtools-one', mode: 'debug', state: 'running' as const, deviceId: 'phone', links: { vmService: 'ws://127.0.0.1:1/ws' }, runId: 'run-1', historyId: 'run-1' }
+  fixture.setCurrentRun(run)
+  const published: Array<{ status?: string; context?: { workspaceId?: string; packageName?: string | null; runId?: string }; widget?: { name?: string; source?: unknown; parents?: Array<{ source?: unknown }> }; error?: string | null }> = []
+  fixture.ports.onWidgetPickerChange = (snapshot) => published.push(snapshot)
+  let deliver: ((widget: import('../../contracts/devtools.ts').SelectedWidget) => void) | null = null
+  let fail: ((error: Error) => void) | null = null
+  fixture.ports.widgetPicker = (onSelected, onError) => {
+    deliver = onSelected
+    fail = onError ?? null
+    void onSelected
+    return { start: async () => {}, cancel: async () => {} }
+  }
+  const service = createDevToolsService(fixture.ports)
+  await service.startWidgetPicker()
+  assert.equal(published.at(-1)?.status, 'waiting')
+  assert.deepEqual(published.at(-1)?.context, { workspaceId: 'one', packageName: null, runId: 'run-1' })
+  deliver!({ name: 'ElevatedButton', source: { file: '/tmp/devtools-one/lib/main.dart', line: 42, column: 12 }, parents: [{ name: 'Column', source: { file: '/outside/lib/other.dart', line: 3, column: 1 } }] })
+  const card = published.at(-1)
+  assert.equal(card?.status, 'selected')
+  assert.equal(card?.widget?.name, 'ElevatedButton')
+  assert.deepEqual(card?.widget?.source, { file: 'lib/main.dart', line: 42, column: 12 })
+  assert.equal(card?.widget?.parents[0]?.source, null, 'sources outside the workspace are never exposed')
+  fail!(new Error('VM service connection closed. Try selecting again.'))
+  assert.equal(published.at(-1)?.status, 'error')
+  assert.equal(published.at(-1)?.error, 'VM service connection closed. Try selecting again.')
+  assert.equal(published.at(-1)?.context?.runId, 'run-1')
+  service.dispose()
+})

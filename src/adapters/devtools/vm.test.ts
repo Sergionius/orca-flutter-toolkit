@@ -31,6 +31,9 @@ class FakeWebSocket {
     assert.equal(sent.method, method)
     return sent.id
   }
+  requests(method: string) {
+    return this.sent.map((raw) => JSON.parse(raw) as { method: string; params?: Record<string, unknown> }).filter((frame) => frame.method === method)
+  }
 }
 
 const originalWebSocket = globalThis.WebSocket
@@ -261,6 +264,52 @@ test('vm client uses bounded, non-sensitive errors and optional streams can be a
     socket.message({ jsonrpc: '2.0', id: badId, error: { message: 'bad ws://127.0.0.1:7777/token/' } })
     await assert.rejects(bad, /redacted/)
     client.close()
+  } finally {
+    globalThis.WebSocket = originalWebSocket
+  }
+})
+
+test('a realistic selection exchange speaks JSON-RPC 2.0 and keeps stream accounting exact', async () => {
+  const { client, socket } = await openClient()
+  try {
+    const debug: VmEvent[] = []
+    const tool: VmEvent[] = []
+    const stops = [
+      await subscribe(client, socket, 'Debug', (event) => debug.push(event)),
+      await subscribe(client, socket, 'ToolEvent', (event) => tool.push(event)),
+      await subscribe(client, socket, 'Isolate', () => {})
+    ]
+    // Every frame the client sends is a JSON-RPC 2.0 request with a numeric id.
+    for (const raw of socket.sent) {
+      const frame = JSON.parse(raw) as { jsonrpc?: string; id?: number }
+      assert.equal(frame.jsonrpc, '2.0')
+      assert.equal(typeof frame.id, 'number')
+    }
+    assert.deepEqual(socket.sent.slice(0, 3).map((raw) => (JSON.parse(raw) as { method: string }).method), ['streamListen', 'streamListen', 'streamListen'])
+
+    // A realistic _getParentChain payload passes through untouched: unwrapping is the adapter's job.
+    const chain = client.call('ext.flutter.inspector.getParentChain', { isolateId: 'isolates/123', arg: 'button', objectGroup: 'g1' })
+    socket.message({ jsonrpc: '2.0', id: socket.request('ext.flutter.inspector.getParentChain'), result: { result: [
+      { node: { type: '_DiagnosticsNode', description: 'LoginScreen', valueId: 'root' }, children: [], childIndex: 0 },
+      { node: { type: '_DiagnosticsNode', description: 'Column', valueId: 'column' }, children: [
+        { description: 'Text', valueId: 'sibling' }
+      ], childIndex: 1 }
+    ] } })
+    const chainResult = (await chain) as { result: Array<Record<string, unknown>> }
+    assert.equal(chainResult.result.length, 2)
+    assert.deepEqual(chainResult.result[0].node, { type: '_DiagnosticsNode', description: 'LoginScreen', valueId: 'root' })
+
+    // Real envelopes keep decoding while Inspector RPCs are in flight.
+    socket.notify('Debug', { type: 'Event', kind: 'Inspect', timestamp: 12, inspectObject: 'button', isolate: { id: 'isolates/123' } })
+    socket.notify('ToolEvent', { type: 'Event', kind: 'Extension', extensionKind: 'navigate', extensionData: { source: 'flutter.inspector', fileUri: 'file:///workspace/lib/main.dart', line: 42, column: 12 }, isolate: { id: 'isolates/123' } })
+    assert.equal(debug.length, 1)
+    assert.equal((debug[0].eventData as { inspectObject?: string }).inspectObject, 'button')
+    assert.equal(tool[0].eventKind, 'navigate')
+    assert.equal((tool[0].eventData as { fileUri?: string }).fileUri, 'file:///workspace/lib/main.dart')
+
+    // Detaching every handler cancels each subscribed stream exactly once.
+    for (const stop of stops) stop()
+    assert.deepEqual(socket.requests('streamCancel').map((frame) => frame.params?.streamId), ['Debug', 'ToolEvent', 'Isolate'])
   } finally {
     globalThis.WebSocket = originalWebSocket
   }

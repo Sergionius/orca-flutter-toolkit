@@ -1099,6 +1099,49 @@ test('widget feedback remains bounded with long widget paths and multiline annot
   } finally { ui.unmount() }
 })
 
+test('copy hands the prepared annotations to the worker without contacting an agent', async () => {
+  const runHistory = { historyId: 'run-id', count: 0, firstId: null, lastId: null, evicted: 0, clearRevision: 0, records: [] }
+  const waiting = { status: 'waiting', context: { workspaceId: 'app', packageName: '.', runId: 'run-id' }, generation: 1, widget: null, error: null }
+  const selected = { status: 'selected', context: waiting.context, generation: 1, widget: {
+    name: 'ElevatedButton', source: { file: 'lib/main.dart', line: 42, column: 12 },
+    parents: [{ name: 'Column', source: { file: 'lib/main.dart', line: 30, column: 7 } }, { name: 'LoginScreen', source: null }]
+  }, error: null }
+  const { host, calls } = hostWith({
+    'flutter.widgetPicker.start': () => waiting,
+    'flutter.widgetPicker.state': () => waiting,
+    'flutter.widgetFeedback.copy': () => ({ message: 'Feedback copied.' })
+  })
+  const ui = await mount(panel, { host })
+  try {
+    await ui.emit('workspace.changed', { context })
+    await ui.post('flutter.state', { ...snapshot, state: 'running', session: { title: 'Run', device: 'iPhone', mode: 'debug', canReload: true }, logHistory: runHistory })
+    await ui.press({ type: 'IconButton', label: 'Pick widget' })
+    await ui.post('flutter.widgetPicker', selected)
+    // The selected widget and its parent candidate become two annotations.
+    await ui.type({ type: 'Textarea', label: 'Comment' }, 'The label is clipped', { replace: true })
+    await ui.press({ type: 'Button', text: 'Add annotation' })
+    await ui.select({ label: 'Widget parent' }, '1')
+    await ui.type({ type: 'Textarea', label: 'Comment' }, 'Why is this column full width?', { replace: true })
+    await ui.press({ type: 'Button', text: 'Add annotation' })
+    // The previewed markdown keeps the root-to-selection path and carries no VM internals.
+    const markdown = ui.find({ type: 'CodeView' })?.props.code as string
+    assert.ok(markdown.includes('### 1. ElevatedButton'))
+    assert.ok(markdown.includes('- File: lib/main.dart:42:12'))
+    assert.ok(markdown.includes('- Widget path: LoginScreen > Column > ElevatedButton'))
+    assert.ok(markdown.includes('### 2. Column'))
+    assert.ok(markdown.includes('- Widget path: LoginScreen > Column'))
+    assert.equal(markdown.includes('valueId'), false)
+    assert.equal(markdown.includes('objectId'), false)
+    assert.equal(markdown.includes('childIndex'), false)
+    assert.equal(markdown.includes('SiblingText'), false)
+    // Copy goes to the clipboard command only; no agent send RPC was issued.
+    await ui.press({ type: 'Button', text: 'Copy Markdown' })
+    assert.equal(calls.filter((call) => call.name === 'flutter.widgetFeedback.copy').length, 1)
+    assert.equal(calls.some((call) => call.name === 'flutter.widgetFeedback.send'), false)
+    assert.deepEqual(ui.errors, [])
+  } finally { ui.unmount() }
+})
+
 test('the native log stream shows bounded live lines and stops on demand', async () => {
   const { host, calls } = hostWith({
     'flutter.devices': { ...snapshot, devices: [{ id: 'emulator-5554', name: 'Android Emulator', platformType: 'android' }] },
