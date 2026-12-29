@@ -409,6 +409,10 @@ export function createApplication(
     refreshMode,
     createRun: (plan, notify) => new FlutterMachine(plan as MachinePlan, notify, spawnFlutter),
     activities: activityCoordinator,
+    onRefreshed: (workspaceId, runId) => {
+      // A detached panel must not turn a successful Flutter refresh into a failed one.
+      try { orca.panels?.post?.('flutter.sourcesRefreshed', { workspaceId, runId }) } catch { /* panel unavailable */ }
+    },
     onLaunch: async (run) => {
       await launchCallback?.(run)
       agentAutoRefresh?.attach(run)

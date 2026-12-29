@@ -959,6 +959,12 @@ test('the widget tree loads from the running app and opens a node source', async
   } finally { ui.unmount() }
 })
 
+const idlePicker = { status: 'idle', context: null, generation: 0, widget: null, error: null }
+const pickForAgent = { type: 'Button', text: 'Select widget for AI agent' } as const
+const agentMessage = { type: 'Textarea', label: 'Message to agent' } as const
+const messageOptions = { type: 'Collapsible', label: 'Message options' } as const
+const widgetDetails = { type: 'Collapsible', label: 'Widget details and parents' } as const
+
 test('widget picker is hidden at rest, switches to Run, selects a parent, opens source and cancels', async () => {
   const runHistory = { historyId: 'run-id', count: 0, firstId: null, lastId: null, evicted: 0, clearRevision: 0, records: [] }
   const waiting = { status: 'waiting', context: { workspaceId: 'app', packageName: '.', runId: 'run-id' }, generation: 1, widget: null, error: null }
@@ -968,7 +974,7 @@ test('widget picker is hidden at rest, switches to Run, selects a parent, opens 
   }, error: null }
   const { host, calls } = hostWith({
     'flutter.widgetPicker.start': () => waiting,
-    'flutter.widgetPicker.state': () => waiting,
+    'flutter.widgetPicker.state': () => idlePicker,
     'flutter.widgetPicker.cancel': () => ({ ...waiting, status: 'idle', widget: null }),
     'flutter.openFile': () => ({ message: 'Opened lib/screens/login.dart' }),
     'flutter.widgetFeedback.copy': () => ({ message: 'Feedback copied.' })
@@ -976,16 +982,21 @@ test('widget picker is hidden at rest, switches to Run, selects a parent, opens 
   const ui = await mount(panel, { host })
   try {
     await ui.emit('workspace.changed', { context })
-    assert.equal(ui.find({ type: 'IconButton', label: 'Pick widget' })?.props.disabled, true)
-    assert.equal(ui.find({ text: '⌖ Pick widget' }), null)
+    assert.equal(ui.find(pickForAgent)?.props.disabled, true)
+    assert.equal(ui.find(agentMessage), null)
     await ui.post('flutter.state', { ...snapshot, state: 'running', session: { title: 'Run', device: 'iPhone', mode: 'debug', canReload: true }, logHistory: runHistory })
-    assert.equal(ui.find({ type: 'IconButton', label: 'Pick widget' })?.props.disabled, false)
-    await ui.press({ type: 'IconButton', label: 'Pick widget' })
-    assert.ok(ui.find({ text: '⌖ Pick widget' }))
+    assert.equal(ui.find(pickForAgent)?.props.disabled, false)
+    await ui.press(pickForAgent)
+    assert.ok(ui.find({ text: /On your phone or emulator, tap/ }))
+    assert.equal(ui.find(pickForAgent), null)
+    assert.ok(ui.find({ type: 'Button', text: 'Cancel' }))
     assert.deepEqual(calls.find((call) => call.name === 'flutter.widgetPicker.start')?.input, { workspaceId: 'app', packageName: '.', runId: 'run-id' })
     await ui.post('flutter.widgetPicker', selected)
+    assert.equal(ui.find({ text: /On your phone or emulator, tap/ }), null)
+    assert.ok(ui.find(pickForAgent))
     assert.ok(ui.find({ text: 'ElevatedButton' }))
     assert.ok(ui.find({ text: /lib\/screens\/login\.dart:142:12/ }))
+    await ui.toggle(widgetDetails)
     // The path reads from the root element down to the selected widget.
     assert.ok(ui.find({ text: 'LoginScreen › Padding › ElevatedButton' }))
     await ui.select({ label: 'Widget parent' }, '2')
@@ -998,9 +1009,10 @@ test('widget picker is hidden at rest, switches to Run, selects a parent, opens 
     // pointing at one and the same candidate.
     await ui.select({ label: 'Widget parent' }, '1')
     assert.ok(ui.find({ text: /lib\/screens\/login\.dart:140:3/ }), 'the Padding candidate shows its own coordinates')
-    await ui.type({ type: 'Textarea', label: 'Comment' }, 'Check this parent', { replace: true })
+    await ui.type(agentMessage, 'Check this parent', { replace: true })
+    await ui.toggle(messageOptions)
     await ui.press({ type: 'Button', text: 'Add annotation' })
-    await ui.press({ type: 'Button', text: 'Copy Markdown' })
+    await ui.press({ type: 'Button', text: 'Copy for chat' })
     const paddingCopy = calls.filter((call) => call.name === 'flutter.widgetFeedback.copy').at(-1)
     assert.deepEqual(paddingCopy?.input.annotations[0], {
       id: paddingCopy?.input.annotations[0].id,
@@ -1012,7 +1024,7 @@ test('widget picker is hidden at rest, switches to Run, selects a parent, opens 
     })
     await ui.select({ label: 'Widget parent' }, '2')
     await ui.press({ type: 'Button', text: 'Add annotation' })
-    await ui.press({ type: 'Button', text: 'Copy Markdown' })
+    await ui.press({ type: 'Button', text: 'Copy for chat' })
     const screenCopy = calls.filter((call) => call.name === 'flutter.widgetFeedback.copy').at(-1)
     assert.deepEqual(screenCopy?.input.annotations[1], {
       id: screenCopy?.input.annotations[1].id,
@@ -1022,13 +1034,67 @@ test('widget picker is hidden at rest, switches to Run, selects a parent, opens 
       widgetPath: ['LoginScreen'],
       comment: 'Check this parent'
     })
-    await ui.press({ type: 'Button', text: 'Cancel' })
-    assert.equal(ui.find({ text: '⌖ Pick widget' }), null)
+    await ui.press({ type: 'IconButton', label: 'Cancel' })
+    assert.equal(ui.find(agentMessage), null)
     assert.ok(calls.some((call) => call.name === 'flutter.widgetPicker.cancel'))
     await ui.emit('workspace.changed', { context: { ...context, workspaceId: 'other' } })
-    assert.equal(ui.find({ text: '⌖ Pick widget' }), null)
+    assert.equal(ui.find(agentMessage), null)
     assert.deepEqual(ui.errors, [])
     assert.deepEqual(ui.warnings, [])
+  } finally { ui.unmount() }
+})
+
+test('editing keeps the original widget; draft copy and one-click send stay separate from the list', async () => {
+  const ctx = { workspaceId: 'app', packageName: '.', runId: 'run-id' }
+  const runHistory = { historyId: ctx.runId, count: 0, firstId: null, lastId: null, evicted: 0, clearRevision: 0, records: [] }
+  const selection = (generation: number, name: string) => ({ status: 'selected', context: ctx, generation, error: null,
+    widget: { name, source: { file: 'lib/main.dart', line: generation, column: 3 }, parents: [] } })
+  const { host, calls } = hostWith({
+    'flutter.widgetPicker.state': () => selection(1, 'Button'),
+    'flutter.widgetFeedback.copy': () => ({ message: 'Feedback copied.' }),
+    'flutter.widgetFeedback.send': () => ({ message: 'Feedback accepted by the terminal.' })
+  })
+  const ui = await mount(panel, { host })
+  const press = (text: string) => ui.press({ type: 'Button', text })
+  const type = (text: string) => ui.type(agentMessage, text, { replace: true })
+  const sent = (action: string) => calls.filter(call => call.name === `flutter.widgetFeedback.${action}`).at(-1)?.input.annotations
+  try {
+    await ui.emit('workspace.changed', { context })
+    await ui.post('flutter.state', { ...snapshot, state: 'running', session: { title: 'Run', device: 'iPhone', mode: 'debug', canReload: true }, logHistory: runHistory })
+    await ui.post('flutter.widgetPicker', selection(1, 'Button'))
+    await type('First')
+    await press('Copy for chat')
+    assert.equal(sent('copy')[0].widgetName, 'Button')
+    await ui.toggle(messageOptions)
+    await press('Add annotation')
+    await ui.post('flutter.widgetPicker', selection(2, 'Text'))
+    await type('Second')
+    await press('Edit')
+    await type('Revised')
+    await press('Save annotation')
+    await press('Copy for chat')
+    const original = sent('copy')[0]
+    assert.equal(original.widgetName, 'Button')
+    assert.equal(original.source.line, 1)
+    assert.equal(original.comment, 'Revised')
+    assert.equal(ui.find(agentMessage)?.props.value, 'Second')
+    await ui.post('flutter.sourcesRefreshed', { ...ctx, runId: 'other' })
+    assert.ok(!ui.find({ text: /positions may be outdated/ }))
+    await ui.post('flutter.sourcesRefreshed', ctx)
+    assert.ok(ui.find({ text: /positions may be outdated/ }))
+    await ui.select({ label: 'Copy or send' }, 'draft')
+    await ui.post('flutter.widgetFeedback.agents', { workspaceId: 'app', status: 'ready', generation: 1, agents: [{ id: 'pi', label: 'Pi', agent: 'Pi', state: 'done', canSend: true, sessionId: 'session' }] })
+    assert.ok(ui.find({ type: 'Select', label: 'AI agent' }), 'Orca must render the agent selector before a recipient is chosen')
+    await ui.select({ type: 'Select', label: 'AI agent' }, 'pi')
+    assert.equal(sent('send'), undefined)
+    await press('Send to Agent')
+    assert.equal(calls.filter(call => call.name === 'flutter.widgetFeedback.send').length, 1)
+    assert.equal(sent('send').length, 1)
+    assert.equal(sent('send')[0].widgetName, 'Text')
+    assert.equal(sent('send')[0].comment, 'Second')
+    await press('Copy for chat')
+    assert.deepEqual(sent('copy'), [original])
+    assert.deepEqual(ui.errors, [])
   } finally { ui.unmount() }
 })
 
@@ -1038,20 +1104,25 @@ test('widget feedback crosses picker, annotation and copy flows', async () => {
   const selected = { status: 'selected', context: waiting.context, generation: 1, widget: { name: 'Button', source: { file: 'lib/main.dart', line: 12, column: 3 }, parents: [] }, error: null }
   const { host, calls } = hostWith({
     'flutter.widgetPicker.start': () => waiting,
-    'flutter.widgetPicker.state': () => waiting,
+    'flutter.widgetPicker.state': () => idlePicker,
     'flutter.widgetFeedback.copy': () => ({ message: 'Feedback copied.' })
   })
   const ui = await mount(panel, { host })
   try {
     await ui.emit('workspace.changed', { context })
     await ui.post('flutter.state', { ...snapshot, state: 'running', session: { title: 'Run', device: 'iPhone', mode: 'debug', canReload: true }, logHistory: runHistory })
-    await ui.press({ type: 'IconButton', label: 'Pick widget' })
+    await ui.press(pickForAgent)
     await ui.post('flutter.widgetPicker', selected)
-    await ui.type({ type: 'Textarea', label: 'Comment' }, 'Make the button wide', { replace: true })
+    await ui.type(agentMessage, 'Make the button wide', { replace: true })
+    assert.ok(ui.find({ text: /Open Pi, Codex or Claude Code/ }))
+    assert.equal(ui.find({ type: 'Button', text: 'Send to Agent' })?.props.disabled, true)
+    assert.equal(ui.find({ type: 'Button', text: 'Copy for chat' })?.props.disabled, false)
+    await ui.toggle(messageOptions)
     await ui.press({ type: 'Button', text: 'Add annotation' })
     assert.ok(ui.find({ text: 'Make the button wide' }))
-    await ui.press({ type: 'Button', text: 'Copy Markdown' })
+    await ui.press({ type: 'Button', text: 'Copy for chat' })
     assert.equal(calls.filter((call) => call.name === 'flutter.widgetFeedback.copy').length, 1)
+    assert.ok(ui.find({ text: 'Copied. Paste into your agent chat.' }))
     assert.deepEqual(ui.errors, [])
   } finally { ui.unmount() }
 })
@@ -1066,15 +1137,15 @@ test('widget feedback draft survives tab changes and reopening the picker in one
   try {
     await ui.emit('workspace.changed', { context })
     await ui.post('flutter.state', contextWithRun)
-    await ui.press({ type: 'IconButton', label: 'Pick widget' })
+    await ui.press(pickForAgent)
     await ui.post('flutter.widgetPicker', selected)
-    await ui.type({ type: 'Textarea', label: 'Comment' }, 'Keep this draft', { replace: true })
+    await ui.type(agentMessage, 'Keep this draft', { replace: true })
     await ui.select({ type: 'Tabs', label: 'Flutter areas' }, 'logs')
     await ui.select({ type: 'Tabs', label: 'Flutter areas' }, 'run')
-    assert.equal(ui.find({ type: 'Textarea', label: 'Comment' })?.props.value, 'Keep this draft')
-    await ui.press({ type: 'IconButton', label: 'Pick widget' })
+    assert.equal(ui.find(agentMessage)?.props.value, 'Keep this draft')
+    await ui.press(pickForAgent)
     await ui.post('flutter.widgetPicker', selected)
-    assert.equal(ui.find({ type: 'Textarea', label: 'Comment' })?.props.value, 'Keep this draft')
+    assert.equal(ui.find(agentMessage)?.props.value, 'Keep this draft')
     assert.deepEqual(ui.errors, [])
   } finally { ui.unmount() }
 })
@@ -1083,16 +1154,17 @@ test('widget feedback remains bounded with long widget paths and multiline annot
   const long = 'VeryLongWidgetName'.repeat(20)
   const waiting = { status: 'waiting', context: { workspaceId: 'app', packageName: '.', runId: 'run-id' }, generation: 1, widget: null, error: null }
   const selected = { status: 'selected', context: waiting.context, generation: 1, widget: { name: long, source: { file: `lib/${'deep/'.repeat(20)}main.dart`, line: 12, column: 3 }, parents: Array.from({ length: 32 }, (_, index) => ({ name: `${long}-${index}`, source: null })) }, error: null }
-  const { host } = hostWith({ 'flutter.widgetPicker.start': () => waiting, 'flutter.widgetPicker.state': () => waiting })
+  const { host } = hostWith({ 'flutter.widgetPicker.start': () => waiting, 'flutter.widgetPicker.state': () => idlePicker })
   const ui = await mount(panel, { host })
   try {
     await ui.emit('workspace.changed', { context })
     await ui.post('flutter.state', { ...snapshot, state: 'running', session: { title: 'Run', device: 'iPhone', mode: 'debug', canReload: true }, logHistory: { historyId: 'run-id', count: 0, firstId: null, lastId: null, evicted: 0, clearRevision: 0, records: [] } })
-    await ui.press({ type: 'IconButton', label: 'Pick widget' })
+    await ui.press(pickForAgent)
     await ui.post('flutter.widgetPicker', selected)
-    await ui.type({ type: 'Textarea', label: 'Comment' }, 'first line\nsecond line', { replace: true })
+    await ui.toggle(messageOptions)
+    await ui.type(agentMessage, 'first line\nsecond line', { replace: true })
     await ui.press({ type: 'Button', text: 'Add annotation' })
-    await ui.type({ type: 'Textarea', label: 'Comment' }, 'another annotation', { replace: true })
+    await ui.type(agentMessage, 'another annotation', { replace: true })
     await ui.press({ type: 'Button', text: 'Add annotation' })
     assert.ok(ui.find({ type: 'CodeView' }))
     assert.deepEqual(ui.errors, [])
@@ -1108,20 +1180,22 @@ test('copy hands the prepared annotations to the worker without contacting an ag
   }, error: null }
   const { host, calls } = hostWith({
     'flutter.widgetPicker.start': () => waiting,
-    'flutter.widgetPicker.state': () => waiting,
+    'flutter.widgetPicker.state': () => idlePicker,
     'flutter.widgetFeedback.copy': () => ({ message: 'Feedback copied.' })
   })
   const ui = await mount(panel, { host })
   try {
     await ui.emit('workspace.changed', { context })
     await ui.post('flutter.state', { ...snapshot, state: 'running', session: { title: 'Run', device: 'iPhone', mode: 'debug', canReload: true }, logHistory: runHistory })
-    await ui.press({ type: 'IconButton', label: 'Pick widget' })
+    await ui.press(pickForAgent)
     await ui.post('flutter.widgetPicker', selected)
+    await ui.toggle(widgetDetails)
+    await ui.toggle(messageOptions)
     // The selected widget and its parent candidate become two annotations.
-    await ui.type({ type: 'Textarea', label: 'Comment' }, 'The label is clipped', { replace: true })
+    await ui.type(agentMessage, 'The label is clipped', { replace: true })
     await ui.press({ type: 'Button', text: 'Add annotation' })
     await ui.select({ label: 'Widget parent' }, '1')
-    await ui.type({ type: 'Textarea', label: 'Comment' }, 'Why is this column full width?', { replace: true })
+    await ui.type(agentMessage, 'Why is this column full width?', { replace: true })
     await ui.press({ type: 'Button', text: 'Add annotation' })
     // The previewed markdown keeps the root-to-selection path and carries no VM internals.
     const markdown = ui.find({ type: 'CodeView' })?.props.code as string
@@ -1135,7 +1209,7 @@ test('copy hands the prepared annotations to the worker without contacting an ag
     assert.equal(markdown.includes('childIndex'), false)
     assert.equal(markdown.includes('SiblingText'), false)
     // Copy goes to the clipboard command only; no agent send RPC was issued.
-    await ui.press({ type: 'Button', text: 'Copy Markdown' })
+    await ui.press({ type: 'Button', text: 'Copy for chat' })
     assert.equal(calls.filter((call) => call.name === 'flutter.widgetFeedback.copy').length, 1)
     assert.equal(calls.some((call) => call.name === 'flutter.widgetFeedback.send'), false)
     assert.deepEqual(ui.errors, [])

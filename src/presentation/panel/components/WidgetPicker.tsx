@@ -1,5 +1,5 @@
-import { Box, Button, Select, Stack, Text } from 'orca'
-import type { WidgetPickerSnapshot, WidgetParentCandidate } from '../../../contracts/devtools.ts'
+import { Button, Collapsible, IconButton, Row, Select, Stack, Text } from 'orca'
+import type { WidgetPickerSnapshot } from '../../../contracts/devtools.ts'
 
 export type WidgetPickerProps = {
   t: (text: string, vars?: Record<string, string | number | boolean | null | undefined>) => string
@@ -23,31 +23,31 @@ function displayText(value: string, limit: number): string {
 export function WidgetPicker({ t, snapshot, selectedParent, onPick, onCancel, onParent, openFile }: WidgetPickerProps) {
   if (!snapshot || snapshot.status === 'idle') return null
   const widget = snapshot.widget
-  const parents: WidgetParentCandidate[] = widget?.parents ?? []
-  const current = widget ? { name: widget.name, source: widget.source } : null
-  const candidates = current ? [current, ...parents] : parents
-  const selected = candidates[Math.min(selectedParent, Math.max(0, candidates.length - 1))] ?? current
-  const status = snapshot.status === 'connecting' ? t('Connecting to Flutter Inspector…')
-    : snapshot.status === 'waiting' ? t('Tap a widget in the running app.')
-      : snapshot.status === 'loading' ? t('Reading selected widget…')
-        : snapshot.status === 'error' ? snapshot.error ?? t('Widget selection failed.')
-          : widget ? t('Widget selected') : t('Pick widget')
-  const selectedIndex = Math.min(selectedParent, Math.max(0, candidates.length - 1))
-  const selectedSource = selected?.source ?? null
-  const sourceLabel = displayText(position(selectedSource, t('Source position unavailable')), 180)
-  // The path reads from the root element down to the currently viewed candidate.
-  const parentPath = displayText(candidates.slice(selectedIndex).map((candidate) => displayText(candidate.name, 64)).reverse().join(' › '), 240)
-  return <Box maxWidth="100%"><Stack gap="xs">
-    <Text weight="semibold" truncate>⌖ {t('Pick widget')}</Text>
-    <Text muted size="xs" truncate>{status}</Text>
-    {widget ? <>
-      <Text weight="semibold" truncate>{displayText(selected?.name ?? widget.name, 120)}</Text>
-      <Text muted size="xs" truncate>{sourceLabel}</Text>
-      {selectedSource ? <Button size="sm" variant="outline" icon="open-external" onPress={() => openFile(selectedSource.file)}>{t('Open source')}</Button> : null}
-      {candidates.length > 1 ? <Select label={t('Widget parent')} value={String(selectedIndex)} options={candidates.map((candidate, index) => ({ value: String(index), label: displayText(`${candidate.name} · ${position(candidate.source, t('no source position'))}`, 180) }))} onChange={(value) => onParent(Number(value))} /> : null}
-      <Text muted size="xs" truncate>{parentPath}</Text>
-    </> : null}
-    <Button size="sm" variant="outline" icon="search" disabled={snapshot.status === 'connecting' || snapshot.status === 'loading'} onPress={onPick}>{t('Pick again')}</Button>
-    <Button size="sm" variant="outline" icon="close" onPress={onCancel}>{t('Cancel')}</Button>
-  </Stack></Box>
+  if (snapshot.status === 'error') {
+    return <Stack gap="xs">
+      <Text tone="danger">{snapshot.error ?? t('Widget selection failed.')}</Text>
+      <Row gap="xs">
+        <Button size="sm" onPress={onPick}>{t('Pick again')}</Button>
+        <Button size="sm" variant="outline" onPress={onCancel}>{t('Cancel')}</Button>
+      </Row>
+    </Stack>
+  }
+  if (!widget) return null
+  const candidates = [widget, ...widget.parents]
+  const selected = candidates[selectedParent] ?? widget
+  const source = selected.source
+  return <Stack gap="xs">
+    <Row justify="between" align="center">
+      <Text weight="semibold" truncate>{displayText(selected.name, 80)}</Text>
+      <IconButton size="sm" icon="close" label={t('Cancel')} onPress={onCancel} />
+    </Row>
+    <Text muted size="xs" truncate>{displayText(position(source, t('Source position unavailable')), 180)}</Text>
+    {source || candidates.length > 1 ? <Collapsible title={t('Widget details and parents')} defaultOpen={false}>
+      <Stack gap="xs">
+        {candidates.length > 1 ? <Select label={t('Widget parent')} value={String(selectedParent)} options={candidates.map((candidate, index) => ({ value: String(index), label: displayText(`${candidate.name} · ${position(candidate.source, t('no source position'))}`, 180) }))} onChange={value => onParent(Number(value))} /> : null}
+        <Text muted size="xs" truncate>{displayText(candidates.slice(selectedParent).map(item => item.name).reverse().join(' › '), 240)}</Text>
+        {source ? <Button size="sm" variant="outline" icon="open-external" onPress={() => openFile(source.file)}>{t('Open source')}</Button> : null}
+      </Stack>
+    </Collapsible> : null}
+  </Stack>
 }

@@ -55,6 +55,37 @@ function fakeClient(overrides: Record<string, (params: Record<string, unknown>) 
 
 const wait = (ms = 10) => new Promise((resolve) => setTimeout(resolve, ms))
 
+test('missing selection extensions reject startup instead of leaving a disconnected picker waiting', async () => {
+  const client = fakeClient({ getIsolate: () => ({ extensionRPCs: [INSPECTOR_SHOW] }) })
+  const picker = new WidgetPickerAdapter({ connect: async () => client })
+  await assert.rejects(picker.start('mock'), /selection is not available/)
+  assert.equal(client.calls.some(call => call.method === INSPECTOR_SHOW), false)
+})
+
+test('a delayed summary from the old isolate cannot complete the new selection', async () => {
+  let id = 'ui'
+  let release!: (value: unknown) => void
+  const delayed = new Promise(resolve => { release = resolve })
+  const client = fakeClient({
+    getVM: () => ({ isolates: [{ id }] }),
+    [SELECTED_SUMMARY]: params => params.isolateId === 'ui' ? delayed : { result: { description: 'Fresh', creationLocation: source } }
+  })
+  const names: string[] = []
+  const picker = new WidgetPickerAdapter({ connect: async () => client, onSelected: widget => { names.push(widget.name) } })
+  await picker.start('mock')
+  client.emit('Debug', 'Inspect', { isolateId: id })
+  id = 'next'
+  client.emit('Isolate', 'IsolateStart', { isolate: { id } })
+  await wait()
+  release({ result: { description: 'Old', creationLocation: source } })
+  await wait()
+  assert.deepEqual(names, [])
+  client.emit('Debug', 'Inspect', { isolateId: id })
+  await wait()
+  assert.deepEqual(names, ['Fresh'])
+  await picker.cancel()
+})
+
 // A scripted WebSocket for the real `createVmClient`: JSON-RPC requests are answered by a
 // Flutter-shaped brain and notifications carry the real `params.event` envelopes, so the adapter
 // is exercised over the actual wire decoding instead of direct handler calls.

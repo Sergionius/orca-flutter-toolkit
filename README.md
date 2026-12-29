@@ -4,7 +4,7 @@ Run Flutter apps, inspect widgets, read live logs and build locally in [Orca](ht
 
 ![Flutter Toolkit for Orca — Run. Debug. Inspect. Build.](assets/cover.webp)
 
-[Install](#install) · [First run](#first-run) · [Flutter Logs](#flutter-logs) · [DevTools](#devtools) · [Build](#local-build) · [Tests](#tests) · [AI agents](#ai-agent-integration) · [Troubleshooting](#troubleshooting)
+[Install](#install) · [First run](#first-run) · [Flutter Logs](#flutter-logs) · [DevTools](#devtools) · [Widget feedback](#widget-feedback-for-ai-agents) · [Build](#local-build) · [Tests](#tests) · [AI agents](#ai-agent-integration) · [Troubleshooting](#troubleshooting)
 
 ## Install
 
@@ -72,13 +72,19 @@ Expand **Run → DevTools** to open Flutter Inspector, Performance, CPU Profiler
 
 ## Widget feedback for AI agents
 
-In a running **Debug** Flutter app, press **Pick widget** next to Reload and Restart, then tap a widget in the app. The Run panel shows the widget name, available source location and parent chain. Choose a parent when needed and use **Open source** to open a verified project-relative file. The Inspector mode is cancelled when the selection is complete, while the card remains available for another selection.
+Tap a widget in your running app to ask about it or request a change. Flutter Toolkit includes the widget name, its path in the widget tree and the source location when available.
 
-The card keeps a draft in memory for the current workspace, package and Run. Choose **Change** or **Question**, enter a multiline comment and press **Add annotation** to build a list. Existing annotations can be edited or deleted. **Markdown preview** shows the exact content used by **Copy Markdown** and by sending the list to an agent; copying remains available without an agent and does not clear the list.
+1. Start a **Debug** run with Flutter Inspector available. Below the run controls, press **Select widget for AI agent**, then tap the widget in the app.
+2. Check the selection in **Run**. If you tapped a label but want to change the whole button, expand **Widget details and parents** and select the button. Use **Open source** to inspect the file when available.
+3. Type your request in **Message to agent**. Choose a Pi, Codex or Claude Code session in this workspace and press **Send to Agent** to send immediately. Or use **Copy for chat** to paste the Markdown into any chat without connecting an agent.
 
-**Refresh agents** lists supported Pi, Codex and Claude Code sessions in the focused workspace. Select a recipient to review the workspace, recipient and Markdown preview, then press **Send to Agent** twice to confirm. The worker rechecks the workspace, Run and agent session immediately before sending one intact Markdown message. A busy, missing or unverified session is rejected without losing the prepared annotations. Acceptance by the terminal does not claim that the agent completed the change; the existing Smart Reload integration handles a later agent completion.
+![An ElevatedButton selected in trip_details.dart with a request for Pi to make the Book trip button full width](docs/media/widget-feedback.webp)
 
-Widget picking requires an active Debug session with Flutter Inspector extensions. Profile and Release runs are not supported. The feature uses Orca `agents.list` and `terminal.sendText`; older Host API versions require the focused workspace to remain unchanged during the request. Terminal contents, VM Service identifiers, screenshots and absolute paths are never included in the feedback. Physical-device, emulator/simulator and live Pi/Codex/Claude Code delivery checks depend on the sessions available in the current Orca installation and must not be inferred from automated test doubles.
+**Review or group requests.** Under **Message options**, choose **Change** or **Question** and check **Markdown preview** before sending. To cover several widgets, use **Add annotation** for each one, then choose **Annotation list** instead of **Current draft** under **Copy or send**. Editing an annotation keeps its original widget and source location. After a reload or restart, pick the widget again if its location may have changed.
+
+**If an agent is missing**, open it in the current workspace and press **Refresh agents**. Stay in that workspace while sending, especially on older Orca versions. If the session is busy or can’t be verified, your draft and annotations stay in memory for this Run. Terminal acceptance means the message was delivered, not that the change is complete. See [AI agent integration](#ai-agent-integration) for automatic refresh after edits.
+
+The picker requires Flutter Inspector extensions and doesn’t work in Profile or Release mode. The plugin doesn’t attach screenshots, terminal output, VM Service identifiers or absolute file paths to your message.
 
 ## Local build
 
@@ -118,6 +124,8 @@ The complete first-run path is simply: install the plugin, approve the required 
 ### Manage the integration in Tools
 
 The Agent Integration section reports the automation, event permission, Agent Bridge, CLI, `AGENTS.md` and `CLAUDE.md` states. **Check integration** refreshes diagnostics. **Set up**, **Update** and **Remove integration** preview or manage only the selected components; project files are written only after the preview is confirmed. CLI changes affect this computer, while instruction changes affect the project and may appear in Git.
+
+![Flutter Toolkit CLI showing session status, filtered errors and recent log messages](docs/media/agents.webp)
 
 The bundled CLI is installed from the trusted plugin worker into a private managed directory. If you prefer a manual installation, use a checkout and a symlink:
 

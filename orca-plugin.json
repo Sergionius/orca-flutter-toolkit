@@ -32,6 +32,11 @@
       "caption": "Inspect the widget tree or open a DevTools page."
     },
     {
+      "path": "docs/media/widget-feedback.webp",
+      "alt": "An ElevatedButton in trip_details.dart and a message asking Pi to make the button full width",
+      "caption": "Pick a widget in the running app and send your agent a request with its source location."
+    },
+    {
       "path": "docs/media/build.webp",
       "alt": "Release Android App Bundle selected with signing checks and recent builds",
       "caption": "Check signing settings and find local build artifacts."
@@ -40,11 +45,6 @@
       "path": "docs/media/tests.webp",
       "alt": "Six passing tests grouped by file and a coverage report showing 94 percent of lines covered",
       "caption": "Review test results, timings and coverage by file."
-    },
-    {
-      "path": "docs/media/agents.webp",
-      "alt": "Flutter Toolkit CLI output for session status, filtered errors, hot reload and recent messages",
-      "caption": "Give a local coding agent access to the running app through the CLI."
     }
   ],
   "engines": {

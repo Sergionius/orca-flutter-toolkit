@@ -33,7 +33,7 @@ type Pending = { mode: RefreshMode; requests: RefreshRequest[]; waiters: Waiter[
 
 const skipped = (reason: RefreshResult['reason'], message: string): RefreshResult => ({ skipped: true, reason, message })
 
-export function createRefreshCoordinator(run: ManagedRun): RefreshCoordinator {
+export function createRefreshCoordinator(run: ManagedRun, onRefreshed?: () => void): RefreshCoordinator {
   let current: Pending | null = null
   let pending: Pending | null = null
   let disposed = false
@@ -72,6 +72,7 @@ export function createRefreshCoordinator(run: ManagedRun): RefreshCoordinator {
     const version = captured ?? requests.at(-1)?.version
     const message = await run.restart(mode === 'restart', reason)
     applied = version ? { version, mode } : undefined
+    if (!disposed && !run.done) onRefreshed?.()
     return { message, mode }
   }
 

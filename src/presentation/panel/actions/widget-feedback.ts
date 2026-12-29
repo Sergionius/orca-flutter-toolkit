@@ -1,75 +1,94 @@
 import { read, set } from 'orca'
 import type { WidgetPickerSnapshot } from '../../../contracts/devtools.ts'
-import type { WidgetFeedbackAgent, WidgetFeedbackAnnotation, WidgetFeedbackContext, WidgetFeedbackIntent } from '../../../contracts/widget-feedback.ts'
-import { MAX_ANNOTATIONS, MAX_COMMENT_LENGTH, formatWidgetFeedbackMarkdown, validateComment } from '../../../domain/devtools/widget-feedback.ts'
-import { widgetFeedback, widgetFeedbackAgentId, widgetFeedbackAgents, widgetFeedbackMessage, widgetFeedbackSending, widgetFeedbackSendArmed, ensureWidgetFeedback } from '../state/widget-feedback.ts'
+import type { WidgetFeedbackAgent, WidgetFeedbackContext, WidgetFeedbackIntent } from '../../../contracts/widget-feedback.ts'
+import { MAX_ANNOTATIONS, MAX_COMMENT_LENGTH, validateComment } from '../../../domain/devtools/widget-feedback.ts'
+import { widgetFeedback, widgetFeedbackAgentId, widgetFeedbackAgents, widgetFeedbackMessage, widgetFeedbackSending, ensureWidgetFeedback, draftAnnotation, feedbackItems, type FeedbackState } from '../state/widget-feedback.ts'
 
 type Rpc = { request(name: string, input: unknown, options?: { timeoutMs?: number }): Promise<any> }
-function contextOf(workspaceId: () => string | null, packageName: () => string | null, runId: () => string | null): WidgetFeedbackContext | null {
-  const workspace = workspaceId(); const run = runId(); return workspace && run ? { workspaceId: workspace, packageName: packageName(), runId: run } : null
-}
-function currentAnnotation(picker: WidgetPickerSnapshot | null, parentIndex: number): Omit<WidgetFeedbackAnnotation, 'id' | 'intent' | 'comment'> | null {
-  const widget = picker?.widget; if (!widget) return null
-  const candidates = [{ name: widget.name, source: widget.source }, ...widget.parents]
-  const selected = candidates[Math.min(parentIndex, candidates.length - 1)] ?? candidates[0]
-  // The exported path reads from the root available element down to the selected candidate.
-  return selected ? { widgetName: selected.name, source: selected.source, widgetPath: candidates.slice(Math.min(parentIndex, candidates.length - 1)).map((item) => item.name).reverse() } : null
-}
+let nextId = 0
 export function createWidgetFeedbackActions(rpc: Rpc, workspaceId: () => string | null, packageName: () => string | null, runId: () => string | null, picker: () => WidgetPickerSnapshot | null, parentIndex: () => number, generation: () => number, guarded: (work: () => Promise<string | void | null>) => Promise<void>) {
-  const context = () => contextOf(workspaceId, packageName, runId)
-  const update = (patch: (current: ReturnType<typeof ensureWidgetFeedback>) => ReturnType<typeof ensureWidgetFeedback>) => { const ctx = context(); if (ctx) set(widgetFeedback, patch(ensureWidgetFeedback(ctx))) }
+  const context = (): WidgetFeedbackContext | null => {
+    const workspace = workspaceId(); const run = runId()
+    return workspace && run ? { workspaceId: workspace, packageName: packageName(), runId: run } : null
+  }
+  const update = (patch: (current: FeedbackState) => FeedbackState) => {
+    const ctx = context(); if (!ctx) return
+    set(widgetFeedbackMessage, null)
+    set(widgetFeedback, patch(ensureWidgetFeedback(ctx)))
+  }
+  const change = (patch: Partial<FeedbackState['draft']>) => update(state => state.editing
+    ? { ...state, editing: { ...state.editing, ...patch } }
+    : { ...state, draft: { ...state.draft, ...patch } })
   return {
-    intent: (intent: WidgetFeedbackIntent) => update((state) => ({ ...state, draft: { ...state.draft, intent } })),
-    comment: (comment: string) => update((state) => ({ ...state, draft: { ...state.draft, comment: comment.slice(0, MAX_COMMENT_LENGTH) } })),
-    add: () => {
-      const ctx = context(); const current = ctx ? ensureWidgetFeedback(ctx) : null; const selected = currentAnnotation(picker(), parentIndex())
-      if (!current || !selected) { set(widgetFeedbackMessage, 'Select a widget before adding an annotation.'); return }
-      if (!validateComment(current.draft.comment)) { set(widgetFeedbackMessage, 'Enter a comment before adding an annotation.'); return }
-      if (current.annotations.length >= MAX_ANNOTATIONS) { set(widgetFeedbackMessage, 'The annotation limit has been reached.'); return }
-      set(widgetFeedback, { ...current, annotations: [...current.annotations, { ...selected, id: `${Date.now()}-${current.annotations.length}`, intent: current.draft.intent, comment: current.draft.comment.trim() }] })
-      set(widgetFeedbackMessage, null)
-    },
-    edit: (id: string) => update((state) => { const item = state.annotations.find((entry) => entry.id === id); return item ? { ...state, draft: { intent: item.intent, comment: item.comment }, annotations: state.annotations.filter((entry) => entry.id !== id) } : state }),
-    remove: (id: string) => update((state) => ({ ...state, annotations: state.annotations.filter((entry) => entry.id !== id) })),
+    intent: (intent: WidgetFeedbackIntent) => change({ intent }),
+    comment: (comment: string) => change({ comment: comment.slice(0, MAX_COMMENT_LENGTH) }),
+    target: (target: FeedbackState['target']) => update(state => ({ ...state, target })),
+    add: () => update(state => {
+      const edited = state.editing
+      if (edited) {
+        const comment = validateComment(edited.comment)
+        if (!comment) return state
+        return { ...state, editing: null, target: 'list', annotations: state.annotations.map(item => item.id === edited.id ? { ...edited, comment } : item) }
+      }
+      const item = draftAnnotation(state, picker(), parentIndex())
+      if (!item) { set(widgetFeedbackMessage, 'Enter a comment before adding an annotation.'); return state }
+      if (state.annotations.length >= MAX_ANNOTATIONS) { set(widgetFeedbackMessage, 'The annotation limit has been reached.'); return state }
+      const id = `annotation-${++nextId}`
+      const staleIds = state.staleGeneration === picker()?.generation ? [...state.staleIds, id] : state.staleIds
+      return { ...state, target: 'list', staleIds, annotations: [...state.annotations, { ...item, id }] }
+    }),
+    edit: (id: string | null) => update(state => ({ ...state, editing: state.annotations.find(item => item.id === id) ?? null })),
+    remove: (id: string) => update(state => ({ ...state, annotations: state.annotations.filter(item => item.id !== id), staleIds: state.staleIds.filter(value => value !== id) })),
     clear: () => {
       if (read(widgetFeedbackMessage) !== 'Clear annotations? Press again to confirm.') { set(widgetFeedbackMessage, 'Clear annotations? Press again to confirm.'); return }
-      update((state) => ({ ...state, annotations: [] })); set(widgetFeedbackMessage, null)
+      update(state => ({ ...state, annotations: [], staleIds: [], target: 'draft' }))
     },
-    markdown: () => formatWidgetFeedbackMarkdown(read(widgetFeedback)?.annotations ?? []),
     loadAgents: () => void guarded(async () => {
       const workspace = workspaceId()
       if (!workspace) return null
       const request = generation()
       const found = await rpc.request('flutter.widgetFeedback.agents', { workspaceId: workspace }, { timeoutMs: 30000 })
-      if (request === generation() && workspace === workspaceId()) { set(widgetFeedbackAgents, found); if (!found.agents.some((agent: WidgetFeedbackAgent) => agent.id === read(widgetFeedbackAgentId))) set(widgetFeedbackAgentId, null) }
+      if (request === generation() && workspace === workspaceId()) {
+        set(widgetFeedbackAgents, found)
+        if (!found.agents.some((agent: WidgetFeedbackAgent) => agent.id === read(widgetFeedbackAgentId))) set(widgetFeedbackAgentId, null)
+      }
       return null
     }),
     selectAgent: (id: string | null) => {
-      const found = read(widgetFeedbackAgents)?.agents.find((agent) => agent.id === id)
-      set(widgetFeedbackAgentId, found ? id : null); set(widgetFeedbackSendArmed, false)
+      const found = read(widgetFeedbackAgents)?.agents.find(agent => agent.id === id)
+      set(widgetFeedbackAgentId, found ? id : null)
     },
     send: async () => {
-      const ctx = context(); const state = ctx ? ensureWidgetFeedback(ctx) : null; const agentId = read(widgetFeedbackAgentId)
-      if (!ctx || !state?.annotations.length || !agentId) { set(widgetFeedbackMessage, 'Select an available AI agent and add at least one annotation.'); return }
-      const agent = read(widgetFeedbackAgents)?.agents.find((item) => item.id === agentId)
+      const ctx = context(); const agentId = read(widgetFeedbackAgentId)
+      if (!ctx || !agentId || read(widgetFeedbackSending)) return
+      const state = ensureWidgetFeedback(ctx)
+      const annotations = feedbackItems(state, picker(), parentIndex())
+      if (!annotations.length) return
+      const agent = read(widgetFeedbackAgents)?.agents.find(item => item.id === agentId)
       if (!agent?.canSend) { set(widgetFeedbackMessage, 'The selected AI agent is no longer available.'); set(widgetFeedbackAgentId, null); return }
-      if (!read(widgetFeedbackSendArmed)) { set(widgetFeedbackSendArmed, true); set(widgetFeedbackMessage, 'Review the message and press Send to Agent again to confirm.'); return }
-      if (read(widgetFeedbackSending)) return
-      const annotations = state.annotations.slice(); set(widgetFeedbackSending, true); set(widgetFeedbackSendArmed, false)
+      const payload = { ...ctx, agentId, annotations }
+      set(widgetFeedbackSending, true); set(widgetFeedbackMessage, null)
       try {
-        await rpc.request('flutter.widgetFeedback.send', { ...ctx, agentId, annotations }, { timeoutMs: 30000 })
+        await rpc.request('flutter.widgetFeedback.send', payload, { timeoutMs: 30000 })
         const current = read(widgetFeedback)
-        if (current?.context?.workspaceId === ctx.workspaceId && current.context.runId === ctx.runId) {
-          const sent = new Map(annotations.map((item) => [item.id, JSON.stringify(item)]))
-          set(widgetFeedback, { ...current, annotations: current.annotations.filter((item) => sent.get(item.id) !== JSON.stringify(item)) })
+        if (!current || current.context !== state.context) return
+        if (annotations[0].id === 'draft') {
+          if (current.draft === state.draft && JSON.stringify(draftAnnotation(current, picker(), parentIndex())) === JSON.stringify(annotations[0])) {
+            set(widgetFeedback, { ...current, draft: { ...current.draft, comment: '' }, target: current.annotations.length ? 'list' : 'draft' })
+          }
+        } else {
+          const remaining = current.annotations.filter(item => !annotations.includes(item) || current.editing?.id === item.id)
+          set(widgetFeedback, { ...current, annotations: remaining, staleIds: current.staleIds.filter(id => remaining.some(item => item.id === id)) })
         }
         set(widgetFeedbackMessage, 'Feedback accepted by the terminal.')
       } catch (error) { set(widgetFeedbackMessage, error instanceof Error ? error.message : 'Feedback could not be sent.') }
       finally { set(widgetFeedbackSending, false) }
     },
     copy: async () => {
-      const ctx = context(); const state = ctx ? ensureWidgetFeedback(ctx) : null; if (!ctx || !state?.annotations.length) { set(widgetFeedbackMessage, 'Add at least one annotation before copying.'); return }
-      try { await rpc.request('flutter.widgetFeedback.copy', { ...ctx, annotations: state.annotations }, { timeoutMs: 30000 }); set(widgetFeedbackMessage, 'Feedback copied.') }
+      const ctx = context(); if (!ctx) return
+      const annotations = feedbackItems(ensureWidgetFeedback(ctx), picker(), parentIndex())
+      if (!annotations.length) return
+      try { await rpc.request('flutter.widgetFeedback.copy', { ...ctx, annotations }, { timeoutMs: 30000 }); set(widgetFeedbackMessage, 'Feedback copied.') }
       catch (error) { set(widgetFeedbackMessage, error instanceof Error ? error.message : 'Clipboard is unavailable.') }
     }
   }

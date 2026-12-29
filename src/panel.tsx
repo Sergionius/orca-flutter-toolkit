@@ -149,11 +149,22 @@ export function setup(ctx: { subscriptions: unknown[] }): void {
       if (!snapshot.agents.some((agent) => agent.id === read(widgetFeedbackAgentId))) set(widgetFeedbackAgentId, null)
     }
   }))
+  ctx.subscriptions.push(plugin.on('flutter.sourcesRefreshed', (payload) => {
+    const refresh = payload as { workspaceId: string; runId: string }
+    const state = read(widgetFeedback)
+    if (!state?.context || refresh.workspaceId !== state.context.workspaceId || refresh.runId !== state.context.runId) return
+    const picker = read(widgetPicker)
+    set(widgetFeedback, { ...state, staleGeneration: picker?.widget ? picker.generation : null, staleIds: state.annotations.filter(item => item.source).map(item => item.id) })
+  }))
   ctx.subscriptions.push(plugin.on('flutter.widgetPicker', (payload) => {
     const picker = payload as import('./contracts/devtools.ts').WidgetPickerSnapshot
     if (picker.context?.workspaceId === workspace.get() || picker.context === null) {
       const current = read(widgetPicker)
-      if (!current || picker.generation >= current.generation) { set(widgetPicker, picker); if (picker.context && picker.widget) ensureWidgetFeedback(picker.context) }
+      if (!current || picker.generation >= current.generation) {
+        if (picker.generation !== current?.generation) set(widgetParentIndex, 0)
+        set(widgetPicker, picker)
+        if (picker.context && picker.widget) ensureWidgetFeedback(picker.context)
+      }
     }
   }))
   ctx.subscriptions.push(plugin.on('flutter.state', (payload) => {
@@ -166,8 +177,9 @@ export function setup(ctx: { subscriptions: unknown[] }): void {
       const runId = snapshot.logHistory?.historyId
       if (snapshot.workspaceId && runId) {
         const request = requests.get()
+        const before = read(widgetPicker)
         void rpc.request('flutter.widgetPicker.state', { workspaceId: snapshot.workspaceId, packageName: snapshot.packageName, runId }).then((picker) => {
-          if (request === requests.get() && (picker.context?.workspaceId === workspace.get() || picker.context === null)) { set(widgetPicker, picker); if (picker.context && picker.widget) ensureWidgetFeedback(picker.context) }
+          if (request === requests.get() && read(widgetPicker) === before && (picker.context?.workspaceId === workspace.get() || picker.context === null)) { set(widgetPicker, picker); if (picker.context && picker.widget) ensureWidgetFeedback(picker.context) }
         }).catch(() => {})
       }
     }
@@ -205,7 +217,7 @@ export default function Panel() {
   return (
     <Stack gap="md">
       {roots.length > 1 && roots.every((v) => read(projectNames)[v]) ? <Select label={t('Package')} value={read(activePackage) ?? ''} options={roots.map((v) => ({ value: v, label: read(projectNames)[v] }))} disabled={!!read(session) || building()} onChange={(v) => { resetToolsState(); void loadWorkspace(false, v) }} /> : null}
-      <PanelHeader t={t} busy={!!read(session) || read(pending) || building()} needsDevice={getRunTarget(t, act).needsDevice} start={getRunTarget(t, act).start} act={act} loadPackages={() => { if (!read(pub)) void loadPackages() }} refresh={() => void loadWorkspace(true)} building={building()} result={last} pickWidget={() => { set(tab, 'run'); devToolsActions.startWidgetPicker(); feedbackActions.loadAgents() }} />
+      <PanelHeader t={t} busy={!!read(session) || read(pending) || building()} needsDevice={getRunTarget(t, act).needsDevice} start={getRunTarget(t, act).start} act={act} loadPackages={() => { if (!read(pub)) void loadPackages() }} refresh={() => void loadWorkspace(true)} building={building()} result={last} cancelPick={devToolsActions.cancelWidgetPicker} pickWidget={() => { set(tab, 'run'); devToolsActions.startWidgetPicker(); feedbackActions.loadAgents() }} />
       {side ? (
         <Row justify="between" align="center">
           <Heading level={3}>{side === 'problems' ? t('Problems') : side === 'packages' ? t('Packages') : t('Settings')}</Heading>

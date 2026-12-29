@@ -190,6 +190,8 @@ export class WidgetPickerAdapter {
   private epoch = 0
   private active = false
   private lastRequestAt = 0
+  private rebind = 0
+  private rebinding: Promise<void> | null = null
   private navigation: WidgetSourcePosition | null = null
   private navigationGeneration = 0
   private ownsInspector = false
@@ -240,21 +242,28 @@ export class WidgetPickerAdapter {
       // Subscribe before enabling selection: the first Inspect event may be emitted immediately.
       this.unlisten.push(await client.listen('Debug', (event) => this.handleEvent(event)))
       this.unlisten.push(await client.listen('ToolEvent', (event) => this.handleEvent(event), { optional: true }))
-      this.unlisten.push(await client.listen('Isolate', (event) => { if (event.eventKind === 'IsolateStart') void this.refreshIsolate() }, { optional: true }))
+      this.unlisten.push(await client.listen('Isolate', (event) => {
+        if (event.eventKind !== 'IsolateStart') return
+        const pending = this.refreshIsolate()
+        this.rebinding = pending
+        void pending.finally(() => { if (this.rebinding === pending) this.rebinding = null })
+      }, { optional: true }))
       if (this.ownsInspector) await client.call(INSPECTOR_SHOW, { isolateId: isolate, enabled: true })
       // A cancel landed while the Inspector was being enabled: undo the enable so no finished
       // async start leaves an active selection mode behind.
       if (epoch !== this.epoch) { await this.cancel(true); return }
     } catch (error) {
-      await this.cancel(false)
-      // A failure caused by the picker's own cancellation is not a start failure to report.
+      // Check ownership before cleanup: cancel itself advances the epoch.
       if (epoch !== this.epoch) return
-      throw error
+      await this.cancel(false)
+      throw toSafeError(error)
     }
   }
 
   async cancel(disable = true): Promise<void> {
     this.epoch++
+    this.rebind++
+    this.rebinding = null
     this.active = false
     this.generation++
     for (const stop of this.unlisten.splice(0)) stop()
@@ -278,6 +287,8 @@ export class WidgetPickerAdapter {
   private async refreshIsolate(): Promise<void> {
     const client = this.client
     if (!client || !this.active) return
+    const attempt = ++this.rebind
+    const current = () => this.active && attempt === this.rebind && client === this.client
     let timer: ReturnType<typeof setTimeout> | undefined
     try {
       const isolate = await Promise.race([
@@ -286,17 +297,23 @@ export class WidgetPickerAdapter {
           timer = setTimeout(() => reject(new Error('VM isolate refresh timed out')), ISOLATE_REFRESH_TIMEOUT)
         })
       ])
-      if (!this.active) return
+      if (!current()) return
       // The rebound isolate must provide the same Inspector extensions the mode started with.
       const vmIsolate = await client.call('getIsolate', { isolateId: isolate }, { timeout: this.timeout }) as AnyRecord | undefined
       const extensions = Array.isArray(vmIsolate?.extensionRPCs) ? vmIsolate.extensionRPCs : []
       if (!extensions.includes(INSPECTOR_SHOW) || !extensions.includes(SELECTED_SUMMARY) || !extensions.includes(SELECTED_WIDGET)) {
         throw new Error('Flutter Inspector widget selection is not available in this app.')
       }
-      if (!this.active) return
+      if (!current() || isolate === this.isolate) return
+      // A read already in flight belongs to the old isolate, even if its RPC succeeds later.
+      this.generation++
+      this.lastRequestAt = 0
+      this.navigation = null
+      this.navigationGeneration = 0
       this.isolate = isolate
-      if (this.ownsInspector) await client.call(INSPECTOR_SHOW, { isolateId: isolate, enabled: true })
+      if (this.ownsInspector) await client.call(INSPECTOR_SHOW, { isolateId: isolate, enabled: true }, { timeout: this.timeout })
     } catch {
+      if (!current()) return
       this.onError?.(new Error('Flutter Inspector isolate is unavailable after restart. Try selecting again.'))
       await this.cancel(true)
     } finally {
@@ -356,6 +373,9 @@ export class WidgetPickerAdapter {
       if (objectId) {
         try { parents = await client.call(PARENT_CHAIN, { isolateId: isolate, arg: objectId, objectGroup: groups[2] }, { timeout: this.timeout }) } catch { parents = null }
       }
+      // The old reply can arrive while getIsolate is still deciding whether this is a restart
+      // or just a background isolate starting. Publish only after that decision.
+      while (this.rebinding && this.isCurrent(generation)) await this.rebinding
       if (!this.isCurrent(generation)) return
       const selected = normalizeSelectedWidget(summary, detail, parents)
       // An empty answer is the expected "nothing selected yet"; it keeps the mode waiting.

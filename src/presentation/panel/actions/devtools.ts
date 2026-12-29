@@ -1,4 +1,4 @@
-import { set } from 'orca'
+import { read, set } from 'orca'
 import type { WidgetPickerSnapshot, WidgetTreeSnapshot } from '../../../contracts/devtools.ts'
 import { widgetExpanded, widgetPicker, widgetSelected, widgetTree } from '../state/devtools.ts'
 import { widgetGroupKeys } from '../state/devtools.ts'
@@ -14,8 +14,19 @@ export function createDevToolsActions(rpc: Rpc, generation: () => number, worksp
       const context = pickerContext()
       if (!context?.workspaceId) return 'No active Flutter run is available.'
       const request = generation()
-      const snapshot = await rpc.request('flutter.widgetPicker.start', context, { timeoutMs: 120000 }) as WidgetPickerSnapshot
-      if (request === generation() && snapshot.context?.workspaceId === workspace()) set(widgetPicker, snapshot)
+      const previous = read(widgetPicker)
+      // Give immediate guidance before the worker connects to the device.
+      const connecting: WidgetPickerSnapshot = { context, generation: previous?.generation ?? 0, status: 'connecting', widget: null, error: null }
+      set(widgetPicker, connecting)
+      try {
+        const snapshot = await rpc.request('flutter.widgetPicker.start', context, { timeoutMs: 120000 }) as WidgetPickerSnapshot
+        const current = read(widgetPicker)
+        if (request !== generation() || snapshot.context?.workspaceId !== workspace() || context.runId !== runId()) return null
+        if (current === connecting || !current || current.generation < snapshot.generation || (current.generation === snapshot.generation && current.status === 'connecting')) set(widgetPicker, snapshot)
+      } catch (error) {
+        if (read(widgetPicker) === connecting) set(widgetPicker, previous)
+        throw error
+      }
       return null
     }),
     cancelWidgetPicker: () => void guarded(async () => {
