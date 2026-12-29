@@ -45,6 +45,8 @@ import { createDeviceVerification } from './application/devices/verification.ts'
 import { createSdkService } from './application/sdk/service.ts'
 import { discoverProjects } from './adapters/node/project-discovery.ts'
 import { createOrcaWorkspaceHost } from './adapters/orca/workspace.ts'
+import { createFeedbackAgentsAdapter } from './adapters/orca/feedback-agents.ts'
+import { createWidgetFeedbackAgents } from './application/devtools/widget-feedback.ts'
 import { createPreferencesStore } from './adapters/storage/preferences.ts'
 import { createWorkspaceManager } from './application/session/workspace.ts'
 import { createBuildService, type BuildService } from './application/build/service.ts'
@@ -119,6 +121,7 @@ export type ApplicationOptions = {
   activity?: ActivityCoordinator
   devtools?: DevToolsOptions
   onWidgetPickerChange?: (snapshot: WidgetPickerSnapshot) => void
+  onWidgetFeedbackAgentsChange?: (snapshot: import('./contracts/widget-feedback.ts').WidgetFeedbackAgentsSnapshot) => void
 }
 
 const commands = createFlutterCommands()
@@ -150,6 +153,11 @@ export function createApplication(
     }
   })
   const packageName = () => workspaceManager.packageName() ?? null
+  const feedbackAgents = createWidgetFeedbackAgents({
+    adapter: createFeedbackAgentsAdapter(orca),
+    currentWorkspace: () => workspaceManager.id ?? null
+  })
+  const unsubscribeFeedbackAgents = options.onWidgetFeedbackAgentsChange ? feedbackAgents.subscribe(options.onWidgetFeedbackAgentsChange) : () => {}
   const agentSetup = createAgentSetup({
     cli: cliSetup,
     instructions: instructionSetup,
@@ -203,7 +211,8 @@ export function createApplication(
       () => runService?.dispose(),
       () => agentAutoRefresh?.dispose(),
       () => devtoolsService?.dispose(),
-      () => agentActivity.dispose()
+      () => agentActivity.dispose(),
+      () => { unsubscribeFeedbackAgents(); feedbackAgents.dispose() }
     ]
   })
 
@@ -444,6 +453,10 @@ export function createApplication(
     await devtoolsService.cancelWidgetPicker()
     return devtoolsService.widgetPicker.snapshot()
   }
+  const widgetFeedbackAgents = async (workspaceId: string) => {
+    if (workspaceManager.id !== workspaceId) throw new Error('Workspace changed. Try again.')
+    return feedbackAgents.list(workspaceId)
+  }
   const copyWidgetFeedback = async (input: WidgetFeedbackCopyInput) => {
     checkWidgetPickerContext(input)
     const markdown = formatWidgetFeedbackMarkdown(input.annotations)
@@ -596,6 +609,7 @@ export function createApplication(
     startWidgetPicker,
     cancelWidgetPicker,
     copyWidgetFeedback,
+    widgetFeedbackAgents,
     inspectWidget: devtoolsService.startWidgetPicker,
     cancelInspectWidget: devtoolsService.cancelWidgetPicker,
     startLogStream,

@@ -387,5 +387,16 @@ export const RU: Record<string, string> = {
   'Auto': 'Авто',
   'English': 'English',
   'Русский': 'Русский',
-  '简体中文': '简体中文'
+  '简体中文': '简体中文',
+  'AI agent': 'AI-агент',
+  'Refresh agents': 'Обновить список агентов',
+  'Select an agent': 'Выберите агента',
+  'No available AI agents.': 'Нет доступных AI-агентов.',
+  'Agent list is unavailable.': 'Список агентов недоступен.',
+  'Agent access is not permitted.': 'Нет разрешения на доступ к агентам.',
+  'Agent workspace could not be verified.': 'Не удалось подтвердить workspace агента.',
+  'Working': 'Работает',
+  'Blocked': 'Заблокирован',
+  'Waiting': 'Ожидает ответа',
+  'Done': 'Завершил'
 }

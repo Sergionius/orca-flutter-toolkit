@@ -1,8 +1,8 @@
 import { read, set } from 'orca'
 import type { WidgetPickerSnapshot } from '../../../contracts/devtools.ts'
-import type { WidgetFeedbackAnnotation, WidgetFeedbackContext, WidgetFeedbackIntent } from '../../../contracts/widget-feedback.ts'
+import type { WidgetFeedbackAgent, WidgetFeedbackAnnotation, WidgetFeedbackContext, WidgetFeedbackIntent } from '../../../contracts/widget-feedback.ts'
 import { MAX_ANNOTATIONS, MAX_COMMENT_LENGTH, formatWidgetFeedbackMarkdown, validateComment } from '../../../domain/devtools/widget-feedback.ts'
-import { widgetFeedback, widgetFeedbackMessage, ensureWidgetFeedback } from '../state/widget-feedback.ts'
+import { widgetFeedback, widgetFeedbackAgentId, widgetFeedbackAgents, widgetFeedbackMessage, ensureWidgetFeedback } from '../state/widget-feedback.ts'
 
 type Rpc = { request(name: string, input: unknown, options?: { timeoutMs?: number }): Promise<any> }
 function contextOf(workspaceId: () => string | null, packageName: () => string | null, runId: () => string | null): WidgetFeedbackContext | null {
@@ -14,7 +14,7 @@ function currentAnnotation(picker: WidgetPickerSnapshot | null, parentIndex: num
   const selected = candidates[Math.min(parentIndex, candidates.length - 1)] ?? candidates[0]
   return selected ? { widgetName: selected.name, source: selected.source, widgetPath: candidates.slice(Math.min(parentIndex, candidates.length - 1)).map((item) => item.name) } : null
 }
-export function createWidgetFeedbackActions(rpc: Rpc, workspaceId: () => string | null, packageName: () => string | null, runId: () => string | null, picker: () => WidgetPickerSnapshot | null, parentIndex: () => number) {
+export function createWidgetFeedbackActions(rpc: Rpc, workspaceId: () => string | null, packageName: () => string | null, runId: () => string | null, picker: () => WidgetPickerSnapshot | null, parentIndex: () => number, generation: () => number, guarded: (work: () => Promise<string | void | null>) => Promise<void>) {
   const context = () => contextOf(workspaceId, packageName, runId)
   const update = (patch: (current: ReturnType<typeof ensureWidgetFeedback>) => ReturnType<typeof ensureWidgetFeedback>) => { const ctx = context(); if (ctx) set(widgetFeedback, patch(ensureWidgetFeedback(ctx))) }
   return {
@@ -35,6 +35,18 @@ export function createWidgetFeedbackActions(rpc: Rpc, workspaceId: () => string 
       update((state) => ({ ...state, annotations: [] })); set(widgetFeedbackMessage, null)
     },
     markdown: () => formatWidgetFeedbackMarkdown(read(widgetFeedback)?.annotations ?? []),
+    loadAgents: () => void guarded(async () => {
+      const workspace = workspaceId()
+      if (!workspace) return null
+      const request = generation()
+      const found = await rpc.request('flutter.widgetFeedback.agents', { workspaceId: workspace }, { timeoutMs: 30000 })
+      if (request === generation() && workspace === workspaceId()) { set(widgetFeedbackAgents, found); if (!found.agents.some((agent: WidgetFeedbackAgent) => agent.id === read(widgetFeedbackAgentId))) set(widgetFeedbackAgentId, null) }
+      return null
+    }),
+    selectAgent: (id: string | null) => {
+      const found = read(widgetFeedbackAgents)?.agents.find((agent) => agent.id === id)
+      set(widgetFeedbackAgentId, found ? id : null)
+    },
     copy: async () => {
       const ctx = context(); const state = ctx ? ensureWidgetFeedback(ctx) : null; if (!ctx || !state?.annotations.length) { set(widgetFeedbackMessage, 'Add at least one annotation before copying.'); return }
       try { await rpc.request('flutter.widgetFeedback.copy', { ...ctx, annotations: state.annotations }, { timeoutMs: 30000 }); set(widgetFeedbackMessage, 'Feedback copied.') }

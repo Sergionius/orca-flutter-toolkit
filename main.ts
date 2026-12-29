@@ -17,6 +17,9 @@ export default async function activate(orca: OrcaAPI) {
     onWidgetPickerChange: (snapshot) => {
       orca.panels.post('flutter.widgetPicker', snapshot as unknown as Parameters<typeof orca.panels.post>[1])
     },
+    onWidgetFeedbackAgentsChange: (snapshot) => {
+      orca.panels.post('flutter.widgetFeedback.agents', snapshot as unknown as Parameters<typeof orca.panels.post>[1])
+    },
     onLaunch: async (run) => {
       try {
         if (await orca.settings.get('agentBridge') === false || run.done) return

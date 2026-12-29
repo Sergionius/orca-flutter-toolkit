@@ -37,6 +37,11 @@ const widgetSource = (value: unknown): boolean => {
   if (!record(value) || typeof value.file !== 'string' || value.file.startsWith('/') || value.file.split('/').includes('..')) return false
   return (value.line === null || (Number.isInteger(value.line) && typeof value.line === 'number' && value.line >= 1)) && (value.column === null || (Number.isInteger(value.column) && typeof value.column === 'number' && value.column >= 1))
 }
+const widgetFeedbackAgents = (value: unknown): boolean => record(value) && typeof value.workspaceId === 'string' && value.workspaceId.length > 0 && value.workspaceId.length <= 512
+const widgetFeedbackAgentSnapshot = (value: unknown): boolean => {
+  if (!record(value) || (typeof value.workspaceId !== 'string' && value.workspaceId !== null) || !Number.isInteger(value.generation) || !['ready', 'unavailable'].includes(String(value.status)) || (value.error !== null && typeof value.error !== 'string') || !Array.isArray(value.agents) || value.agents.length > 50) return false
+  return value.agents.every((agent: unknown) => record(agent) && typeof agent.id === 'string' && agent.id.length > 0 && agent.id.length <= 512 && typeof agent.label === 'string' && agent.label.length > 0 && agent.label.length <= 200 && ['Pi', 'Codex', 'Claude Code'].includes(String(agent.agent)) && ['working', 'blocked', 'waiting', 'done'].includes(String(agent.state)) && (agent.sessionId === null || typeof agent.sessionId === 'string') && typeof agent.canSend === 'boolean')
+}
 const widgetFeedbackCopy = (value: unknown): boolean => {
   if (!record(value) || !widgetPickerContext(value)) return false
   if (!Array.isArray(value.annotations) || value.annotations.length < 1 || value.annotations.length > MAX_FEEDBACK_ANNOTATIONS) return false
@@ -94,6 +99,7 @@ const inputChecks: Record<CommandName, (value: unknown) => boolean> = {
   'flutter.widgetPicker.cancel': widgetPickerContext,
   'flutter.widgetPicker.state': widgetPickerContext,
   'flutter.widgetFeedback.copy': widgetFeedbackCopy,
+  'flutter.widgetFeedback.agents': widgetFeedbackAgents,
   'flutter.startLogStream': (v) => record(v) && optionalString(v.workspaceId) && optionalString(v.id),
   'flutter.stopLogStream': (v) => record(v) && optionalString(v.workspaceId),
   'flutter.sdkInfo': (v) => record(v),
@@ -133,6 +139,10 @@ export function assertCommandOutput<K extends CommandName>(name: K, value: unkno
   }
   if (name === 'agent.setup.apply') {
     if (!setupResult(value)) throw new Error(`Invalid output for ${name}`)
+    return
+  }
+  if (name === 'flutter.widgetFeedback.agents') {
+    if (!widgetFeedbackAgentSnapshot(value)) throw new Error(`Invalid output for ${name}`)
     return
   }
   if (name === 'flutter.widgetFeedback.copy') {

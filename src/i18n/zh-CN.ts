@@ -387,5 +387,16 @@ export const ZH_CN: Record<string, string> = {
   'Auto': '自动',
   'English': 'English',
   'Русский': 'Русский',
-  '简体中文': '简体中文'
+  '简体中文': '简体中文',
+  'AI agent': 'AI 代理',
+  'Refresh agents': '刷新代理列表',
+  'Select an agent': '选择代理',
+  'No available AI agents.': '没有可用的 AI 代理。',
+  'Agent list is unavailable.': '代理列表不可用。',
+  'Agent access is not permitted.': '没有访问代理的权限。',
+  'Agent workspace could not be verified.': '无法验证代理工作区。',
+  'Working': '工作中',
+  'Blocked': '已阻止',
+  'Waiting': '等待回复',
+  'Done': '已完成'
 }
