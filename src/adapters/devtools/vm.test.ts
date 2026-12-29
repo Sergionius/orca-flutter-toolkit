@@ -157,6 +157,66 @@ test('vm client decodes extension, isolate lifecycle and legacy events, dropping
   }
 })
 
+test('a remote close after a successful connection notifies onClose exactly once and fails pending calls', async () => {
+  const { client, socket } = await openClient()
+  try {
+    let closes = 0
+    const remove = client.onClose?.(() => { closes++ })
+    const pending = client.call('slow')
+    // The real remote disconnect sequence: a socket error event followed by the close event.
+    socket.emit('error')
+    socket.close()
+    await assert.rejects(pending, /connection closed/)
+    // Exactly one notification no matter how error and close queue up.
+    assert.equal(closes, 1)
+    remove?.()
+  } finally {
+    globalThis.WebSocket = originalWebSocket
+  }
+})
+
+test('explicit and repeated close still notify onClose handlers only once', async () => {
+  const { client, socket } = await openClient()
+  try {
+    let closes = 0
+    const remove = client.onClose?.(() => { closes++ })
+    client.close()
+    client.close()
+    socket.close()
+    assert.equal(closes, 1)
+    remove?.()
+  } finally {
+    globalThis.WebSocket = originalWebSocket
+  }
+})
+
+test('a connection closed before open rejects the connection attempt', async () => {
+  FakeWebSocket.instances = []
+  globalThis.WebSocket = FakeWebSocket as unknown as typeof WebSocket
+  try {
+    const connecting = createVmClient('http://127.0.0.1:1234/TOKEN=/')
+    const socket = FakeWebSocket.instances[0]
+    socket.close()
+    await assert.rejects(connecting, /Could not connect to the VM service/)
+  } finally {
+    globalThis.WebSocket = originalWebSocket
+  }
+})
+
+test('the connection attempt is bounded and closes the socket instead of waiting forever', async () => {
+  FakeWebSocket.instances = []
+  globalThis.WebSocket = FakeWebSocket as unknown as typeof WebSocket
+  try {
+    const connecting = createVmClient('http://127.0.0.1:1234/TOKEN=/', { connectTimeout: 20 })
+    const socket = FakeWebSocket.instances[0]
+    await assert.rejects(connecting, /Could not connect to the VM service/)
+    // No socket resource is left in the connecting state after the bounded wait.
+    assert.equal(socket.readyState, 3)
+  } finally {
+    globalThis.WebSocket = originalWebSocket
+  }
+})
+
 test('vm client rejects pending calls on close and supports cancellation and reconnect', async () => {
   FakeWebSocket.instances = []
   globalThis.WebSocket = FakeWebSocket as unknown as typeof WebSocket

@@ -37,6 +37,9 @@ export type VmCallOptions = {
   timeout?: number
 }
 
+// A wedged VM service must not leave the picker connecting forever.
+export const VM_CONNECT_TIMEOUT = 10_000
+
 export type VmListenOptions = {
   optional?: boolean
 }
@@ -91,7 +94,7 @@ const vmError = (message: unknown, fallback: string): Error => {
 }
 
 // One connection can serve commands and VM Service notifications for the whole selection mode.
-export function createVmClient(uri: string): Promise<VmClient> {
+export function createVmClient(uri: string, options: { connectTimeout?: number } = {}): Promise<VmClient> {
   const url = vmWsUrl(uri)
   if (!url) return Promise.reject(new Error('No VM service. Run the app first.'))
   return new Promise((resolve, reject) => {
@@ -99,6 +102,7 @@ export function createVmClient(uri: string): Promise<VmClient> {
     let next = 1
     let settled = false
     let closed = false
+    let connectTimer: ReturnType<typeof setTimeout> | undefined
     const pending = new Map<number, PendingEntry>()
     const listeners = new Map<string, Set<(event: VmEvent) => void>>()
     const listening = new Set<string>()
@@ -112,23 +116,26 @@ export function createVmClient(uri: string): Promise<VmClient> {
       }
       pending.clear()
     }
-    const failConnection = (error: Error) => {
+    // Remote close, socket errors, the bounded connect wait and the explicit client.close() all end
+    // the connection through this one idempotent shutdown: the connect promise settles once, pending
+    // RPCs fail with a controlled error, and onClose handlers fire exactly once with no timers,
+    // subscriptions or handlers left behind on either side of the socket.
+    const shutdown = (error: Error) => {
+      if (connectTimer !== undefined) { clearTimeout(connectTimer); connectTimer = undefined }
       if (!settled) { settled = true; reject(error) }
-      if (!closed) {
-        closed = true
-        failPending(error)
-        for (const listener of closeListeners) { try { listener() } catch {} }
-        closeListeners.clear()
-      }
-    }
-
-    socket.addEventListener('error', () => failConnection(new Error('Could not connect to the VM service.')))
-    socket.addEventListener('close', () => {
+      if (closed) return
       closed = true
-      failPending(new Error('VM service connection closed'))
+      failPending(error)
       listeners.clear()
       listening.clear()
-      if (!settled) { settled = true; reject(new Error('Could not connect to the VM service.')) }
+      for (const listener of closeListeners) { try { listener() } catch {} }
+      closeListeners.clear()
+      try { socket.close() } catch { /* already gone */ }
+    }
+
+    socket.addEventListener('error', () => shutdown(new Error(settled ? 'VM service connection closed' : 'Could not connect to the VM service.')))
+    socket.addEventListener('close', () => {
+      shutdown(settled ? new Error('VM service connection closed') : new Error('Could not connect to the VM service.'))
     })
     socket.addEventListener('message', (event) => {
       let message: Record<string, unknown>
@@ -153,9 +160,14 @@ export function createVmClient(uri: string): Promise<VmClient> {
       else entry.resolve(message.result)
     })
 
+    // The bounded connect wait: a silent VM service cannot keep the picker in `connecting` forever.
+    connectTimer = setTimeout(() => shutdown(new Error('Could not connect to the VM service.')), options.connectTimeout ?? VM_CONNECT_TIMEOUT)
+    connectTimer.unref?.()
+
     socket.addEventListener('open', () => {
       if (settled || closed) return
       settled = true
+      if (connectTimer !== undefined) { clearTimeout(connectTimer); connectTimer = undefined }
       const call = (method: string, params: Record<string, unknown> = {}, options: VmCallOptions = {}) =>
         new Promise<unknown>((ok, fail) => {
           if (closed || socket.readyState !== WebSocket.OPEN) { fail(new Error('VM service connection closed')); return }
@@ -208,7 +220,7 @@ export function createVmClient(uri: string): Promise<VmClient> {
         call,
         listen,
         onClose: (handler) => { closeListeners.add(handler); return () => closeListeners.delete(handler) },
-        close: () => { if (!closed) { closed = true; failPending(new Error('VM service connection closed')); for (const listener of closeListeners) { try { listener() } catch {} }; closeListeners.clear(); socket.close() } }
+        close: () => shutdown(new Error('VM service connection closed'))
       })
     })
   })

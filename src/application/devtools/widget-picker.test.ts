@@ -15,6 +15,7 @@ function fixture({ freshRunPerCall = false } = {}) {
   }
   let currentRun: any = makeRun('run-1')
   let selected: ((widget: SelectedWidget) => void) | undefined
+  let reportError: ((error: Error) => void) | undefined
   let starts = 0
   let cancels = 0
   const service = createWidgetPickerService({
@@ -22,14 +23,15 @@ function fixture({ freshRunPerCall = false } = {}) {
     packageName: () => 'app',
     // Mirrors src/composition.ts: every read rebuilds the run object with the same identity.
     activeRun: () => (freshRunPerCall && currentRun ? { ...currentRun } : currentRun),
-    picker: (onSelected) => {
+    picker: (onSelected, onError) => {
       selected = onSelected
+      reportError = onError
       return { start: async () => { starts++ }, cancel: async () => { cancels++ } }
     },
     isInside: (root, file) => file === root || file.startsWith(`${root}/`),
     relativePath: (root, file) => file.slice(root.length + 1)
   })
-  return { service, get selected() { return selected }, currentRun, replace(run: any) { currentRun = run }, makeRun, closeRun: (index = 0) => closeGates[index]?.(), get starts() { return starts }, get cancels() { return cancels } }
+  return { service, get selected() { return selected }, get reportError() { return reportError }, currentRun, replace(run: any) { currentRun = run }, makeRun, closeRun: (index = 0) => closeGates[index]?.(), get starts() { return starts }, get cancels() { return cancels } }
 }
 
 const widget: SelectedWidget = {
@@ -158,4 +160,84 @@ test('a late close of the previous run does not cancel a newer selection', async
   await new Promise((resolve) => setImmediate(resolve))
   assert.equal(f.service.snapshot().status, 'waiting')
   assert.equal(f.cancels, 1)
+})
+
+test('an adapter error reaches the snapshot as a retryable failure and a retry starts clean', async () => {
+  const f = fixture()
+  await f.service.start()
+  f.reportError?.(new Error('VM service connection closed. Try selecting again.'))
+  const failed = f.service.snapshot()
+  assert.equal(failed.status, 'error')
+  assert.equal(failed.error, 'VM service connection closed. Try selecting again.')
+  assert.equal(failed.context?.workspaceId, 'workspace')
+  assert.equal(failed.context?.runId, 'run-1')
+  // The error state keeps the mode retryable: a new selection starts a clean waiting mode.
+  const retry = await f.service.start()
+  assert.equal(retry.status, 'waiting')
+  assert.equal(retry.error, null)
+  assert.equal(retry.widget, null)
+  f.selected?.(widget)
+  assert.equal(f.service.snapshot().status, 'selected')
+})
+
+test('errors of a stale adapter are ignored after a restart, a cancel and dispose', async () => {
+  const f = fixture()
+  await f.service.start()
+  const stale = f.reportError!
+  await f.service.start()
+  stale(new Error('stale connection closed'))
+  assert.equal(f.service.snapshot().status, 'waiting')
+  assert.equal(f.service.snapshot().error, null)
+  await f.service.cancel()
+  stale(new Error('stale error after cancel'))
+  assert.equal(f.service.snapshot().status, 'idle')
+  f.service.dispose()
+  stale(new Error('stale error after dispose'))
+  assert.equal(f.service.snapshot().status, 'idle')
+})
+
+test('an error keeps the previously selected widget visible instead of clearing the card', async () => {
+  const f = fixture()
+  await f.service.start()
+  f.selected?.(widget)
+  assert.equal(f.service.snapshot().status, 'selected')
+  f.reportError?.(new Error('VM service connection closed. Try selecting again.'))
+  const failed = f.service.snapshot()
+  assert.equal(failed.status, 'error')
+  assert.equal(failed.widget?.name, 'ElevatedButton')
+})
+
+test('a failing connection attempt ends in a retryable error state', async () => {
+  let failStart = true
+  let report: ((error: Error) => void) | undefined
+  const service = createWidgetPickerService({
+    workspace: async () => ({ id: 'workspace', path: '/project' }),
+    packageName: () => 'app',
+    activeRun: () => ({ root: '/project', mode: 'debug', state: 'running', deviceId: 'phone', links: { vmService: 'http://127.0.0.1:1/' }, historyId: 'run-1', done: false, closed: new Promise<void>(() => {}) }),
+    picker: (_onSelected, onError) => {
+      report = onError
+      void _onSelected
+      return {
+        start: async () => {
+          if (failStart) throw new Error('Could not connect to the VM service.')
+        },
+        cancel: async () => {}
+      }
+    },
+    isInside: (root, file) => file === root || file.startsWith(`${root}/`),
+    relativePath: (root, file) => file.slice(root.length + 1)
+  })
+  await assert.rejects(service.start(), /Could not connect/)
+  const failed = service.snapshot()
+  assert.equal(failed.status, 'error')
+  assert.equal(failed.error, 'Could not connect to the VM service.')
+  // The user retries: this time the mode connects, then a mid-wait disconnect surfaces as error.
+  failStart = false
+  const retry = await service.start()
+  assert.equal(retry.status, 'waiting')
+  report?.(new Error('VM service connection closed. Try selecting again.'))
+  assert.equal(service.snapshot().status, 'error')
+  assert.match(service.snapshot().error ?? '', /connection closed/)
+  await service.cancel()
+  assert.equal(service.snapshot().status, 'idle')
 })

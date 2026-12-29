@@ -8,7 +8,9 @@ const extensionRPCs = [INSPECTOR_SHOW, SELECTED_SUMMARY, SELECTED_WIDGET, PARENT
 function fakeClient(overrides: Record<string, (params: Record<string, unknown>) => unknown> = {}) {
   const calls: Array<{ method: string, params: Record<string, unknown> }> = []
   const handlers = new Map<string, (event: any) => void>()
+  const closeListeners = new Set<() => void>()
   let closeCount = 0
+  let closed = false
   const client = {
     calls,
     call(method: string, params: Record<string, unknown> = {}, options: { timeout?: number } = {}) {
@@ -29,7 +31,20 @@ function fakeClient(overrides: Record<string, (params: Record<string, unknown>) 
       handlers.set(stream, handler)
       return Promise.resolve(() => handlers.delete(stream))
     },
-    close() { closeCount++ },
+    onClose(handler: () => void) { closeListeners.add(handler); return () => closeListeners.delete(handler) },
+    close() {
+      // Mirrors the real client: one idempotent shutdown that notifies handlers exactly once.
+      if (closed) return
+      closed = true
+      closeCount++
+      for (const handler of [...closeListeners]) handler()
+    },
+    // A remote disconnect: the picker never called close() itself.
+    drop() {
+      if (closed) return
+      closed = true
+      for (const handler of [...closeListeners]) handler()
+    },
     emit(stream: string, eventKind: string, eventData: unknown) {
       handlers.get(stream)?.({ streamId: stream, eventKind, eventData })
     }
@@ -324,12 +339,19 @@ test('repeated starts leave one active subscription set and cancel removes every
 
 test('an externally enabled Inspector remains enabled after selection completes', async () => {
   const client = fakeClient({ [INSPECTOR_SHOW]: (params) => params.enabled === undefined ? { enabled: true } : {} })
-  const picker = new WidgetPickerAdapter({ connect: async () => client as any })
+  const errors: Error[] = []
+  const picker = new WidgetPickerAdapter({ connect: async () => client as any, onError: (error) => errors.push(error) })
   await picker.start('http://127.0.0.1:1234/token=/')
   client.emit('Debug', 'Inspect', { isolateId: 'ui' })
   await wait()
   assert.equal(client.calls.some((call) => call.method === INSPECTOR_SHOW && call.params.enabled === false), false)
   await picker.cancel()
+  assert.equal(client.calls.some((call) => call.method === INSPECTOR_SHOW && call.params.enabled === false), false)
+  assert.equal(errors.length, 0)
+  // The same holds for an unexpected disconnect: an externally enabled Inspector stays on.
+  client.drop()
+  await wait()
+  assert.equal(client.calls.some((call) => call.method === INSPECTOR_SHOW && call.params.enabled === false), false)
 })
 
 test('duplicate Inspect and navigate events produce one current result and navigation is only a fallback', async () => {
@@ -540,5 +562,157 @@ test('an IsolateStart event rebinds only to an isolate providing Flutter Inspect
   assert.equal(client.calls.some((call) => call.method === SELECTED_SUMMARY && call.params.isolateId === 'bg'), false)
   const enables = client.calls.filter((call) => call.method === INSPECTOR_SHOW && call.params.enabled === true)
   assert.equal(enables.every((call) => call.params.isolateId === 'ui'), true)
+  await picker.cancel()
+})
+
+test('a remote disconnect reports one error, ends the mode and disables the owned Inspector', async () => {
+  const client = fakeClient({
+    [SELECTED_SUMMARY]: () => ({ result: { description: 'Text' } }),
+    [SELECTED_WIDGET]: () => ({ result: { description: 'Text' } })
+  })
+  const errors: Error[] = []
+  const selected: any[] = []
+  const picker = new WidgetPickerAdapter({ connect: async () => client as any, onSelected: (widget) => selected.push(widget), onError: (error) => errors.push(error) })
+  await picker.start('ws://127.0.0.1:1/ws')
+  client.drop()
+  await wait()
+  // The unexpected break reaches the panel as a controlled, retryable error.
+  assert.equal(errors.length, 1)
+  assert.match(errors[0].message, /connection closed/)
+  assert.equal(errors[0].message.includes('ws://'), false)
+  // The mode is over: later events on the dead connection read nothing, and the owned Inspector
+  // is switched off while object groups are disposed by the cancel path.
+  client.emit('Debug', 'Inspect', { isolateId: 'ui', objectId: 'value-1' })
+  await wait()
+  assert.equal(selected.length, 0)
+  assert.equal(client.calls.some((call) => call.method === SELECTED_SUMMARY), false)
+  assert.equal(client.calls.some((call) => call.method === INSPECTOR_SHOW && call.params.enabled === false), true)
+  // Repeated disconnects and close attempts stay idempotent.
+  client.drop()
+  await picker.cancel()
+  assert.equal(errors.length, 1)
+})
+
+test('normal completion and user cancel never report a connection error', async () => {
+  const client = fakeClient({
+    [SELECTED_SUMMARY]: () => ({ result: { valueId: 'value-1', description: 'ElevatedButton', creationLocation: source } }),
+    [SELECTED_WIDGET]: () => ({ result: { valueId: 'value-1', description: 'ElevatedButton', creationLocation: source } }),
+    [PARENT_CHAIN]: () => ({ result: [] })
+  })
+  const errors: Error[] = []
+  const selected: any[] = []
+  const picker = new WidgetPickerAdapter({ connect: async () => client as any, onSelected: (widget) => selected.push(widget), onError: (error) => errors.push(error) })
+  await picker.start('ws://127.0.0.1:1/ws')
+  client.emit('Debug', 'Inspect', { isolateId: 'ui', objectId: 'value-1' })
+  await wait()
+  assert.equal(selected.length, 1)
+  // The successful selection ends the mode by closing the connection itself: no error.
+  await wait()
+  assert.equal(errors.length, 0)
+  await picker.cancel()
+  assert.equal(errors.length, 0)
+})
+
+test('a cancel during the connection attempt stops the finished start from enabling the Inspector', async () => {
+  const client = fakeClient()
+  let release: (() => void) | undefined
+  const picker = new WidgetPickerAdapter({ connect: () => new Promise<VmClient>((resolve) => { release = () => resolve(client as any) }) })
+  const pending = picker.start('ws://127.0.0.1:1/ws')
+  await wait()
+  await picker.cancel()
+  release?.()
+  await pending
+  await wait()
+  // The late async operation closes its surplus client without subscribing or enabling anything.
+  assert.equal(client.calls.some((call) => call.method === 'streamListen'), false)
+  assert.equal(client.calls.some((call) => call.method === INSPECTOR_SHOW), false)
+  assert.equal(client.closeCount, 1)
+})
+
+test('a new selection after a disconnect error starts clean without stale events or coordinates', async () => {
+  // The first run's Inspector answers with the expected "nothing selected yet" while the user's
+  // navigation event has already arrived; the second run completes a real selection.
+  const clients = [fakeClient({ [SELECTED_SUMMARY]: () => null, [SELECTED_WIDGET]: () => null }), fakeClient({
+    [SELECTED_SUMMARY]: () => ({ result: { valueId: 'value-2', description: 'Text' } }),
+    [SELECTED_WIDGET]: () => ({ result: { valueId: 'value-2', description: 'Text' } }),
+    [PARENT_CHAIN]: () => ({ result: [] })
+  })]
+  let next = 0
+  const errors: Error[] = []
+  const selected: any[] = []
+  const picker = new WidgetPickerAdapter({
+    connect: async () => clients[next++] as any,
+    onSelected: (widget) => selected.push(widget),
+    onError: (error) => errors.push(error)
+  })
+  await picker.start('ws://127.0.0.1:1/ws')
+  // The first run collects navigation coordinates but never completes a selection.
+  clients[0].emit('ToolEvent', 'navigate', { source: 'flutter.inspector', fileUri: 'file:///workspace/lib/old.dart', line: 1, column: 1, isolate: { id: 'ui' } })
+  await wait(80)
+  clients[0].drop()
+  await wait()
+  assert.equal(errors.length, 1)
+  // Reconnection: a new mode run with a fresh client.
+  await picker.start('ws://127.0.0.1:1/ws')
+  // A late event from the dead first connection must not touch the new run.
+  clients[0].emit('Debug', 'Inspect', { isolateId: 'ui', objectId: 'old' })
+  clients[0].emit('ToolEvent', 'navigate', { source: 'flutter.inspector', fileUri: 'file:///workspace/lib/older.dart', line: 2, column: 2, isolate: { id: 'ui' } })
+  await wait(80)
+  assert.equal(selected.length, 0)
+  assert.equal(clients[1].calls.some((call) => call.method === SELECTED_SUMMARY), false)
+  // The fresh tap on the new connection delivers a widget without the old navigation fallback.
+  clients[1].emit('Debug', 'Inspect', { isolateId: 'ui', objectId: 'new' })
+  await wait()
+  assert.equal(selected.length, 1)
+  assert.equal(selected[0].source, null)
+  await picker.cancel()
+})
+
+test('unrecoverable Inspector after restart ends the mode once without endless retries', async () => {
+  let uiAlive = true
+  const client = fakeClient({
+    getVM: () => ({ isolates: [{ id: uiAlive ? 'ui' : 'bg' }] }),
+    getIsolate: (params) => params.isolateId === 'ui' && uiAlive ? { extensionRPCs } : { extensionRPCs: ['ext.some.other.service'] }
+  })
+  const errors: Error[] = []
+  const picker = new WidgetPickerAdapter({ connect: async () => client as any, onError: (error) => errors.push(error) })
+  await picker.start('ws://127.0.0.1:1/ws')
+  // After Hot Restart the old UI isolate is gone and the new one lacks the Inspector extensions.
+  uiAlive = false
+  client.emit('Isolate', 'IsolateStart', { type: 'Event', kind: 'IsolateStart', isolate: { id: 'bg' } })
+  await wait()
+  assert.equal(errors.length, 1)
+  assert.match(errors[0].message, /unavailable after restart/)
+  assert.equal(client.calls.some((call) => call.method === INSPECTOR_SHOW && call.params.enabled === false), true)
+  // The mode is finished: no repeated recovery attempts and no further Inspector searches.
+  const reads = client.calls.filter((call) => call.method === 'getVM').length
+  await wait(30)
+  client.emit('Isolate', 'IsolateStart', { type: 'Event', kind: 'IsolateStart', isolate: { id: 'bg' } })
+  await wait()
+  assert.equal(client.calls.filter((call) => call.method === 'getVM').length, reads)
+  assert.equal(errors.length, 1)
+  await picker.cancel()
+})
+
+test('a rebind to an isolate without the full Inspector extension set ends the mode', async () => {
+  let uiExtensions = extensionRPCs
+  const client = fakeClient({
+    getVM: () => ({ isolates: [{ id: 'ui' }] }),
+    getIsolate: () => ({ extensionRPCs: uiExtensions })
+  })
+  const errors: Error[] = []
+  const picker = new WidgetPickerAdapter({ connect: async () => client as any, onError: (error) => errors.push(error) })
+  await picker.start('ws://127.0.0.1:1/ws')
+  const enablesBefore = client.calls.filter((call) => call.method === INSPECTOR_SHOW && call.params.enabled === true).length
+  // Hot Restart: the UI isolate comes back but registered only part of the Inspector extensions.
+  uiExtensions = [INSPECTOR_SHOW]
+  client.emit('Isolate', 'IsolateStart', { type: 'Event', kind: 'IsolateStart', isolate: { id: 'ui' } })
+  await wait(20)
+  // The incomplete isolate must not become the bound one: the mode ends with a retryable error
+  // instead of enabling selection on an isolate that cannot answer the reads.
+  assert.equal(client.calls.filter((call) => call.method === INSPECTOR_SHOW && call.params.enabled === true).length, enablesBefore)
+  assert.equal(client.calls.some((call) => call.method === INSPECTOR_SHOW && call.params.enabled === false), true)
+  assert.equal(errors.length, 1)
+  assert.match(errors[0].message, /unavailable after restart/)
   await picker.cancel()
 })

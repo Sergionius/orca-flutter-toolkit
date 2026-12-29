@@ -76,7 +76,9 @@ export function createDevToolsService(ports: DevToolsPorts): DevToolsService {
     },
     packageName: () => ports.packageName?.() ?? null,
     activeRun: (workspaceId) => ports.currentRun(workspaceId),
-    picker: (onSelected) => ports.widgetPicker?.(onSelected) ?? {
+    // Both callbacks must reach the adapter: a picker created without onError would swallow
+    // connection failures before the service could publish them to the panel.
+    picker: (onSelected, onError) => ports.widgetPicker?.(onSelected, onError) ?? {
       start: async () => { throw new Error('Flutter Inspector widget selection is unavailable.') },
       cancel: async () => {}
     },

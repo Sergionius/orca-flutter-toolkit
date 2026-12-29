@@ -722,3 +722,29 @@ test('dump output rejects VM errors and does not log after the Run is replaced',
   await assert.rejects(service.vm('dumpRenderTree'), /VM extension failed/)
   service.dispose()
 })
+
+test('adapter errors travel through DevToolsService into the published widget picker snapshot', async () => {
+  const fixture = createDevToolsFixture()
+  const run = { root: '/tmp/devtools-one', mode: 'debug', state: 'running' as const, deviceId: 'phone', links: { vmService: 'ws://127.0.0.1:1/ws' }, runId: 'run-1', historyId: 'run-1' }
+  fixture.setCurrentRun(run)
+  let reportError: ((error: Error) => void) | null = null
+  let adapterStarts = 0
+  fixture.ports.widgetPicker = (onSelected, onError) => {
+    // The service factory must forward both callbacks: onError is how VM client failures
+    // (remote close, socket errors) reach the panel snapshot.
+    reportError = onError ?? null
+    void onSelected
+    return { start: async () => { adapterStarts++ }, cancel: async () => {} }
+  }
+  const service = createDevToolsService(fixture.ports)
+  const snapshot = await service.startWidgetPicker()
+  assert.equal(snapshot.status, 'waiting')
+  assert.equal(adapterStarts, 1)
+  assert.ok(reportError, 'the widget picker port must receive onError')
+  reportError!(new Error('VM service connection closed. Try selecting again.'))
+  const failed = service.widgetPicker.snapshot()
+  assert.equal(failed.status, 'error')
+  assert.equal(failed.error, 'VM service connection closed. Try selecting again.')
+  assert.equal(failed.context?.runId, 'run-1')
+  service.dispose()
+})

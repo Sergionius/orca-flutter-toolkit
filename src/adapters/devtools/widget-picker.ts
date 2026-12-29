@@ -14,6 +14,8 @@ export const MAX_RESULT_BYTES = 16_000
 // Bounds every Inspector RPC of one selection read through VmCallOptions.timeout, so an
 // unavailable or wedged extension cannot leave the picker mode waiting forever.
 export const SELECTION_TIMEOUT = 10_000
+// Bounds the rebind search after Hot Restart; recovery ends the mode instead of retrying forever.
+export const ISOLATE_REFRESH_TIMEOUT = 3_000
 
 type AnyRecord = Record<string, unknown>
 type InspectorNode = AnyRecord & { valueId?: string }
@@ -183,6 +185,9 @@ export class WidgetPickerAdapter {
   private isolate: string | null = null
   private unlisten: Array<() => void> = []
   private generation = 0
+  // Monotonic epoch of the current mode run: every cancel bumps it, so a start that was awaiting
+  // the connection can detect that it has been superseded and must not touch the app anymore.
+  private epoch = 0
   private active = false
   private lastRequestAt = 0
   private navigation: WidgetSourcePosition | null = null
@@ -202,22 +207,33 @@ export class WidgetPickerAdapter {
 
   async start(uri: string): Promise<void> {
     await this.cancel(false)
+    const epoch = this.epoch
     const client = await this.connect(uri)
+    // A cancel or a newer start during the connection attempt must not let this finished async
+    // operation enable anything: the surplus client is closed immediately instead.
+    if (epoch !== this.epoch) { client.close(); return }
     this.client = client
     if (client.onClose) this.unlisten.push(client.onClose(() => {
+      // Explicit close, a successful selection or a user cancel already ended the mode: no
+      // connection error is shown for the picker's own normal shutdown.
       if (!this.active) return
       this.onError?.(new Error('VM service connection closed. Try selecting again.'))
-      void this.cancel(false)
+      // An unexpected break still releases what the mode owns: the app may be alive, so the
+      // Toolkit-enabled Inspector is switched off best-effort before the client is closed.
+      void this.cancel(true)
     }))
     try {
       const isolate = await isolateFor(client, INSPECTOR_SHOW)
+      if (epoch !== this.epoch) { await this.cancel(false); return }
       const vmIsolate = await client.call('getIsolate', { isolateId: isolate }) as AnyRecord | undefined
+      if (epoch !== this.epoch) { await this.cancel(false); return }
       const extensions = Array.isArray(vmIsolate?.extensionRPCs) ? vmIsolate.extensionRPCs : []
       if (!extensions.includes(INSPECTOR_SHOW) || !extensions.includes(SELECTED_SUMMARY) || !extensions.includes(SELECTED_WIDGET)) {
         throw new Error('Flutter Inspector widget selection is not available in this app.')
       }
       this.isolate = isolate
       const current = await client.call(INSPECTOR_SHOW, { isolateId: isolate })
+      if (epoch !== this.epoch) { await this.cancel(false); return }
       const currentData = isRecord(current) && isRecord(current.data) ? current.data : current
       this.ownsInspector = !(isRecord(currentData) && (currentData.enabled === true || currentData.enabled === 'true'))
       this.active = true
@@ -226,13 +242,19 @@ export class WidgetPickerAdapter {
       this.unlisten.push(await client.listen('ToolEvent', (event) => this.handleEvent(event), { optional: true }))
       this.unlisten.push(await client.listen('Isolate', (event) => { if (event.eventKind === 'IsolateStart') void this.refreshIsolate() }, { optional: true }))
       if (this.ownsInspector) await client.call(INSPECTOR_SHOW, { isolateId: isolate, enabled: true })
+      // A cancel landed while the Inspector was being enabled: undo the enable so no finished
+      // async start leaves an active selection mode behind.
+      if (epoch !== this.epoch) { await this.cancel(true); return }
     } catch (error) {
       await this.cancel(false)
+      // A failure caused by the picker's own cancellation is not a start failure to report.
+      if (epoch !== this.epoch) return
       throw error
     }
   }
 
   async cancel(disable = true): Promise<void> {
+    this.epoch++
     this.active = false
     this.generation++
     for (const stop of this.unlisten.splice(0)) stop()
@@ -256,17 +278,29 @@ export class WidgetPickerAdapter {
   private async refreshIsolate(): Promise<void> {
     const client = this.client
     if (!client || !this.active) return
+    let timer: ReturnType<typeof setTimeout> | undefined
     try {
       const isolate = await Promise.race([
         isolateFor(client, INSPECTOR_SHOW),
-        new Promise<string>((_, reject) => setTimeout(() => reject(new Error('VM isolate refresh timed out')), 3_000))
+        new Promise<string>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('VM isolate refresh timed out')), ISOLATE_REFRESH_TIMEOUT)
+        })
       ])
+      if (!this.active) return
+      // The rebound isolate must provide the same Inspector extensions the mode started with.
+      const vmIsolate = await client.call('getIsolate', { isolateId: isolate }, { timeout: this.timeout }) as AnyRecord | undefined
+      const extensions = Array.isArray(vmIsolate?.extensionRPCs) ? vmIsolate.extensionRPCs : []
+      if (!extensions.includes(INSPECTOR_SHOW) || !extensions.includes(SELECTED_SUMMARY) || !extensions.includes(SELECTED_WIDGET)) {
+        throw new Error('Flutter Inspector widget selection is not available in this app.')
+      }
       if (!this.active) return
       this.isolate = isolate
       if (this.ownsInspector) await client.call(INSPECTOR_SHOW, { isolateId: isolate, enabled: true })
     } catch {
       this.onError?.(new Error('Flutter Inspector isolate is unavailable after restart. Try selecting again.'))
       await this.cancel(true)
+    } finally {
+      if (timer !== undefined) clearTimeout(timer)
     }
   }
 
