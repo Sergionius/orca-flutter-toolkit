@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { WidgetPickerAdapter, normalizeParentChain, normalizeSelectedWidget, navigationSource, PARENT_CHAIN, SELECTED_SUMMARY, SELECTED_WIDGET, DISPOSE_GROUP, INSPECTOR_SHOW } from './widget-picker.ts'
+import { WidgetPickerAdapter, normalizeParentChain, normalizeSelectedWidget, navigationSource, SELECTION_TIMEOUT, PARENT_CHAIN, SELECTED_SUMMARY, SELECTED_WIDGET, DISPOSE_GROUP, INSPECTOR_SHOW } from './widget-picker.ts'
 
 const source = { file: 'file:///workspace/lib/main.dart', line: 42, column: 7 }
 const extensionRPCs = [INSPECTOR_SHOW, SELECTED_SUMMARY, SELECTED_WIDGET, PARENT_CHAIN]
@@ -11,12 +11,18 @@ function fakeClient(overrides: Record<string, (params: Record<string, unknown>) 
   let closeCount = 0
   const client = {
     calls,
-    call(method: string, params: Record<string, unknown> = {}) {
-      calls.push({ method, params })
-      if (overrides[method]) return Promise.resolve(overrides[method](params))
-      if (method === 'getVM') return Promise.resolve({ isolates: [{ id: 'ui' }] })
-      if (method === 'getIsolate') return Promise.resolve({ extensionRPCs })
-      return Promise.resolve({})
+    call(method: string, params: Record<string, unknown> = {}, options: { timeout?: number } = {}) {
+      calls.push({ method, params, options })
+      let result: Promise<unknown>
+      if (overrides[method]) result = Promise.resolve(overrides[method](params))
+      else if (method === 'getVM') result = Promise.resolve({ isolates: [{ id: 'ui' }] })
+      else if (method === 'getIsolate') result = Promise.resolve({ extensionRPCs })
+      else result = Promise.resolve({})
+      // The real vm.ts client bounds every call through VmCallOptions.timeout; mirror that here.
+      if (options.timeout !== undefined) {
+        result = Promise.race([result, new Promise<never>((_, reject) => setTimeout(() => reject(new Error('VM service request timed out')), options.timeout).unref?.())])
+      }
+      return result
     },
     listen(stream: string, handler: (event: any) => void) {
       calls.push({ method: 'streamListen', params: { streamId: stream } })
@@ -57,6 +63,55 @@ test('parent normalization handles inspector elements, bounds depth, and never i
 
 test('navigation source only accepts flutter inspector events and normalizes coordinates', () => {
   assert.deepEqual(navigationSource({ source: 'flutter.inspector', data: { uri: 'file:///workspace/lib/main.dart', line: 8, column: 3 } }), { file: '/workspace/lib/main.dart', line: 8, column: 3 })
+  // The real ToolEvent/navigate payload: fileUri wins over legacy keys and decodes escaped characters.
+  assert.deepEqual(navigationSource({ source: 'flutter.inspector', fileUri: 'file:///workspace/lib/%D0%B1%D0%BB%D0%BE%D0%BA/main.dart', line: 42, column: 12 }), { file: '/workspace/lib/блок/main.dart', line: 42, column: 12 })
+  assert.deepEqual(navigationSource({ fileUri: '/abs/lib/main.dart', line: 2 }), { file: '/abs/lib/main.dart', line: 2, column: null })
+  // An unreadable path is refused instead of inventing coordinates; legacy keys keep working.
+  assert.equal(navigationSource({ fileUri: 'file:///workspace/\0evil.dart', line: 1 }), null)
+  assert.equal(navigationSource({ fileUri: 'file://\x01nope', line: 1 }), null)
+  assert.deepEqual(navigationSource({ uri: 'file:///workspace/lib/main.dart', line: 3, column: 1 }), { file: '/workspace/lib/main.dart', line: 3, column: 1 })
+})
+
+test('navigation coordinates merge in both arrival orders of one tap and a previous tap is never reused', async () => {
+  // Detail reads hang until released, so navigate events land while a read is in flight.
+  let release: (() => void) | undefined
+  const client = fakeClient({
+    [SELECTED_SUMMARY]: () => new Promise((resolve) => { release = () => resolve({ result: { description: 'Text' } }) }),
+    [SELECTED_WIDGET]: () => ({ result: { description: 'Text' } })
+  })
+  const selected: any[] = []
+  const picker = new WidgetPickerAdapter({ connect: async () => client as any, onSelected: (widget) => selected.push(widget) })
+  await picker.start('ws://127.0.0.1:1/ws')
+  // Inspect first, navigate afterwards: both belong to one tap and must merge.
+  client.emit('Debug', 'Inspect', { isolateId: 'ui', objectId: 'value-1' })
+  await wait(20)
+  client.emit('ToolEvent', 'navigate', { source: 'flutter.inspector', fileUri: 'file:///workspace/lib/main.dart', line: 9, column: 2, isolate: { id: 'ui' } })
+  await wait(20)
+  release?.()
+  await wait()
+  assert.equal(selected.length, 1)
+  assert.deepEqual(selected[0].source, { file: '/workspace/lib/main.dart', line: 9, column: 2 })
+  assert.equal(client.calls.filter((call) => call.method === SELECTED_SUMMARY).length, 1)
+  await picker.cancel()
+
+  // A previous tap's navigation must not become the source of a newer selection that has none.
+  let count2 = 0
+  const client2 = fakeClient({
+    [SELECTED_SUMMARY]: () => { count2++; return count2 === 1 ? null : { result: { description: 'Text' } } },
+    [SELECTED_WIDGET]: () => count2 === 1 ? null : { result: { description: 'Text' } }
+  })
+  const selected2: any[] = []
+  const picker2 = new WidgetPickerAdapter({ connect: async () => client2 as any, onSelected: (widget) => selected2.push(widget) })
+  await picker2.start('ws://127.0.0.1:1/ws')
+  // Tap 1 posts navigate coordinates but the app answers with no selection yet (mode keeps waiting).
+  client2.emit('ToolEvent', 'navigate', { source: 'flutter.inspector', fileUri: 'file:///workspace/lib/old.dart', line: 1, column: 1, isolate: { id: 'ui' } })
+  await wait(80)
+  // Tap 2 selects a widget without any creationLocation and without a navigate event.
+  client2.emit('Debug', 'Inspect', { isolateId: 'ui', objectId: 'value-2' })
+  await wait()
+  assert.equal(selected2.length, 1)
+  assert.equal(selected2[0].source, null)
+  await picker2.cancel()
 })
 
 test('picker subscribes before enabling inspector, reads selection and disposes every object group', async () => {
@@ -79,6 +134,109 @@ test('picker subscribes before enabling inspector, reads selection and disposes 
   assert.equal(new Set(groups).size, 3)
   const disposed = client.calls.filter((call) => call.method === DISPOSE_GROUP).map((call) => call.params.objectGroup)
   assert.deepEqual(new Set(disposed), new Set(groups))
+  await picker.cancel()
+})
+
+test('Inspector RPCs use exact arguments: no previousSelectionId, the selected object valueId for parents, bounded waits', async () => {
+  const client = fakeClient({
+    [SELECTED_SUMMARY]: () => ({ result: { valueId: 'value-1', description: 'ElevatedButton' } }),
+    [SELECTED_WIDGET]: () => ({ result: { valueId: 'value-2', description: 'ElevatedButton', creationLocation: source } }),
+    [PARENT_CHAIN]: () => ({ result: [{ description: 'Column', valueId: 'column' }] })
+  })
+  const picker = new WidgetPickerAdapter({ connect: async () => client as any })
+  await picker.start('http://127.0.0.1:1234/token=/')
+  const before = client.calls.length
+  client.emit('Debug', 'Inspect', { isolateId: 'ui', objectId: 'value-1' })
+  await wait()
+  const read = client.calls.slice(before)
+  const summary = read.find((call) => call.method === SELECTED_SUMMARY)
+  const widget = read.find((call) => call.method === SELECTED_WIDGET)
+  const chain = read.find((call) => call.method === PARENT_CHAIN)
+  const disposes = read.filter((call) => call.method === DISPOSE_GROUP)
+  assert.ok(summary && widget && chain)
+  // getSelectedSummaryWidget and getSelectedWidget take only the isolate and a fresh object group:
+  // the summary valueId is never sent back as an unverified previousSelectionId.
+  assert.deepEqual(summary.params, { isolateId: 'ui', objectGroup: summary.params.objectGroup })
+  assert.deepEqual(widget.params, { isolateId: 'ui', objectGroup: widget.params.objectGroup })
+  assert.equal('arg' in widget.params, false)
+  // getParentChain follows the primary selected node: the summary object's valueId, not the detailed
+  // diagnostics node's own identifier.
+  assert.deepEqual(chain.params, { isolateId: 'ui', arg: 'value-1', objectGroup: chain.params.objectGroup })
+  assert.equal(new Set([summary.params.objectGroup, widget.params.objectGroup, chain.params.objectGroup]).size, 3)
+  assert.equal(disposes.length, 3)
+  const groups = [summary.params.objectGroup, widget.params.objectGroup, chain.params.objectGroup]
+  for (const dispose of disposes) {
+    assert.deepEqual(dispose.params, { isolateId: 'ui', objectGroup: dispose.params.objectGroup })
+    assert.equal(groups.includes(dispose.params.objectGroup), true)
+  }
+  // Every Inspector read and dispose is bounded by the existing VmCallOptions.timeout mechanism.
+  for (const call of [summary, widget, chain, ...disposes]) assert.deepEqual(call.options, { timeout: SELECTION_TIMEOUT })
+  await picker.cancel()
+})
+
+test('parents follow the primary node: the summary valueId first, otherwise the detailed selected node', async () => {
+  const client = fakeClient({
+    // The summary node carries no widget object id; the detailed selected node does.
+    [SELECTED_SUMMARY]: () => ({ result: { description: 'Text' } }),
+    [SELECTED_WIDGET]: () => ({ result: { valueId: 'value-2', description: 'Text' } }),
+    [PARENT_CHAIN]: () => ({ result: [{ description: 'Column', valueId: 'column' }] })
+  })
+  const selected: any[] = []
+  const picker = new WidgetPickerAdapter({ connect: async () => client as any, onSelected: (widget) => selected.push(widget) })
+  await picker.start('ws://127.0.0.1:1/ws')
+  client.emit('Debug', 'Inspect', { isolateId: 'ui', objectId: 'value-2' })
+  await wait()
+  const chain = client.calls.find((call) => call.method === PARENT_CHAIN)
+  assert.ok(chain)
+  assert.equal(chain.params.arg, 'value-2')
+  assert.deepEqual(chain.params, { isolateId: 'ui', arg: 'value-2', objectGroup: chain.params.objectGroup })
+  assert.equal(selected[0].parents[0].name, 'Column')
+  await picker.cancel()
+})
+
+test('without a usable summary the detailed selected node still delivers the widget', async () => {
+  const client = fakeClient({
+    // Nothing selected in the summary answer (the expected "no selection yet" shape).
+    [SELECTED_SUMMARY]: () => null,
+    [SELECTED_WIDGET]: () => ({ result: { valueId: 'value-2', description: 'Text', creationLocation: source } }),
+    [PARENT_CHAIN]: () => ({ result: [] })
+  })
+  const selected: any[] = []
+  const errors: Error[] = []
+  const picker = new WidgetPickerAdapter({ connect: async () => client as any, onSelected: (widget) => selected.push(widget), onError: (error) => errors.push(error) })
+  await picker.start('ws://127.0.0.1:1/ws')
+  client.emit('Debug', 'Inspect', { isolateId: 'ui', objectId: 'value-2' })
+  await wait()
+  assert.equal(errors.length, 0)
+  assert.equal(selected.length, 1)
+  assert.equal(selected[0].name, 'Text')
+  assert.deepEqual(selected[0].source, { file: '/workspace/lib/main.dart', line: 42, column: 7 })
+  const disposed = client.calls.filter((call) => call.method === DISPOSE_GROUP)
+  assert.equal(disposed.length, 3)
+  await picker.cancel()
+})
+
+test('a failing detailed or parent read keeps the already usable summary node', async () => {
+  const client = fakeClient({
+    [SELECTED_SUMMARY]: () => ({ result: { valueId: 'value-1', description: 'ElevatedButton', creationLocation: source } }),
+    [SELECTED_WIDGET]: () => Promise.reject(new Error('getSelectedWidget exploded')),
+    [PARENT_CHAIN]: () => Promise.reject(new Error('getParentChain: not registered'))
+  })
+  const selected: any[] = []
+  const errors: Error[] = []
+  const picker = new WidgetPickerAdapter({ connect: async () => client as any, onSelected: (widget) => selected.push(widget), onError: (error) => errors.push(error) })
+  await picker.start('ws://127.0.0.1:1/ws')
+  client.emit('Debug', 'Inspect', { isolateId: 'ui', objectId: 'value-1' })
+  await wait()
+  // Optional extras failed, but the main node and its own coordinates are not lost.
+  assert.equal(selected.length, 1)
+  assert.equal(selected[0].name, 'ElevatedButton')
+  assert.deepEqual(selected[0].source, { file: '/workspace/lib/main.dart', line: 42, column: 7 })
+  assert.deepEqual(selected[0].parents, [])
+  // Optional-part failures are not protocol errors of the selection itself.
+  assert.equal(errors.length, 0)
+  const disposed = client.calls.filter((call) => call.method === DISPOSE_GROUP)
+  assert.equal(disposed.length, 3)
   await picker.cancel()
 })
 
@@ -113,7 +271,8 @@ test('duplicate Inspect and navigate events produce one current result and navig
   const selected: any[] = []
   const picker = new WidgetPickerAdapter({ connect: async () => client as any, onSelected: (widget) => selected.push(widget) })
   await picker.start('http://127.0.0.1:1234/token=/')
-  client.emit('ToolEvent', 'navigate', { isolateId: 'ui', source: 'flutter.inspector', data: { uri: 'file:///workspace/lib/main.dart', line: 9, column: 2 } })
+  // The Task 2 normalized navigate shape: extensionData on top of eventData with the nested isolate.
+  client.emit('ToolEvent', 'navigate', { source: 'flutter.inspector', fileUri: 'file:///workspace/lib/main.dart', line: 9, column: 2, isolate: { id: 'ui' } })
   client.emit('Debug', 'Inspect', { isolateId: 'ui' })
   await wait()
   assert.equal(selected.length, 1)
@@ -132,7 +291,8 @@ test('a stale response cannot replace a newer selection and missing parent suppo
       return { result: { description: 'New' } }
     },
     [SELECTED_WIDGET]: () => ({ result: { description: count === 1 ? 'Old' : 'New' } }),
-    getIsolate: () => ({ extensionRPCs: [INSPECTOR_SHOW, SELECTED_SUMMARY, SELECTED_WIDGET] })
+    // A missing getParentChain extension rejects like any unregistered VM service call.
+    [PARENT_CHAIN]: () => Promise.reject(new Error('VM service error'))
   })
   const selected: any[] = []
   const picker = new WidgetPickerAdapter({ connect: async () => client as any, onSelected: (widget) => selected.push(widget) })
@@ -173,7 +333,7 @@ test('real protocol envelopes: foreign isolates are ignored, nested and string i
 test('normalized navigate events reach the picker, foreign sources and isolates do not', async () => {
   const client = fakeClient({
     [SELECTED_SUMMARY]: () => ({ result: { valueId: 'value-1', description: 'ElevatedButton' } }),
-    [SELECTED_WIDGET]: () => ({ valueId: 'value-1', description: 'ElevatedButton', creationLocation: source })
+    [SELECTED_WIDGET]: () => ({ valueId: 'value-1', description: 'ElevatedButton' })
   })
   const selected: any[] = []
   const picker = new WidgetPickerAdapter({ connect: async () => client as any, onSelected: (widget) => selected.push(widget) })
@@ -192,13 +352,15 @@ test('normalized navigate events reach the picker, foreign sources and isolates 
   assert.equal(client.calls.some((call) => call.method === SELECTED_SUMMARY), false)
   client.emit('ToolEvent', 'navigate', {
     source: 'flutter.inspector',
-    fileUri: 'file:///workspace/lib/main.dart',
+    fileUri: 'file:///workspace/lib/%D0%B1%D0%BB%D0%BE%D0%BA/main.dart',
     line: 42,
     column: 12,
     isolate: { id: 'ui' }
   })
   await wait()
   assert.equal(client.calls.some((call) => call.method === SELECTED_SUMMARY && call.params.isolateId === 'ui'), true)
+  // The selected node has no creationLocation: the delivered coordinates come from fileUri.
+  assert.deepEqual(selected[selected.length - 1]?.source, { file: '/workspace/lib/блок/main.dart', line: 42, column: 12 })
   // Legacy string isolate representations keep matching too.
   await picker.cancel()
   const second = new WidgetPickerAdapter({ connect: async () => client as any, onSelected: (widget) => selected.push(widget) })
@@ -207,6 +369,80 @@ test('normalized navigate events reach the picker, foreign sources and isolates 
   await wait()
   assert.equal(selected.length, 2)
   await second.cancel()
+})
+
+test('a rejecting summary read is reported without leaking the service uri and never invents coordinates', async () => {
+  let count = 0
+  const client = fakeClient({
+    [SELECTED_SUMMARY]: () => {
+      count++
+      if (count === 1) return Promise.reject(new Error('failed for http://127.0.0.1:8123/token=SECRET/'))
+      return { result: { description: 'Text' } }
+    },
+    [SELECTED_WIDGET]: () => ({ result: { description: 'Text' } })
+  })
+  const selected: any[] = []
+  const errors: Error[] = []
+  const picker = new WidgetPickerAdapter({ connect: async () => client as any, onSelected: (widget) => selected.push(widget), onError: (error) => errors.push(error) })
+  await picker.start('ws://127.0.0.1:1/ws')
+  client.emit('Debug', 'Inspect', { isolateId: 'ui', objectId: 'value-1' })
+  await wait()
+  // A systematic Inspector failure is not silenced, and it never produces a widget with a made-up source.
+  assert.equal(selected.length, 0)
+  assert.equal(errors.length, 1)
+  assert.equal(errors[0].message.includes('SECRET'), false)
+  assert.equal(errors[0].message.includes('127.0.0.1'), false)
+  assert.match(errors[0].message, /\[redacted\]/)
+  assert.equal(client.calls.filter((call) => call.method === DISPOSE_GROUP).length, 3)
+  // The mode stays usable: a later tap reads again and delivers normally.
+  await wait(80)
+  client.emit('Debug', 'Inspect', { isolateId: 'ui', objectId: 'value-1' })
+  await wait()
+  assert.equal(selected.length, 1)
+  assert.equal(selected[0].source, null)
+  await picker.cancel()
+})
+
+test('a new selection emitting the identical event payload is read again', async () => {
+  const client = fakeClient({
+    [SELECTED_SUMMARY]: () => ({ result: { valueId: 'value-1', description: 'ElevatedButton', creationLocation: source } }),
+    [SELECTED_WIDGET]: () => ({ result: { valueId: 'value-1', description: 'ElevatedButton', creationLocation: source } }),
+    [PARENT_CHAIN]: () => ({ result: [] })
+  })
+  const selected: any[] = []
+  const picker = new WidgetPickerAdapter({ connect: async () => client as any, onSelected: (widget) => selected.push(widget) })
+  await picker.start('ws://127.0.0.1:1/ws')
+  client.emit('Debug', 'Inspect', { isolateId: 'ui', objectId: 'value-1' })
+  await wait()
+  assert.equal(selected.length, 1)
+  // The successful selection ends the mode; starting it again and tapping the very same widget
+  // emits an identical Inspect payload that must be read, not deduplicated away.
+  await picker.start('ws://127.0.0.1:1/ws')
+  client.emit('Debug', 'Inspect', { isolateId: 'ui', objectId: 'value-1' })
+  await wait()
+  assert.equal(selected.length, 2)
+  await picker.cancel()
+})
+
+test('a hanging Inspector extension read times out instead of waiting forever', async () => {
+  const client = fakeClient({
+    [SELECTED_SUMMARY]: () => new Promise(() => {})
+  })
+  const errors: Error[] = []
+  const selected: any[] = []
+  const picker = new WidgetPickerAdapter({ connect: async () => client as any, timeout: 20, onSelected: (widget) => selected.push(widget), onError: (error) => errors.push(error) })
+  await picker.start('ws://127.0.0.1:1/ws')
+  client.emit('Debug', 'Inspect', { isolateId: 'ui', objectId: 'value-1' })
+  await wait(60)
+  // The bounded wait reports the stalled read instead of leaving the mode hanging, and every
+  // created object group is still disposed.
+  assert.equal(selected.length, 0)
+  assert.equal(errors.length, 1)
+  assert.match(errors[0].message, /timed out/)
+  assert.equal(client.calls.filter((call) => call.method === DISPOSE_GROUP).length, 3)
+  // The mode survives a stalled read so the user can tap or cancel instead of restarting.
+  assert.equal(client.calls.some((call) => call.method === INSPECTOR_SHOW && call.params.enabled === false), false)
+  await picker.cancel()
 })
 
 test('an IsolateStart event rebinds only to an isolate providing Flutter Inspector extensions', async () => {

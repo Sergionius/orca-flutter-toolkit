@@ -11,8 +11,9 @@ export const DISPOSE_GROUP = 'ext.flutter.inspector.disposeGroup'
 export const MAX_PARENT_DEPTH = 32
 export const MAX_PARENT_CANDIDATES = 32
 export const MAX_RESULT_BYTES = 16_000
-
-const MAX_EVENT_KEY = 500
+// Bounds every Inspector RPC of one selection read through VmCallOptions.timeout, so an
+// unavailable or wedged extension cannot leave the picker mode waiting forever.
+export const SELECTION_TIMEOUT = 10_000
 
 type AnyRecord = Record<string, unknown>
 type InspectorNode = AnyRecord & { valueId?: string }
@@ -33,13 +34,16 @@ const unwrap = (raw: unknown): unknown => {
 }
 
 const source = (node: unknown): WidgetSource | null => isRecord(node) ? sourceOf(node.creationLocation) : null
+// Only the serialized widget object identity may name an object in getParentChain; diagnostics-node
+// identifiers (objectId/id) carry different semantics and are never substituted for it.
 const valueIdOf = (node: unknown): string | null => {
-  if (!isRecord(node)) return null
-  for (const key of ['valueId', 'objectId', 'id']) {
-    const value = node[key]
-    if (typeof value === 'string' && value && value.length <= 300) return value
-  }
-  return null
+  const value = isRecord(node) ? node.valueId : undefined
+  return typeof value === 'string' && value && value.length <= 300 ? value : null
+}
+// Protocol errors may echo request parameters; a VM service uri or its token never reaches the panel.
+const toSafeError = (error: unknown): Error => {
+  const message = error instanceof Error && error.message ? error.message : 'Widget selection read failed.'
+  return new Error(message.replace(/\b(?:https?|wss?):\/\/\S+/gi, '[redacted]').slice(0, 300))
 }
 
 const asNode = (value: unknown): InspectorNode | null => isRecord(value) ? value as InspectorNode : null
@@ -130,7 +134,8 @@ export function navigationSource(eventData: unknown): WidgetSourcePosition | nul
   const candidates = [eventData, eventData.data, eventData.position, eventData.location]
   for (const candidate of candidates) {
     if (!isRecord(candidate)) continue
-    const file = candidate.uri ?? candidate.file ?? candidate.path
+    // Flutter posts navigate with fileUri (sourceOf normalizes the uri and the coordinates).
+    const file = candidate.fileUri ?? candidate.uri ?? candidate.file ?? candidate.path
     const position = sourceOf({ file, line: candidate.line, column: candidate.column })
     if (position) return toSafeSource(position)
   }
@@ -141,6 +146,7 @@ export type WidgetPickerOptions = {
   connect?: (uri: string) => Promise<VmClient>
   onSelected?: (widget: SelectedWidget) => void | Promise<void>
   onError?: (error: Error) => void
+  timeout?: number
 }
 
 export class WidgetPickerAdapter {
@@ -149,11 +155,12 @@ export class WidgetPickerAdapter {
   private unlisten: Array<() => void> = []
   private generation = 0
   private active = false
-  private lastEvent = ''
   private lastRequestAt = 0
   private navigation: WidgetSourcePosition | null = null
+  private navigationGeneration = 0
   private ownsInspector = false
   private readonly connect: (uri: string) => Promise<VmClient>
+  private readonly timeout: number
   private readonly onSelected?: (widget: SelectedWidget) => void | Promise<void>
   private readonly onError?: (error: Error) => void
 
@@ -161,6 +168,7 @@ export class WidgetPickerAdapter {
     this.connect = options.connect ?? createVmClient
     this.onSelected = options.onSelected
     this.onError = options.onError
+    this.timeout = options.timeout ?? SELECTION_TIMEOUT
   }
 
   async start(uri: string): Promise<void> {
@@ -204,6 +212,10 @@ export class WidgetPickerAdapter {
     this.client = null
     this.isolate = null
     this.navigation = null
+    this.navigationGeneration = 0
+    // A cancelled or completed mode forgets the previous tap completely, so the first event of a
+    // restarted mode is neither throttled nor compared against an older payload.
+    this.lastRequestAt = 0
     const shouldDisable = disable && this.ownsInspector
     this.ownsInspector = false
     if (client && shouldDisable && isolate) {
@@ -235,20 +247,23 @@ export class WidgetPickerAdapter {
       const record = event.eventData as AnyRecord
       if (!hasFlutterInspectorSource(record)) return
       this.navigation = navigationSource(record)
-      this.requestSelection(event)
+      // The navigation attaches to whatever read this tap maps to: a freshly started one, or the
+      // in-flight read of the same tap when this event lands inside the merge window.
+      this.requestSelection()
+      this.navigationGeneration = this.generation
       return
     }
     if (event.streamId === 'Debug' && event.eventKind === 'Inspect') {
       if (Date.now() - this.lastRequestAt >= 75) this.navigation = null
-      this.requestSelection(event)
+      this.requestSelection()
     }
   }
 
-  private requestSelection(event: VmEvent): void {
-    const key = JSON.stringify(event.eventData).slice(0, MAX_EVENT_KEY)
+  private requestSelection(): void {
+    // Only the 75ms window merges the Inspect and navigate events of one tap; a later independent
+    // tap is always read, even when it emits the identical payload.
     const now = Date.now()
-    if ((key && key === this.lastEvent) || now - this.lastRequestAt < 75) return
-    this.lastEvent = key
+    if (now - this.lastRequestAt < 75) return
     this.lastRequestAt = now
     const generation = ++this.generation
     void this.readSelection(generation)
@@ -264,28 +279,37 @@ export class WidgetPickerAdapter {
     let parents: unknown
     let selectedSuccessfully = false
     try {
-      summary = await client.call(SELECTED_SUMMARY, { isolateId: isolate, objectGroup: groups[0] })
+      summary = await client.call(SELECTED_SUMMARY, { isolateId: isolate, objectGroup: groups[0] }, { timeout: this.timeout })
       if (!this.isCurrent(generation)) return
       const summaryNode = asNode(unwrap(summary))
-      const valueId = valueIdOf(summaryNode)
-      detail = await client.call(SELECTED_WIDGET, { isolateId: isolate, objectGroup: groups[1], ...(valueId ? { arg: valueId } : {}) })
-      if (valueId && this.isCurrent(generation)) {
-        const extensions = await client.call('getIsolate', { isolateId: isolate }) as AnyRecord | undefined
-        if (Array.isArray(extensions?.extensionRPCs) && extensions.extensionRPCs.includes(PARENT_CHAIN)) {
-          try { parents = await client.call(PARENT_CHAIN, { isolateId: isolate, arg: valueId, objectGroup: groups[2] }) } catch { parents = null }
-        }
+      // The detailed node is an optional extra: getSelectedWidget takes only the isolate and the
+      // object group, because an independent read has no previousSelectionId to pass. Its failure
+      // must not discard an already usable summary node.
+      try { detail = await client.call(SELECTED_WIDGET, { isolateId: isolate, objectGroup: groups[1] }, { timeout: this.timeout }) } catch { detail = null }
+      if (!this.isCurrent(generation)) return
+      // Parents are queried by the selected object's valueId of the primary node: the summary one
+      // when usable, otherwise the detailed selected node. An absent extension is harmless.
+      const objectId = valueIdOf(summaryNode) ?? valueIdOf(asNode(unwrap(detail)))
+      if (objectId) {
+        try { parents = await client.call(PARENT_CHAIN, { isolateId: isolate, arg: objectId, objectGroup: groups[2] }, { timeout: this.timeout }) } catch { parents = null }
       }
       if (!this.isCurrent(generation)) return
       const selected = normalizeSelectedWidget(summary, detail, parents)
+      // An empty answer is the expected "nothing selected yet"; it keeps the mode waiting.
       if (!selected) return
-      if (!selected.source && this.navigation) selected.source = this.navigation
+      // Navigate coordinates of this same tap are the only fallback for a node without its own
+      // creationLocation; navigation of an older tap or mode run never attaches here.
+      if (!selected.source && this.navigation && this.navigationGeneration === generation) selected.source = this.navigation
       if (this.onSelected) await this.onSelected(selected)
       selectedSuccessfully = true
-    } catch {
-      // A disappearing selection or an internal Flutter node must not terminate picker mode.
+    } catch (error) {
+      // A rejecting read is a real protocol problem, not a missing selection: report it once
+      // instead of silently leaving the mode waiting on a broken extension. It never invents a
+      // source position, and stale errors after a newer tap or cancel are dropped.
+      if (this.isCurrent(generation)) this.onError?.(toSafeError(error))
     } finally {
       for (const group of groups) {
-        try { await client.call(DISPOSE_GROUP, { isolateId: isolate, objectGroup: group }) } catch { /* best effort */ }
+        try { await client.call(DISPOSE_GROUP, { isolateId: isolate, objectGroup: group }, { timeout: this.timeout }) } catch { /* best effort */ }
       }
       if (selectedSuccessfully && this.isCurrent(generation)) await this.cancel(true)
     }
