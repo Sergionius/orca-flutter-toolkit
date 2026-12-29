@@ -7,6 +7,7 @@ import type { TestSnapshot } from './testing.ts'
 import type { WidgetPickerSnapshot, WidgetTreeSnapshot } from './devtools.ts'
 import type { RunLogClearInput, RunLogCopyInput, RunLogPage, RunLogPageInput } from './run-logs.ts'
 import type { AgentIntegrationState, AgentAutoRefreshMode, AgentSetupApplyInput, AgentSetupCheckInput, AgentSetupOperationResult, AgentSetupPreview, AgentSetupRequest, AgentSetupState } from './agent.ts'
+import type { WidgetFeedbackCopyInput } from './widget-feedback.ts'
 
 export type PanelActionResult = { message: string | null; externalUrl?: string }
 export type MessageResult = { message: string | null }
@@ -58,6 +59,7 @@ export type CommandMap = {
   'flutter.widgetPicker.start': { input: WidgetPickerContextInput; output: WidgetPickerSnapshot }
   'flutter.widgetPicker.cancel': { input: WidgetPickerContextInput; output: WidgetPickerSnapshot }
   'flutter.widgetPicker.state': { input: WidgetPickerContextInput; output: WidgetPickerSnapshot }
+  'flutter.widgetFeedback.copy': { input: WidgetFeedbackCopyInput; output: MessageResult }
   'flutter.startLogStream': { input: { workspaceId?: string | null; id?: string }; output: string | MessageResult }
   'flutter.stopLogStream': { input: { workspaceId?: string | null }; output: string | MessageResult }
   'flutter.sdkInfo': { input: Record<string, never>; output: SdkInfoSnapshot }

@@ -2,6 +2,8 @@ import type { CommandInput, CommandName, CommandOutput } from '../../contracts/c
 
 type RecordInput = Record<string, unknown>
 
+const MAX_FEEDBACK_ANNOTATIONS = 50
+const MAX_FEEDBACK_COMMENT_LENGTH = 4000
 const record = (value: unknown): value is RecordInput => typeof value === 'object' && value !== null && !Array.isArray(value)
 const optionalString = (value: unknown): boolean => value === undefined || value === null || typeof value === 'string'
 const optionalBoolean = (value: unknown): boolean => value === undefined || typeof value === 'boolean'
@@ -34,6 +36,11 @@ const widgetPickerContext = (value: unknown): boolean => {
 const widgetSource = (value: unknown): boolean => {
   if (!record(value) || typeof value.file !== 'string' || value.file.startsWith('/') || value.file.split('/').includes('..')) return false
   return (value.line === null || (Number.isInteger(value.line) && typeof value.line === 'number' && value.line >= 1)) && (value.column === null || (Number.isInteger(value.column) && typeof value.column === 'number' && value.column >= 1))
+}
+const widgetFeedbackCopy = (value: unknown): boolean => {
+  if (!record(value) || !widgetPickerContext(value)) return false
+  if (!Array.isArray(value.annotations) || value.annotations.length < 1 || value.annotations.length > MAX_FEEDBACK_ANNOTATIONS) return false
+  return value.annotations.every((item: unknown) => record(item) && typeof item.id === 'string' && ['change', 'question'].includes(String(item.intent)) && typeof item.widgetName === 'string' && item.widgetName.length <= 200 && Array.isArray(item.widgetPath) && item.widgetPath.length <= 100 && item.widgetPath.every((part) => typeof part === 'string' && part.length <= 200) && typeof item.comment === 'string' && item.comment.length > 0 && item.comment.length <= MAX_FEEDBACK_COMMENT_LENGTH && (item.source === null || widgetSource(item.source)))
 }
 const widgetPickerSnapshot = (value: unknown): boolean => {
   if (!record(value) || !['idle', 'connecting', 'waiting', 'loading', 'selected', 'error'].includes(String(value.status)) || !Number.isInteger(value.generation) || (value.context !== null && !widgetPickerContext(value.context)) || (value.error !== null && typeof value.error !== 'string')) return false
@@ -86,6 +93,7 @@ const inputChecks: Record<CommandName, (value: unknown) => boolean> = {
   'flutter.widgetPicker.start': widgetPickerContext,
   'flutter.widgetPicker.cancel': widgetPickerContext,
   'flutter.widgetPicker.state': widgetPickerContext,
+  'flutter.widgetFeedback.copy': widgetFeedbackCopy,
   'flutter.startLogStream': (v) => record(v) && optionalString(v.workspaceId) && optionalString(v.id),
   'flutter.stopLogStream': (v) => record(v) && optionalString(v.workspaceId),
   'flutter.sdkInfo': (v) => record(v),
@@ -125,6 +133,10 @@ export function assertCommandOutput<K extends CommandName>(name: K, value: unkno
   }
   if (name === 'agent.setup.apply') {
     if (!setupResult(value)) throw new Error(`Invalid output for ${name}`)
+    return
+  }
+  if (name === 'flutter.widgetFeedback.copy') {
+    if (!record(value) || value.message !== null && typeof value.message !== 'string') throw new Error(`Invalid output for ${name}`)
     return
   }
   if (name.startsWith('flutter.widgetPicker.')) {

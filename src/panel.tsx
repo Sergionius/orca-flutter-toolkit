@@ -31,6 +31,9 @@ import { ToolsTab } from './presentation/panel/tabs/ToolsTab.tsx'
 import { ProblemsTab } from './presentation/panel/tabs/ProblemsTab.tsx'
 import { SettingsTab } from './presentation/panel/tabs/SettingsTab.tsx'
 import { resetDevToolsState, widgetParentIndex, widgetPicker } from './presentation/panel/state/devtools.ts'
+import { widgetFeedback, resetWidgetFeedback, ensureWidgetFeedback } from './presentation/panel/state/widget-feedback.ts'
+import { createWidgetFeedbackActions } from './presentation/panel/actions/widget-feedback.ts'
+import { WidgetFeedback } from './presentation/panel/components/WidgetFeedback.tsx'
 import { sdkInfoData, resetToolsState } from './presentation/panel/state/tools.ts'
 import { resetProblemsState } from './presentation/panel/state/problems.ts'
 import { gpsPreset, avdImages, avdImage, avdName, resetDeviceState } from './presentation/panel/state/device.ts'
@@ -93,7 +96,7 @@ const testingActions = createTestingActions(rpc, workspace.get, requests.get, gu
 const resetPanelState = () => {
   runLogsActions.reset()
   resetWorkspaceState(); resetSessionState(); set(mode, ''); resetBuildState(); set(build, null); resetOperationsState(); resetConfigurationState(); resetDeviceState()
-  resetToolsState(); resetDevToolsState(); resetTestingState(); resetPackageState(); resetProblemsState()
+  resetToolsState(); resetDevToolsState(); resetWidgetFeedback(); resetTestingState(); resetPackageState(); resetProblemsState()
 }
 const workspaceActions = createWorkspaceActions(rpc, {
   reset: resetPanelState,
@@ -122,6 +125,7 @@ async function loadSettings() {
 const buildActions = createBuildActions(rpc, workspace.get, requests.get, guarded, fail)
 const packageActions = createPackageActions(rpc, workspace.get, requests.get, guarded, fail)
 const devToolsActions = createDevToolsActions(rpc, requests.get, workspace.get, () => read(activePackage), () => read(logHistory)?.historyId ?? null, guarded, (file) => void openProblem(file))
+const feedbackActions = createWidgetFeedbackActions(rpc, workspace.get, () => read(activePackage), () => read(logHistory)?.historyId ?? null, () => read(widgetPicker), () => read(widgetParentIndex))
 const toolsActions = createToolsActions(rpc, requests.get, workspace.get, () => read(selected), () => read(activePackage), guarded)
 const syncAgentMode = async (value: AgentAutoRefreshMode) => { await rpc.request('agent.refreshMode', { mode: value, workspaceId: workspace.get() }); toolsActions.refreshAgentIntegration() }
 const problemActions = createProblemActions(rpc, requests.get, guarded, (text, vars) => panelText(read(lang), text, vars as Record<string, string | number | boolean | null | undefined>), async (file) => { await openProblem(file) })
@@ -142,7 +146,7 @@ export function setup(ctx: { subscriptions: unknown[] }): void {
     const picker = payload as import('./contracts/devtools.ts').WidgetPickerSnapshot
     if (picker.context?.workspaceId === workspace.get() || picker.context === null) {
       const current = read(widgetPicker)
-      if (!current || picker.generation >= current.generation) set(widgetPicker, picker)
+      if (!current || picker.generation >= current.generation) { set(widgetPicker, picker); if (picker.context && picker.widget) ensureWidgetFeedback(picker.context) }
     }
   }))
   ctx.subscriptions.push(plugin.on('flutter.state', (payload) => {
@@ -156,7 +160,7 @@ export function setup(ctx: { subscriptions: unknown[] }): void {
       if (snapshot.workspaceId && runId) {
         const request = requests.get()
         void rpc.request('flutter.widgetPicker.state', { workspaceId: snapshot.workspaceId, packageName: snapshot.packageName, runId }).then((picker) => {
-          if (request === requests.get() && (picker.context?.workspaceId === workspace.get() || picker.context === null)) set(widgetPicker, picker)
+          if (request === requests.get() && (picker.context?.workspaceId === workspace.get() || picker.context === null)) { set(widgetPicker, picker); if (picker.context && picker.widget) ensureWidgetFeedback(picker.context) }
         }).catch(() => {})
       }
     }
@@ -206,7 +210,7 @@ export default function Panel() {
       ) : null}
       {side === 'problems' ? <ProblemsTab t={t} actions={problemActions} run={act} /> : side === 'settings' ? <SettingsTab t={t} guarded={guarded} syncAgentMode={syncAgentMode} /> : side === 'packages' ? <PanelPackagesView t={t} actions={packageActions} /> : (
         <Tabs label={t('Flutter areas')} value={['run', 'build', 'tests', 'logs'].includes(area) ? area : ''} onChange={changeTab}>
-          <Tab value="run" label={t('Run')}><PanelRunTab configActions={configurationActions} t={t} act={act} widgetActions={{ startWidgetPicker: devToolsActions.startWidgetPicker, cancelWidgetPicker: devToolsActions.cancelWidgetPicker, openFile: devToolsActions.openFile, selectedParent: read(widgetParentIndex), onParent: (index: number) => set(widgetParentIndex, index) }} selectConfiguration={(name) => { set(mode, ''); void selecting(() => runActions.pickConfiguration(name)) }} selectDevice={(id) => void selecting(() => runActions.pickDevice(id))} openLogs={() => changeTab('logs')} openLogEditor={openLogEditor} clearLogs={runLogsActions.clear} openEditor={(name, entry) => openConfigurationEditor(name, entry, formFromEntry, read(launchText), requests.get())} devices={{ t, guarded, enablePlatform: projectActions.enablePlatform, launchEmulator: (id) => void deviceActions.launchEmulator(id), loadImages: deviceActions.loadImages, prepareAvd: deviceActions.prepareAvd, setGps: deviceActions.setGps }} devTools={<DevToolsTab t={t} workspaceId={workspace.get()} openPage={(page) => page ? openDevTools(page) : act('openDevTools')} loadWidgetTree={devToolsActions.loadWidgetTree} openFile={(file) => void openProblem(file)} guarded={guarded} />} tools={<ToolsTab t={t} run={act} openSettings={() => set(tab, 'settings')} packageActions={packageActions} loadSdkInfo={loadSdkInfo(rpc, requests.get, workspace.get, (value) => set(sdkInfoData, value), fail)} actions={toolsActions} workspaceId={workspace.get()} />} /></Tab>
+          <Tab value="run" label={t('Run')}><PanelRunTab configActions={configurationActions} t={t} act={act} widgetActions={{ startWidgetPicker: devToolsActions.startWidgetPicker, cancelWidgetPicker: devToolsActions.cancelWidgetPicker, openFile: devToolsActions.openFile, selectedParent: read(widgetParentIndex), onParent: (index: number) => set(widgetParentIndex, index) }} feedback={<WidgetFeedback t={t} picker={read(widgetPicker)} selectedParent={read(widgetParentIndex)} feedback={read(widgetFeedback)} actions={feedbackActions} />} selectConfiguration={(name) => { set(mode, ''); void selecting(() => runActions.pickConfiguration(name)) }} selectDevice={(id) => void selecting(() => runActions.pickDevice(id))} openLogs={() => changeTab('logs')} openLogEditor={openLogEditor} clearLogs={runLogsActions.clear} openEditor={(name, entry) => openConfigurationEditor(name, entry, formFromEntry, read(launchText), requests.get())} devices={{ t, guarded, enablePlatform: projectActions.enablePlatform, launchEmulator: (id) => void deviceActions.launchEmulator(id), loadImages: deviceActions.loadImages, prepareAvd: deviceActions.prepareAvd, setGps: deviceActions.setGps }} devTools={<DevToolsTab t={t} workspaceId={workspace.get()} openPage={(page) => page ? openDevTools(page) : act('openDevTools')} loadWidgetTree={devToolsActions.loadWidgetTree} openFile={(file) => void openProblem(file)} guarded={guarded} />} tools={<ToolsTab t={t} run={act} openSettings={() => set(tab, 'settings')} packageActions={packageActions} loadSdkInfo={loadSdkInfo(rpc, requests.get, workspace.get, (value) => set(sdkInfoData, value), fail)} actions={toolsActions} workspaceId={workspace.get()} />} /></Tab>
           <Tab value="build" label={t('Build')}><PanelBuildTab t={t} actions={buildActions} /></Tab>
           <Tab value="tests" label={t('Tests')}><PanelTestsTab t={t} actions={testingActions} openFile={(file) => void openProblem(file)} /></Tab>
           <Tab value="logs" label={t('Logs')}><LogsTab t={t} actions={runLogsActions} openLogEditor={openLogEditor} /></Tab>

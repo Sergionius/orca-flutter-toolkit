@@ -58,6 +58,7 @@ export function registerWorkerRequests(
   panelHandle('flutter.widgetPicker.start', (input) => session.startWidgetPicker(input))
   panelHandle('flutter.widgetPicker.cancel', (input) => session.cancelWidgetPicker(input))
   panelHandle('flutter.widgetPicker.state', (input) => session.widgetPickerState(input))
+  panelHandle('flutter.widgetFeedback.copy', async (input) => { await session.copyWidgetFeedback(input); return { message: 'Feedback copied.' } })
   panelHandle('flutter.startLogStream', (input) => session.startLogStream(input))
   panelHandle('flutter.stopLogStream', (input) => session.stopLogStream(input?.workspaceId))
   panelHandle('flutter.sdkInfo', () => session.sdkInfo())

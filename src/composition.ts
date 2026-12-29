@@ -82,6 +82,8 @@ import type { AvailableDevice, SelectedDevice } from './contracts/devices.ts'
 import type { SessionSnapshot } from './contracts/session.ts'
 import type { WidgetPickerContextInput } from './contracts/commands.ts'
 import type { WidgetPickerSnapshot } from './contracts/devtools.ts'
+import type { WidgetFeedbackCopyInput } from './contracts/widget-feedback.ts'
+import { formatWidgetFeedbackMarkdown, MAX_MARKDOWN_LENGTH } from './domain/devtools/widget-feedback.ts'
 export type { SessionSnapshot } from './contracts/session.ts'
 
 const execFileAsync = promisify(execFile) as (
@@ -442,6 +444,12 @@ export function createApplication(
     await devtoolsService.cancelWidgetPicker()
     return devtoolsService.widgetPicker.snapshot()
   }
+  const copyWidgetFeedback = async (input: WidgetFeedbackCopyInput) => {
+    checkWidgetPickerContext(input)
+    const markdown = formatWidgetFeedbackMarkdown(input.annotations)
+    if (!markdown || markdown.length > MAX_MARKDOWN_LENGTH) throw new Error('Feedback is empty or too large.')
+    await copyToClipboard(markdown)
+  }
   const control = (action: string, id = workspaceManager.id) => runService.control(action, id)
   const reloadForSave = (input: { workspaceId: string | null; path: string }) => runService.reloadForSave(input)
 
@@ -587,6 +595,7 @@ export function createApplication(
     widgetPickerState,
     startWidgetPicker,
     cancelWidgetPicker,
+    copyWidgetFeedback,
     inspectWidget: devtoolsService.startWidgetPicker,
     cancelInspectWidget: devtoolsService.cancelWidgetPicker,
     startLogStream,
