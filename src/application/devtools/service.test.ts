@@ -32,6 +32,52 @@ test('context invalidation leaves the previous workspace Run untouched', async (
   service.dispose()
 })
 
+test('session checks accept a recreated run object with the same identity and reject a new history', async () => {
+  const fixture = createDevToolsFixture()
+  const baseCurrentRun = fixture.ports.currentRun
+  const run = { root: '/tmp/devtools-one', mode: 'debug', state: 'running' as const, deviceId: 'phone', links: { vmService: 'ws://127.0.0.1:1/ws' }, runId: 'run-1', historyId: 'run-1' }
+  fixture.setCurrentRun(run)
+  // Mirrors src/composition.ts: every read rebuilds the run object with the same ids.
+  fixture.ports.currentRun = (id) => {
+    const current = baseCurrentRun.call(fixture.ports, id)
+    return current ? { ...current } : null
+  }
+  let gateTree = false
+  let releaseTree: (() => void) | null = null
+  fixture.ports.widgetTree = async () => {
+    if (!gateTree) return { workspaceId: null, truncated: false, nodes: 0, root: null }
+    await new Promise<void>((resolve) => { releaseTree = resolve })
+    return { workspaceId: null, truncated: false, nodes: 0, root: null }
+  }
+  let gateExtension = false
+  let releaseExtension: (() => void) | null = null
+  const baseCallExtension = fixture.ports.vm.callExtension
+  fixture.ports.vm.callExtension = async (uri, method, params) => {
+    const result = await baseCallExtension(uri, method, params)
+    if (gateExtension) await new Promise<void>((resolve) => { releaseExtension = resolve })
+    return result
+  }
+  const service = createDevToolsService(fixture.ports)
+
+  await service.widgetTree()
+  await service.vm('dumpWidgets')
+
+  gateTree = true
+  const tree = service.widgetTree()
+  while (!releaseTree) await new Promise((resolve) => setImmediate(resolve))
+  fixture.setCurrentRun({ ...run, runId: 'run-2', historyId: 'run-2' })
+  releaseTree!()
+  await assert.rejects(tree, /Flutter session changed/)
+
+  gateExtension = true
+  const dump = service.vm('dumpWidgets')
+  while (!releaseExtension) await new Promise((resolve) => setImmediate(resolve))
+  fixture.setCurrentRun({ ...run, runId: 'run-3', historyId: 'run-3' })
+  releaseExtension!()
+  await assert.rejects(dump, /Flutter session changed/)
+  service.dispose()
+})
+
 test('unchanged context keeps the existing tooling session', async () => {
   const fixture = createDevToolsFixture()
   const service = createDevToolsService(fixture.ports)
@@ -674,5 +720,62 @@ test('dump output rejects VM errors and does not log after the Run is replaced',
 
   fixture.ports.vm.callExtension = async () => { throw new Error('VM extension failed') }
   await assert.rejects(service.vm('dumpRenderTree'), /VM extension failed/)
+  service.dispose()
+})
+
+test('adapter errors travel through DevToolsService into the published widget picker snapshot', async () => {
+  const fixture = createDevToolsFixture()
+  const run = { root: '/tmp/devtools-one', mode: 'debug', state: 'running' as const, deviceId: 'phone', links: { vmService: 'ws://127.0.0.1:1/ws' }, runId: 'run-1', historyId: 'run-1' }
+  fixture.setCurrentRun(run)
+  let reportError: ((error: Error) => void) | null = null
+  let adapterStarts = 0
+  fixture.ports.widgetPicker = (onSelected, onError) => {
+    // The service factory must forward both callbacks: onError is how VM client failures
+    // (remote close, socket errors) reach the panel snapshot.
+    reportError = onError ?? null
+    void onSelected
+    return { start: async () => { adapterStarts++ }, cancel: async () => {} }
+  }
+  const service = createDevToolsService(fixture.ports)
+  const snapshot = await service.startWidgetPicker()
+  assert.equal(snapshot.status, 'waiting')
+  assert.equal(adapterStarts, 1)
+  assert.ok(reportError, 'the widget picker port must receive onError')
+  reportError!(new Error('VM service connection closed. Try selecting again.'))
+  const failed = service.widgetPicker.snapshot()
+  assert.equal(failed.status, 'error')
+  assert.equal(failed.error, 'VM service connection closed. Try selecting again.')
+  assert.equal(failed.context?.runId, 'run-1')
+  service.dispose()
+})
+
+test('widget picker snapshots are published to the panel channel while selections and errors arrive', async () => {
+  const fixture = createDevToolsFixture()
+  const run = { root: '/tmp/devtools-one', mode: 'debug', state: 'running' as const, deviceId: 'phone', links: { vmService: 'ws://127.0.0.1:1/ws' }, runId: 'run-1', historyId: 'run-1' }
+  fixture.setCurrentRun(run)
+  const published: Array<{ status?: string; context?: { workspaceId?: string; packageName?: string | null; runId?: string }; widget?: { name?: string; source?: unknown; parents?: Array<{ source?: unknown }> }; error?: string | null }> = []
+  fixture.ports.onWidgetPickerChange = (snapshot) => published.push(snapshot)
+  let deliver: ((widget: import('../../contracts/devtools.ts').SelectedWidget) => void) | null = null
+  let fail: ((error: Error) => void) | null = null
+  fixture.ports.widgetPicker = (onSelected, onError) => {
+    deliver = onSelected
+    fail = onError ?? null
+    void onSelected
+    return { start: async () => {}, cancel: async () => {} }
+  }
+  const service = createDevToolsService(fixture.ports)
+  await service.startWidgetPicker()
+  assert.equal(published.at(-1)?.status, 'waiting')
+  assert.deepEqual(published.at(-1)?.context, { workspaceId: 'one', packageName: null, runId: 'run-1' })
+  deliver!({ name: 'ElevatedButton', source: { file: '/tmp/devtools-one/lib/main.dart', line: 42, column: 12 }, parents: [{ name: 'Column', source: { file: '/outside/lib/other.dart', line: 3, column: 1 } }] })
+  const card = published.at(-1)
+  assert.equal(card?.status, 'selected')
+  assert.equal(card?.widget?.name, 'ElevatedButton')
+  assert.deepEqual(card?.widget?.source, { file: 'lib/main.dart', line: 42, column: 12 })
+  assert.equal(card?.widget?.parents[0]?.source, null, 'sources outside the workspace are never exposed')
+  fail!(new Error('VM service connection closed. Try selecting again.'))
+  assert.equal(published.at(-1)?.status, 'error')
+  assert.equal(published.at(-1)?.error, 'VM service connection closed. Try selecting again.')
+  assert.equal(published.at(-1)?.context?.runId, 'run-1')
   service.dispose()
 })

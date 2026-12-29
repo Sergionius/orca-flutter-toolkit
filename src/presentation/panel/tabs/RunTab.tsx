@@ -9,16 +9,23 @@ import { editing, openConfigurationEditor } from '../configuration/state.ts'
 import { ConfigEditor } from '../configuration/ConfigEditor.tsx'
 import { Devices, type DevicesProps } from '../components/Devices.tsx'
 import { runTarget } from '../actions/run.ts'
+import { WidgetPicker } from '../components/WidgetPicker.tsx'
+import { widgetPicker } from '../state/devtools.ts'
 import type { LaunchConfiguration } from '../../../contracts/configuration.ts'
 import type { ConfigurationActions } from '../actions/configuration.ts'
 
-export type RunTabProps = { configActions: ConfigurationActions; t: (text: string, vars?: Record<string, string | number | boolean | null | undefined>) => string; act: (id: string) => void; selectConfiguration: (name: string) => void; selectDevice: (id: string) => void; openEditor: (name: string | null, entry: LaunchConfiguration | null) => void; openLogs: () => void; openLogEditor: () => void; clearLogs: () => Promise<void>; devices: DevicesProps; devTools: OrcaNode; tools: OrcaNode }
-export function RunTab({ t, act, selectConfiguration, selectDevice, openEditor, openLogs, openLogEditor, clearLogs, configActions, devices: deviceProps, devTools, tools }: RunTabProps) {
+export type RunTabProps = { configActions: ConfigurationActions; t: (text: string, vars?: Record<string, string | number | boolean | null | undefined>) => string; feedback?: OrcaNode; act: (id: string) => void; selectConfiguration: (name: string) => void; selectDevice: (id: string) => void; openEditor: (name: string | null, entry: LaunchConfiguration | null) => void; openLogs: () => void; openLogEditor: () => void; clearLogs: () => Promise<void>; devices: DevicesProps; devTools: OrcaNode; tools: OrcaNode; widgetActions: { startWidgetPicker(): void; cancelWidgetPicker(): void; openFile(file: string): void; selectedParent: number; onParent(index: number): void } }
+export function RunTab({ t, act, feedback, selectConfiguration, selectDevice, openEditor, openLogs, openLogEditor, clearLogs, configActions, devices: deviceProps, devTools, tools, widgetActions }: RunTabProps) {
   const current = read(session); const busy = !!current || ['building', 'cancelling'].includes(read(build)?.state ?? '')
   const target = runTarget(t, act)
   const loadingDevicesList = read(loadingDevices)
+  const picker = read(widgetPicker)
   return <Stack gap="sm">
     <ConfigEditor t={t} onClose={() => set(editing, null)} actions={configActions} openEditor={openEditor} />
+    {picker?.status === 'selected' || picker?.status === 'error' ? <Box border radius="sm" paddingX="sm" paddingY="sm" gap="sm">
+      <WidgetPicker t={t} snapshot={picker} selectedParent={widgetActions.selectedParent} onPick={widgetActions.startWidgetPicker} onCancel={widgetActions.cancelWidgetPicker} onParent={widgetActions.onParent} openFile={widgetActions.openFile} />
+      {feedback}
+    </Box> : null}
     <Row justify="between" align="center"><Text muted size="xs">{t('Configuration')}</Text><Row gap="none"><IconButton size="sm" icon="add" label={t('New configuration')} tooltip={t('New configuration')} onPress={() => openEditor(null, null)} /><IconButton size="sm" icon="edit" label={t('Edit configurations')} tooltip={t('Edit configurations')} disabled={!read(configs).length} onPress={() => { const name = read(configuration); openEditor(name, read(configs).find((c) => c.name === name) ?? null) }} /></Row></Row>
     <Select label={t('Configuration')} labelHidden value={target.config?.name ?? '__default__'} disabled={busy || !target.configsList.length} options={[{ value: '__default__', label: t('Default') }, ...target.configsList.map((c) => ({ value: c.name, label: c.name }))]} onChange={(v) => { set(mode, ''); selectConfiguration(v === '__default__' ? '' : v) }} />
     {target.config?.preCommand ? <Stack gap="none"><Text tone="warning" size="xs">{t('Before run: {command}', { command: target.config.preCommand })}</Text><Text muted size="xs">{t('Pre-launch tasks stop after 10 minutes.')}</Text></Stack> : null}

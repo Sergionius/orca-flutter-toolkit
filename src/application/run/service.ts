@@ -22,6 +22,7 @@ export type RunServicePorts = {
   createRun(plan: RunLaunchPlan, notify: () => void): ManagedRun
   activities: ActivityCoordinator
   onLaunch?: (run: ManagedRun) => void | Promise<void>
+  onRefreshed?: (workspaceId: string, runId: string) => void
   onChange(): void
   copyToClipboard?: (value: string) => Promise<void>
   spawn?: () => void
@@ -96,7 +97,9 @@ export function createRunService(ports: RunServicePorts): RunService {
     const metadata = run as ManagedRun & { workspaceId?: string; packageName?: string | null }
     metadata.workspaceId = ws.id
     metadata.packageName = plan.packageName ?? null
-    const coordinator = createRefreshCoordinator(run)
+    const coordinator = createRefreshCoordinator(run, () => {
+      if (runs.get(ws.id) === run) ports.onRefreshed?.(ws.id, run.history.id)
+    })
     coordinators.set(run, coordinator)
     run.refresh = (request) => coordinator.request(request)
     run.closed.then(() => { coordinator.dispose(); coordinators.delete(run) })

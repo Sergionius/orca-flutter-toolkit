@@ -4,7 +4,7 @@ Run Flutter apps, inspect widgets, read live logs and build locally in [Orca](ht
 
 ![Flutter Toolkit for Orca — Run. Debug. Inspect. Build.](assets/cover.webp)
 
-[Install](#install) · [First run](#first-run) · [Flutter Logs](#flutter-logs) · [DevTools](#devtools) · [Build](#local-build) · [Tests](#tests) · [AI agents](#ai-agent-integration) · [Troubleshooting](#troubleshooting)
+[Install](#install) · [First run](#first-run) · [Flutter Logs](#flutter-logs) · [DevTools](#devtools) · [Widget feedback](#widget-feedback-for-ai-agents) · [Build](#local-build) · [Tests](#tests) · [AI agents](#ai-agent-integration) · [Troubleshooting](#troubleshooting)
 
 ## Install
 
@@ -70,6 +70,22 @@ Expand **Run → DevTools** to open Flutter Inspector, Performance, CPU Profiler
 - **Flutter: Open Sidebar** opens the Flutter DevTools sidebar beside your work. **Flutter: Start Widget Preview** opens a preview in its own tab.
 - DevTools and Preview use embedded browser tabs, not the Flutter Logs editor. The plugin starts the local Dart Tooling Daemon and DevTools server and connects the app’s VM service. These processes stop with the worker.
 
+## Widget feedback for AI agents
+
+Tap a widget in your running app to ask about it or request a change. Flutter Toolkit includes the widget name, its path in the widget tree and the source location when available.
+
+1. Start a **Debug** run with Flutter Inspector available. Below the run controls, press **Select widget for AI agent**, then tap the widget in the app.
+2. Check the selection in **Run**. If you tapped a label but want to change the whole button, expand **Widget details and parents** and select the button. Use **Open source** to inspect the file when available.
+3. Type your request in **Message to agent**. Choose a Pi, Codex or Claude Code session in this workspace and press **Send to Agent** to send immediately. Or use **Copy for chat** to paste the Markdown into any chat without connecting an agent.
+
+![An ElevatedButton selected in trip_details.dart with a request for Pi to make the Book trip button full width](docs/media/widget-feedback.webp)
+
+**Review or group requests.** Under **Message options**, choose **Change** or **Question** and check **Markdown preview** before sending. To cover several widgets, use **Add annotation** for each one, then choose **Annotation list** instead of **Current draft** under **Copy or send**. Editing an annotation keeps its original widget and source location. After a reload or restart, pick the widget again if its location may have changed.
+
+**If an agent is missing**, open it in the current workspace and press **Refresh agents**. Stay in that workspace while sending, especially on older Orca versions. If the session is busy or can’t be verified, your draft and annotations stay in memory for this Run. Terminal acceptance means the message was delivered, not that the change is complete. See [AI agent integration](#ai-agent-integration) for automatic refresh after edits.
+
+The picker requires Flutter Inspector extensions and doesn’t work in Profile or Release mode. The plugin doesn’t attach screenshots, terminal output, VM Service identifiers or absolute file paths to your message.
+
 ## Local build
 
 Stop the running app, select the launch configuration you want and open **Build**. Choose an artifact and press **Start build**. The available targets depend on the host and project: APK, Android App Bundle, IPA, iOS app, Web, macOS, Linux and Windows.
@@ -108,6 +124,8 @@ The complete first-run path is simply: install the plugin, approve the required 
 ### Manage the integration in Tools
 
 The Agent Integration section reports the automation, event permission, Agent Bridge, CLI, `AGENTS.md` and `CLAUDE.md` states. **Check integration** refreshes diagnostics. **Set up**, **Update** and **Remove integration** preview or manage only the selected components; project files are written only after the preview is confirmed. CLI changes affect this computer, while instruction changes affect the project and may appear in Git.
+
+![Flutter Toolkit CLI showing session status, filtered errors and recent log messages](docs/media/agents.webp)
 
 The bundled CLI is installed from the trusted plugin worker into a private managed directory. If you prefer a manual installation, use a checkout and a symlink:
 

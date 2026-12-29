@@ -57,8 +57,19 @@ export type DevToolsRun = {
   readonly deviceId: string | null
   readonly links: { readonly vmService?: string; readonly vmServiceSource?: string }
   readonly executable?: string
+  readonly runId?: string
+  readonly historyId?: string
+  readonly done?: boolean
+  readonly closed?: Promise<void>
   readonly log?: (text: string) => void
 }
+
+// Run objects are rebuilt on every state read (see composition), so identity is
+// compared by stable ids, falling back to reference equality for legacy id-less runs.
+// Matching paths, devices or workspaces alone never make two runs the same.
+export const sameRun = (left: DevToolsRun | null, right: DevToolsRun | null): boolean => Boolean(
+  left && right && (left === right || (left.runId && right.runId ? left.runId === right.runId : left.historyId && right.historyId ? left.historyId === right.historyId : false))
+)
 
 export type DevToolsPorts = {
   workspace: () => Promise<{ id: string; path: string | null; workspaceRoot: string | null; dart: string; flutter: string }>
@@ -73,6 +84,13 @@ export type DevToolsPorts = {
     toggle: (uri: string, name: string) => Promise<string>
     cancelInspect: (uri: string) => Promise<unknown>
   }
+  widgetPicker?: (onSelected: (widget: import('../../contracts/devtools.ts').SelectedWidget) => void, onError?: (error: Error) => void) => {
+    start: (uri: string) => Promise<void>
+    cancel: () => Promise<void>
+  }
+  packageName?: () => string | null
+  relativePath?: (root: string, file: string) => string
+  onWidgetPickerChange?: (snapshot: import('../../contracts/devtools.ts').WidgetPickerSnapshot) => void
   widgetTree: (uri: string) => Promise<WidgetTreeSnapshot>
   isInside: (root: string, file: string) => boolean
   preview: (input: { workspace: { id: string; path: string; workspaceRoot: string | null; flutter: string }; tooling: Tooling; cancellation: StartCancellation }) => Promise<PreviewSession>

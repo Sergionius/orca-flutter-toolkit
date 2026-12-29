@@ -1,10 +1,12 @@
 import { execFile, spawn } from 'node:child_process'
+import { relative } from 'node:path'
 import { promisify } from 'node:util'
 import type { OrcaAPI } from './orca-ambient.ts'
 import { isInside } from './domain/projects/analysis.ts'
 import { projectInfo, findProjectFolders, isFlutterProject, projectDirectories, hasPubspec, filePathFromUri, pathExists } from './adapters/node/project-files.ts'
 import { killStale, killTree, pageUrl, type StartTooling } from './adapters/devtools/dtd.ts'
 import { vmWsUrl, callExtension, cancelInspect, toggle as toggleVm } from './adapters/devtools/vm.ts'
+import { WidgetPickerAdapter } from './adapters/devtools/widget-picker.ts'
 import { openOrcaTab, TabUnavailable } from './adapters/orca/tabs.ts'
 export { openOrcaTab, TabUnavailable } from './adapters/orca/tabs.ts'
 import { launchPlan } from './adapters/flutter/launch-plan.ts'
@@ -43,6 +45,8 @@ import { createDeviceVerification } from './application/devices/verification.ts'
 import { createSdkService } from './application/sdk/service.ts'
 import { discoverProjects } from './adapters/node/project-discovery.ts'
 import { createOrcaWorkspaceHost } from './adapters/orca/workspace.ts'
+import { createFeedbackAgentsAdapter } from './adapters/orca/feedback-agents.ts'
+import { createWidgetFeedbackAgents } from './application/devtools/widget-feedback.ts'
 import { createPreferencesStore } from './adapters/storage/preferences.ts'
 import { createWorkspaceManager } from './application/session/workspace.ts'
 import { createBuildService, type BuildService } from './application/build/service.ts'
@@ -78,6 +82,10 @@ import type { StartPreview } from './adapters/devtools/preview.ts'
 import type { PreferencesValue, WorkspaceManager } from './application/session/ports.ts'
 import type { AvailableDevice, SelectedDevice } from './contracts/devices.ts'
 import type { SessionSnapshot } from './contracts/session.ts'
+import type { WidgetPickerContextInput } from './contracts/commands.ts'
+import type { WidgetPickerSnapshot } from './contracts/devtools.ts'
+import type { WidgetFeedbackCopyInput, WidgetFeedbackSendInput } from './contracts/widget-feedback.ts'
+import { formatWidgetFeedbackMarkdown, MAX_MARKDOWN_LENGTH } from './domain/devtools/widget-feedback.ts'
 export type { SessionSnapshot } from './contracts/session.ts'
 
 const execFileAsync = promisify(execFile) as (
@@ -112,6 +120,8 @@ export type ApplicationOptions = {
   widgetConnect?: (uri: string) => Promise<VmClient>
   activity?: ActivityCoordinator
   devtools?: DevToolsOptions
+  onWidgetPickerChange?: (snapshot: WidgetPickerSnapshot) => void
+  onWidgetFeedbackAgentsChange?: (snapshot: import('./contracts/widget-feedback.ts').WidgetFeedbackAgentsSnapshot) => void
 }
 
 const commands = createFlutterCommands()
@@ -143,6 +153,11 @@ export function createApplication(
     }
   })
   const packageName = () => workspaceManager.packageName() ?? null
+  const feedbackAgents = createWidgetFeedbackAgents({
+    adapter: createFeedbackAgentsAdapter(orca),
+    currentWorkspace: () => workspaceManager.id ?? null
+  })
+  const unsubscribeFeedbackAgents = options.onWidgetFeedbackAgentsChange ? feedbackAgents.subscribe(options.onWidgetFeedbackAgentsChange) : () => {}
   const agentSetup = createAgentSetup({
     cli: cliSetup,
     instructions: instructionSetup,
@@ -196,7 +211,8 @@ export function createApplication(
       () => runService?.dispose(),
       () => agentAutoRefresh?.dispose(),
       () => devtoolsService?.dispose(),
-      () => agentActivity.dispose()
+      () => agentActivity.dispose(),
+      () => { unsubscribeFeedbackAgents(); feedbackAgents.dispose() }
     ]
   })
 
@@ -393,6 +409,10 @@ export function createApplication(
     refreshMode,
     createRun: (plan, notify) => new FlutterMachine(plan as MachinePlan, notify, spawnFlutter),
     activities: activityCoordinator,
+    onRefreshed: (workspaceId, runId) => {
+      // A detached panel must not turn a successful Flutter refresh into a failed one.
+      try { orca.panels?.post?.('flutter.sourcesRefreshed', { workspaceId, runId }) } catch { /* panel unavailable */ }
+    },
     onLaunch: async (run) => {
       await launchCallback?.(run)
       agentAutoRefresh?.attach(run)
@@ -420,6 +440,39 @@ export function createApplication(
   const startRun = (kindId = 'run') => runService.startRun(kindId)
   const agentIntegration = (workspaceId: string | null, packageNameValue: string | null) => agentAutoRefresh?.state(workspaceId, packageNameValue) ?? Promise.resolve({ workspaceId, packageName: packageNameValue, mode: 'smart' as const, status: 'unavailable' as const, reason: 'Agent refresh is not initialized.', reasonCode: 'no_debug_session' as const, refreshAvailable: false, refreshExpected: false, currentOperation: null, lastOperation: null, lastMessage: null, agentEvents: 'unavailable' as const, agentBridge: 'unavailable' as const })
   const setAgentRefreshMode = async (value: 'off' | 'reload' | 'smart', workspaceId: string | null) => { agentAutoRefresh?.setMode(value); return agentIntegration(workspaceId, packageName()) }
+  const checkWidgetPickerContext = (input: WidgetPickerContextInput) => {
+    const current = snapshot()
+    if (current.workspaceId !== input.workspaceId || current.packageName !== input.packageName || current.logHistory?.historyId !== input.runId) throw new Error('Flutter session changed. Try again.')
+  }
+  const widgetPickerState = (input: WidgetPickerContextInput): WidgetPickerSnapshot => {
+    checkWidgetPickerContext(input)
+    return devtoolsService.widgetPicker.snapshot()
+  }
+  const startWidgetPicker = async (input: WidgetPickerContextInput) => {
+    checkWidgetPickerContext(input)
+    return devtoolsService.startWidgetPicker()
+  }
+  const cancelWidgetPicker = async (input: WidgetPickerContextInput) => {
+    checkWidgetPickerContext(input)
+    await devtoolsService.cancelWidgetPicker()
+    return devtoolsService.widgetPicker.snapshot()
+  }
+  const widgetFeedbackAgents = async (workspaceId: string) => {
+    if (workspaceManager.id !== workspaceId) throw new Error('Workspace changed. Try again.')
+    return feedbackAgents.list(workspaceId)
+  }
+  const copyWidgetFeedback = async (input: WidgetFeedbackCopyInput) => {
+    checkWidgetPickerContext(input)
+    const markdown = formatWidgetFeedbackMarkdown(input.annotations)
+    if (!markdown || markdown.length > MAX_MARKDOWN_LENGTH) throw new Error('Feedback is empty or too large.')
+    await copyToClipboard(markdown)
+  }
+  const sendWidgetFeedback = async (input: WidgetFeedbackSendInput) => {
+    checkWidgetPickerContext(input)
+    const markdown = formatWidgetFeedbackMarkdown(input.annotations)
+    if (!markdown || markdown.length > MAX_MARKDOWN_LENGTH) throw new Error('Feedback is empty or too large.')
+    return feedbackAgents.send(input.workspaceId, input.agentId, markdown)
+  }
   const control = (action: string, id = workspaceManager.id) => runService.control(action, id)
   const reloadForSave = (input: { workspaceId: string | null; path: string }) => runService.reloadForSave(input)
 
@@ -496,7 +549,33 @@ export function createApplication(
     startTooling: (ws, cancellation) => toolingAdapter.start(ws, cancellation),
     openTab: options.devtools?.openTab ?? openOrcaTab,
     pageUrl,
-    currentRun: (id) => activeRun(id),
+    currentRun: (id) => {
+      const run = activeRun(id)
+      return run ? {
+        root: run.root,
+        mode: run.mode,
+        state: run.state,
+        deviceId: run.deviceId,
+        links: run.links,
+        executable: run.executable,
+        done: run.done,
+        closed: run.closed,
+        runId: run.history.id,
+        historyId: run.history.id,
+        log: run.log
+      } : null
+    },
+    packageName,
+    onWidgetPickerChange: options.onWidgetPickerChange,
+    relativePath: (root, file) => relative(root, file).split('\\\\').join('/'),
+    widgetPicker: (onSelected, onError) => {
+      const adapter = new WidgetPickerAdapter({
+        connect: widgetConnection,
+        onSelected,
+        onError
+      })
+      return { start: (uri) => adapter.start(uri), cancel: () => adapter.cancel() }
+    },
     vm: { callExtension, toggle: async (uri, name) => String(await toggleVm(uri, name)), cancelInspect },
     widgetTree: async (uri) => {
       const tree = await fetchWidgetTree(uri, widgetConnection ? { connect: widgetConnection } : {})
@@ -535,6 +614,15 @@ export function createApplication(
     setGps,
     deviceLogs,
     widgetTree: devtoolsService.widgetTree,
+    widgetPicker: devtoolsService.widgetPicker.snapshot,
+    widgetPickerState,
+    startWidgetPicker,
+    cancelWidgetPicker,
+    copyWidgetFeedback,
+    sendWidgetFeedback,
+    widgetFeedbackAgents,
+    inspectWidget: devtoolsService.startWidgetPicker,
+    cancelInspectWidget: devtoolsService.cancelWidgetPicker,
     startLogStream,
     stopLogStream,
     sdkInfo: sdkService.info,
