@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.10.0
+
+- Pick a widget in a running Flutter Debug app, inspect its parents and open its source file from the Run panel.
+- Send a change request or question with widget context to Pi, Codex or Claude Code. Group annotations, preview the Markdown or copy it into any chat.
+- Improved Flutter VM Service event handling, source locations and recovery when the app restarts or disconnects.
+
 ## 1.9.1
 
 - Fixed Agent Integration reporting Node.js as unavailable when Orca uses its own runtime. The managed CLI now checks `PATH` and common installation directories on macOS and Linux, skips Bun, and uses the verified Node.js executable even when `node` is missing from the shell’s `PATH`.
