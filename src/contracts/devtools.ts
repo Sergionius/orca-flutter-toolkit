@@ -31,3 +31,19 @@ export type SelectedWidget = {
   source: WidgetSourcePosition | null
   parents: WidgetParentCandidate[]
 }
+
+export type WidgetPickerStatus = 'idle' | 'connecting' | 'waiting' | 'loading' | 'selected' | 'error'
+
+export type WidgetPickerContext = {
+  workspaceId: string
+  packageName: string | null
+  runId: string
+}
+
+export type WidgetPickerSnapshot = {
+  status: WidgetPickerStatus
+  context: WidgetPickerContext | null
+  generation: number
+  widget: SelectedWidget | null
+  error: string | null
+}

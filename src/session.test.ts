@@ -67,6 +67,16 @@ test('public VM dump actions reject when no Run is active', async (t) => {
   await assert.rejects(session.vm('dumpRenderTree'), /Nothing is running/)
 })
 
+test('widget picker commands reject stale or absent run context', async (t) => {
+  const { session, focus } = await fixture(t)
+  const request = { workspaceId: 'A', packageName: '.', runId: 'missing-run' }
+  await assert.rejects(session.startWidgetPicker(request), /Flutter session changed/)
+  await assert.rejects(session.cancelWidgetPicker(request), /Flutter session changed/)
+  assert.throws(() => session.widgetPickerState(request), /Flutter session changed/)
+  focus('B'); await flush()
+  await assert.rejects(session.startWidgetPicker({ ...request, workspaceId: 'A' }), /Flutter session changed/)
+})
+
 test('session snapshot has one stable transport shape across workspace changes', async (t) => {
   const { session, focus } = await fixture(t)
   const idle = session.snapshot()

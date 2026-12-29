@@ -83,6 +83,7 @@ export type DevToolsPorts = {
   }
   packageName?: () => string | null
   relativePath?: (root: string, file: string) => string
+  onWidgetPickerChange?: (snapshot: import('../../contracts/devtools.ts').WidgetPickerSnapshot) => void
   widgetTree: (uri: string) => Promise<WidgetTreeSnapshot>
   isInside: (root: string, file: string) => boolean
   preview: (input: { workspace: { id: string; path: string; workspaceRoot: string | null; flutter: string }; tooling: Tooling; cancellation: StartCancellation }) => Promise<PreviewSession>

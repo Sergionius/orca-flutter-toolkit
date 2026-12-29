@@ -30,7 +30,7 @@ import { DevToolsTab } from './presentation/panel/tabs/DevToolsTab.tsx'
 import { ToolsTab } from './presentation/panel/tabs/ToolsTab.tsx'
 import { ProblemsTab } from './presentation/panel/tabs/ProblemsTab.tsx'
 import { SettingsTab } from './presentation/panel/tabs/SettingsTab.tsx'
-import { resetDevToolsState } from './presentation/panel/state/devtools.ts'
+import { resetDevToolsState, widgetPicker } from './presentation/panel/state/devtools.ts'
 import { sdkInfoData, resetToolsState } from './presentation/panel/state/tools.ts'
 import { resetProblemsState } from './presentation/panel/state/problems.ts'
 import { gpsPreset, avdImages, avdImage, avdName, resetDeviceState } from './presentation/panel/state/device.ts'
@@ -138,6 +138,10 @@ export function setup(ctx: { subscriptions: unknown[] }): void {
   requests.next()
   void loadSettings()
   ctx.subscriptions.push(plugin.on('agent.changed', () => { void toolsActions.observe().catch(fail) }))
+  ctx.subscriptions.push(plugin.on('flutter.widgetPicker', (payload) => {
+    const picker = payload as import('./contracts/devtools.ts').WidgetPickerSnapshot
+    if (picker.context?.workspaceId === workspace.get() || picker.context === null) set(widgetPicker, picker)
+  }))
   ctx.subscriptions.push(plugin.on('flutter.state', (payload) => {
     const snapshot = payload as Snapshot
     const wasRunning = read(session)?.canReload
@@ -145,6 +149,8 @@ export function setup(ctx: { subscriptions: unknown[] }): void {
     if (snapshot.workspaceId === workspace.get()) {
       runLogsActions.observe()
       if (wasRunning !== read(session)?.canReload) void toolsActions.observe().catch(fail)
+      const runId = snapshot.logHistory?.historyId
+      if (snapshot.workspaceId && runId) void rpc.request('flutter.widgetPicker.state', { workspaceId: snapshot.workspaceId, packageName: snapshot.packageName, runId }).then((picker) => set(widgetPicker, picker)).catch(() => {})
     }
   }))
   ctx.subscriptions.push(on('workspace.changed', ({ context }) => {

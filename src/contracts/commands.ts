@@ -4,7 +4,7 @@ import type { AvailableDevice, AvailableEmulator } from './devices.ts'
 import type { ProjectSnapshot, SdkInfoSnapshot, SigningCheck } from './quality.ts'
 import type { SessionSnapshot } from './session.ts'
 import type { TestSnapshot } from './testing.ts'
-import type { WidgetTreeSnapshot } from './devtools.ts'
+import type { WidgetPickerSnapshot, WidgetTreeSnapshot } from './devtools.ts'
 import type { RunLogClearInput, RunLogCopyInput, RunLogPage, RunLogPageInput } from './run-logs.ts'
 import type { AgentIntegrationState, AgentAutoRefreshMode, AgentSetupApplyInput, AgentSetupCheckInput, AgentSetupOperationResult, AgentSetupPreview, AgentSetupRequest, AgentSetupState } from './agent.ts'
 
@@ -26,6 +26,7 @@ export type AnalyzeResult = { problems: Problem[] }
 export type PubResult = { workspaceId: string | null; packages: Record<string, unknown>[] }
 export type Scope = Record<string, unknown>
 export type EditableCommandConfiguration = Omit<EditableConfiguration, 'configuration'> & { configuration: Record<string, unknown> | null }
+export type WidgetPickerContextInput = { workspaceId: string; packageName: string | null; runId: string }
 
 export type CommandMap = {
   'flutter.do': { input: { id: string; workspaceId?: string | null }; output: PanelActionResult }
@@ -54,6 +55,9 @@ export type CommandMap = {
   'flutter.setGps': { input: { workspaceId?: string | null; id?: string; preset?: string }; output: MessageResult }
   'flutter.deviceLogs': { input: { workspaceId?: string | null; id?: string }; output: DeviceLogsResult }
   'flutter.widgetTree': { input: { workspaceId?: string | null }; output: WidgetTreeSnapshot }
+  'flutter.widgetPicker.start': { input: WidgetPickerContextInput; output: WidgetPickerSnapshot }
+  'flutter.widgetPicker.cancel': { input: WidgetPickerContextInput; output: WidgetPickerSnapshot }
+  'flutter.widgetPicker.state': { input: WidgetPickerContextInput; output: WidgetPickerSnapshot }
   'flutter.startLogStream': { input: { workspaceId?: string | null; id?: string }; output: string | MessageResult }
   'flutter.stopLogStream': { input: { workspaceId?: string | null }; output: string | MessageResult }
   'flutter.sdkInfo': { input: Record<string, never>; output: SdkInfoSnapshot }

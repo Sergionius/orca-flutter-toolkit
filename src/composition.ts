@@ -80,6 +80,8 @@ import type { StartPreview } from './adapters/devtools/preview.ts'
 import type { PreferencesValue, WorkspaceManager } from './application/session/ports.ts'
 import type { AvailableDevice, SelectedDevice } from './contracts/devices.ts'
 import type { SessionSnapshot } from './contracts/session.ts'
+import type { WidgetPickerContextInput } from './contracts/commands.ts'
+import type { WidgetPickerSnapshot } from './contracts/devtools.ts'
 export type { SessionSnapshot } from './contracts/session.ts'
 
 const execFileAsync = promisify(execFile) as (
@@ -114,6 +116,7 @@ export type ApplicationOptions = {
   widgetConnect?: (uri: string) => Promise<VmClient>
   activity?: ActivityCoordinator
   devtools?: DevToolsOptions
+  onWidgetPickerChange?: (snapshot: WidgetPickerSnapshot) => void
 }
 
 const commands = createFlutterCommands()
@@ -422,6 +425,23 @@ export function createApplication(
   const startRun = (kindId = 'run') => runService.startRun(kindId)
   const agentIntegration = (workspaceId: string | null, packageNameValue: string | null) => agentAutoRefresh?.state(workspaceId, packageNameValue) ?? Promise.resolve({ workspaceId, packageName: packageNameValue, mode: 'smart' as const, status: 'unavailable' as const, reason: 'Agent refresh is not initialized.', reasonCode: 'no_debug_session' as const, refreshAvailable: false, refreshExpected: false, currentOperation: null, lastOperation: null, lastMessage: null, agentEvents: 'unavailable' as const, agentBridge: 'unavailable' as const })
   const setAgentRefreshMode = async (value: 'off' | 'reload' | 'smart', workspaceId: string | null) => { agentAutoRefresh?.setMode(value); return agentIntegration(workspaceId, packageName()) }
+  const checkWidgetPickerContext = (input: WidgetPickerContextInput) => {
+    const current = snapshot()
+    if (current.workspaceId !== input.workspaceId || current.packageName !== input.packageName || current.logHistory?.historyId !== input.runId) throw new Error('Flutter session changed. Try again.')
+  }
+  const widgetPickerState = (input: WidgetPickerContextInput): WidgetPickerSnapshot => {
+    checkWidgetPickerContext(input)
+    return devtoolsService.widgetPicker.snapshot()
+  }
+  const startWidgetPicker = async (input: WidgetPickerContextInput) => {
+    checkWidgetPickerContext(input)
+    return devtoolsService.startWidgetPicker()
+  }
+  const cancelWidgetPicker = async (input: WidgetPickerContextInput) => {
+    checkWidgetPickerContext(input)
+    await devtoolsService.cancelWidgetPicker()
+    return devtoolsService.widgetPicker.snapshot()
+  }
   const control = (action: string, id = workspaceManager.id) => runService.control(action, id)
   const reloadForSave = (input: { workspaceId: string | null; path: string }) => runService.reloadForSave(input)
 
@@ -515,6 +535,7 @@ export function createApplication(
       } : null
     },
     packageName,
+    onWidgetPickerChange: options.onWidgetPickerChange,
     relativePath: (root, file) => relative(root, file).split('\\\\').join('/'),
     widgetPicker: (onSelected, onError) => {
       const adapter = new WidgetPickerAdapter({
@@ -563,8 +584,9 @@ export function createApplication(
     deviceLogs,
     widgetTree: devtoolsService.widgetTree,
     widgetPicker: devtoolsService.widgetPicker.snapshot,
-    startWidgetPicker: devtoolsService.startWidgetPicker,
-    cancelWidgetPicker: devtoolsService.cancelWidgetPicker,
+    widgetPickerState,
+    startWidgetPicker,
+    cancelWidgetPicker,
     inspectWidget: devtoolsService.startWidgetPicker,
     cancelInspectWidget: devtoolsService.cancelWidgetPicker,
     startLogStream,

@@ -1,21 +1,7 @@
-import type { SelectedWidget, WidgetSourcePosition } from '../../contracts/devtools.ts'
+import type { SelectedWidget, WidgetPickerSnapshot, WidgetPickerContext, WidgetPickerStatus, WidgetSourcePosition } from '../../contracts/devtools.ts'
 import type { DevToolsRun } from './ports.ts'
 
-export type WidgetPickerStatus = 'idle' | 'connecting' | 'waiting' | 'loading' | 'selected' | 'error'
-
-export type WidgetPickerContext = {
-  workspaceId: string
-  packageName: string | null
-  runId: string
-}
-
-export type WidgetPickerSnapshot = {
-  status: WidgetPickerStatus
-  context: WidgetPickerContext | null
-  generation: number
-  widget: SelectedWidget | null
-  error: string | null
-}
+export type { WidgetPickerSnapshot, WidgetPickerContext, WidgetPickerStatus }
 
 type PickerAdapter = {
   start: (uri: string) => Promise<void>
@@ -29,7 +15,7 @@ export type WidgetPickerPorts = {
   picker: (onSelected: (widget: SelectedWidget) => void, onError?: (error: Error) => void) => PickerAdapter
   isInside: (root: string, file: string) => boolean
   relativePath: (root: string, file: string) => string
-  onChange?: () => void
+  onChange?: (snapshot: WidgetPickerSnapshot) => void
 }
 
 export type WidgetPickerService = {
@@ -48,7 +34,7 @@ export function createWidgetPickerService(ports: WidgetPickerPorts): WidgetPicke
   let disposed = false
   let activeAdapter: PickerAdapter | null = null
 
-  const publish = () => ports.onChange?.()
+  const publish = () => ports.onChange?.(state)
   const safeWidget = (widget: SelectedWidget, root: string): SelectedWidget => {
     const source = (position: WidgetSourcePosition | null): WidgetSourcePosition | null => {
       if (!position || !ports.isInside(root, position.file)) return null

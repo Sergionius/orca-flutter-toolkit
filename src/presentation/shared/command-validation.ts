@@ -27,6 +27,21 @@ const setupResult = (value: unknown): boolean => {
   const instructions = value.instructions as RecordInput | null
   return !instructions || ['applied', 'rejected', 'refreshRequired'].every((key) => Array.isArray(instructions[key]) && instructions[key].every((item) => typeof item === 'string'))
 }
+const widgetPickerContext = (value: unknown): boolean => {
+  if (!record(value) || typeof value.workspaceId !== 'string' || value.workspaceId.length === 0 || (typeof value.packageName !== 'string' && value.packageName !== null) || typeof value.runId !== 'string') return false
+  return value.runId.length > 0 && value.runId.length <= 512
+}
+const widgetSource = (value: unknown): boolean => {
+  if (!record(value) || typeof value.file !== 'string' || value.file.startsWith('/') || value.file.split('/').includes('..')) return false
+  return (value.line === null || (Number.isInteger(value.line) && typeof value.line === 'number' && value.line >= 1)) && (value.column === null || (Number.isInteger(value.column) && typeof value.column === 'number' && value.column >= 1))
+}
+const widgetPickerSnapshot = (value: unknown): boolean => {
+  if (!record(value) || !['idle', 'connecting', 'waiting', 'loading', 'selected', 'error'].includes(String(value.status)) || !Number.isInteger(value.generation) || (value.context !== null && !widgetPickerContext(value.context)) || (value.error !== null && typeof value.error !== 'string')) return false
+  if (value.widget === null) return true
+  if (!record(value.widget) || typeof value.widget.name !== 'string' || value.widget.name.length > 200 || (value.widget.source !== null && !widgetSource(value.widget.source)) || !Array.isArray(value.widget.parents) || value.widget.parents.length > 100) return false
+  return value.widget.parents.every((parent: unknown) => record(parent) && typeof parent.name === 'string' && parent.name.length <= 200 && (parent.source === null || widgetSource(parent.source)))
+}
+
 const runLogInput = (value: unknown, copy = false): boolean => {
   if (!record(value) || !hasString(value, 'workspaceId') || !hasString(value, 'runId') || (value.packageName !== null && !optionalString(value.packageName))) return false
   if (value.limit !== undefined && (typeof value.limit !== 'number' || !Number.isInteger(value.limit) || value.limit < 1 || value.limit > 100)) return false
@@ -68,6 +83,9 @@ const inputChecks: Record<CommandName, (value: unknown) => boolean> = {
   'flutter.setGps': (v) => record(v) && optionalString(v.workspaceId) && optionalString(v.id) && optionalString(v.preset),
   'flutter.deviceLogs': (v) => record(v) && optionalString(v.workspaceId) && optionalString(v.id),
   'flutter.widgetTree': (v) => record(v),
+  'flutter.widgetPicker.start': widgetPickerContext,
+  'flutter.widgetPicker.cancel': widgetPickerContext,
+  'flutter.widgetPicker.state': widgetPickerContext,
   'flutter.startLogStream': (v) => record(v) && optionalString(v.workspaceId) && optionalString(v.id),
   'flutter.stopLogStream': (v) => record(v) && optionalString(v.workspaceId),
   'flutter.sdkInfo': (v) => record(v),
@@ -107,6 +125,10 @@ export function assertCommandOutput<K extends CommandName>(name: K, value: unkno
   }
   if (name === 'agent.setup.apply') {
     if (!setupResult(value)) throw new Error(`Invalid output for ${name}`)
+    return
+  }
+  if (name.startsWith('flutter.widgetPicker.')) {
+    if (!widgetPickerSnapshot(value)) throw new Error(`Invalid output for ${name}`)
     return
   }
   if (!record(value)) throw new Error(`Invalid output for ${name}`)

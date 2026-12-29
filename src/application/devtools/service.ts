@@ -82,7 +82,7 @@ export function createDevToolsService(ports: DevToolsPorts): DevToolsService {
     },
     isInside: ports.isInside,
     relativePath: ports.relativePath ?? ((root, file) => file.startsWith(`${root}/`) ? file.slice(root.length + 1) : file),
-    onChange: undefined
+    onChange: ports.onWidgetPickerChange
   })
 
   const releaseTooling = (entry: ToolingRequest | null): Promise<void> => {
