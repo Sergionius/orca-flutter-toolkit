@@ -958,6 +958,48 @@ test('the widget tree loads from the running app and opens a node source', async
   } finally { ui.unmount() }
 })
 
+test('widget picker is hidden at rest, switches to Run, selects a parent, opens source and cancels', async () => {
+  const runHistory = { historyId: 'run-id', count: 0, firstId: null, lastId: null, evicted: 0, clearRevision: 0, records: [] }
+  const waiting = { status: 'waiting', context: { workspaceId: 'app', packageName: '.', runId: 'run-id' }, generation: 1, widget: null, error: null }
+  const selected = { status: 'selected', context: waiting.context, generation: 1, widget: {
+    name: 'ElevatedButton', source: { file: 'lib/screens/login.dart', line: 142, column: 12 },
+    parents: [{ name: 'Padding', source: { file: 'lib/screens/login.dart', line: 140, column: 3 } }, { name: 'LoginScreen', source: null }]
+  }, error: null }
+  const { host, calls } = hostWith({
+    'flutter.widgetPicker.start': () => waiting,
+    'flutter.widgetPicker.state': () => waiting,
+    'flutter.widgetPicker.cancel': () => ({ ...waiting, status: 'idle', widget: null }),
+    'flutter.openFile': () => ({ message: 'Opened lib/screens/login.dart' })
+  })
+  const ui = await mount(panel, { host })
+  try {
+    await ui.emit('workspace.changed', { context })
+    assert.equal(ui.find({ type: 'IconButton', label: 'Pick widget' })?.props.disabled, true)
+    assert.equal(ui.find({ text: '⌖ Pick widget' }), null)
+    await ui.post('flutter.state', { ...snapshot, state: 'running', session: { title: 'Run', device: 'iPhone', mode: 'debug', canReload: true }, logHistory: runHistory })
+    assert.equal(ui.find({ type: 'IconButton', label: 'Pick widget' })?.props.disabled, false)
+    await ui.press({ type: 'IconButton', label: 'Pick widget' })
+    assert.ok(ui.find({ text: '⌖ Pick widget' }))
+    assert.deepEqual(calls.find((call) => call.name === 'flutter.widgetPicker.start')?.input, { workspaceId: 'app', packageName: '.', runId: 'run-id' })
+    await ui.post('flutter.widgetPicker', selected)
+    assert.ok(ui.find({ text: 'ElevatedButton' }))
+    assert.ok(ui.find({ text: /lib\/screens\/login\.dart:142:12/ }))
+    await ui.select({ label: 'Widget parent' }, '2')
+    assert.equal(ui.find({ type: 'Button', text: 'Open source' }), null, 'the selected parent has no source position')
+    assert.ok(ui.find({ text: /LoginScreen/ }))
+    await ui.select({ label: 'Widget parent' }, '0')
+    await ui.press({ type: 'Button', text: 'Open source' })
+    assert.deepEqual(calls.find((call) => call.name === 'flutter.openFile')?.input, { path: 'lib/screens/login.dart' })
+    await ui.press({ type: 'Button', text: 'Cancel' })
+    assert.equal(ui.find({ text: '⌖ Pick widget' }), null)
+    assert.ok(calls.some((call) => call.name === 'flutter.widgetPicker.cancel'))
+    await ui.emit('workspace.changed', { context: { ...context, workspaceId: 'other' } })
+    assert.equal(ui.find({ text: '⌖ Pick widget' }), null)
+    assert.deepEqual(ui.errors, [])
+    assert.deepEqual(ui.warnings, [])
+  } finally { ui.unmount() }
+})
+
 test('the native log stream shows bounded live lines and stops on demand', async () => {
   const { host, calls } = hostWith({
     'flutter.devices': { ...snapshot, devices: [{ id: 'emulator-5554', name: 'Android Emulator', platformType: 'android' }] },

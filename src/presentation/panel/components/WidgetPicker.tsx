@@ -1,4 +1,4 @@
-import { Button, Select, Stack, Text } from 'orca'
+import { Box, Button, Select, Stack, Text } from 'orca'
 import type { WidgetPickerSnapshot, WidgetParentCandidate } from '../../../contracts/devtools.ts'
 
 export type WidgetPickerProps = {
@@ -16,6 +16,10 @@ function position(candidate: { file: string; line: number | null; column: number
   return `${candidate.file}${candidate.line == null ? '' : `:${candidate.line}`}${candidate.column == null ? '' : `:${candidate.column}`}`
 }
 
+function displayText(value: string, limit: number): string {
+  return value.length > limit ? `${value.slice(0, limit - 1)}…` : value
+}
+
 export function WidgetPicker({ t, snapshot, selectedParent, onPick, onCancel, onParent, openFile }: WidgetPickerProps) {
   if (!snapshot || snapshot.status === 'idle') return null
   const widget = snapshot.widget
@@ -28,17 +32,21 @@ export function WidgetPicker({ t, snapshot, selectedParent, onPick, onCancel, on
       : snapshot.status === 'loading' ? t('Reading selected widget…')
         : snapshot.status === 'error' ? snapshot.error ?? t('Widget selection failed.')
           : widget ? t('Widget selected') : t('Pick widget')
-  return <Stack gap="xs">
-    <Text weight="semibold">⌖ {t('Pick widget')}</Text>
-    <Text muted size="xs">{status}</Text>
+  const selectedIndex = Math.min(selectedParent, Math.max(0, candidates.length - 1))
+  const selectedSource = selected?.source ?? null
+  const sourceLabel = displayText(position(selectedSource, t('Source position unavailable')), 180)
+  const parentPath = displayText(candidates.slice(selectedIndex).map((candidate) => displayText(candidate.name, 64)).join(' › '), 240)
+  return <Box maxWidth="100%"><Stack gap="xs">
+    <Text weight="semibold" truncate>⌖ {t('Pick widget')}</Text>
+    <Text muted size="xs" truncate>{status}</Text>
     {widget ? <>
-      <Text weight="semibold" truncate>{selected?.name ?? widget.name}</Text>
-      <Text muted size="xs" truncate>{position(selected?.source ?? null, t('Source position unavailable'))}</Text>
-      {selected?.source ? <Button size="sm" variant="outline" icon="open-external" onPress={() => openFile(selected.source!.file)}>{t('Open source')}</Button> : null}
-      {candidates.length > 1 ? <Select label={t('Widget parent')} value={String(Math.min(selectedParent, candidates.length - 1))} options={candidates.map((candidate, index) => ({ value: String(index), label: `${candidate.name} · ${position(candidate.source, t('no source position'))}` }))} onChange={(value) => onParent(Number(value))} /> : null}
-      <Text muted size="xs" truncate>{candidates.slice(Math.min(selectedParent, candidates.length - 1)).map((candidate) => candidate.name).join(' › ')}</Text>
+      <Text weight="semibold" truncate>{displayText(selected?.name ?? widget.name, 120)}</Text>
+      <Text muted size="xs" truncate>{sourceLabel}</Text>
+      {selectedSource ? <Button size="sm" variant="outline" icon="open-external" onPress={() => openFile(selectedSource.file)}>{t('Open source')}</Button> : null}
+      {candidates.length > 1 ? <Select label={t('Widget parent')} value={String(selectedIndex)} options={candidates.map((candidate, index) => ({ value: String(index), label: displayText(`${candidate.name} · ${position(candidate.source, t('no source position'))}`, 180) }))} onChange={(value) => onParent(Number(value))} /> : null}
+      <Text muted size="xs" truncate>{parentPath}</Text>
     </> : null}
     <Button size="sm" variant="outline" icon="search" disabled={snapshot.status === 'connecting' || snapshot.status === 'loading'} onPress={onPick}>{t('Pick again')}</Button>
     <Button size="sm" variant="outline" icon="close" onPress={onCancel}>{t('Cancel')}</Button>
-  </Stack>
+  </Stack></Box>
 }
