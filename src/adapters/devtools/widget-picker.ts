@@ -139,7 +139,8 @@ export function navigationSource(eventData: unknown): WidgetSourcePosition | nul
 
 export type WidgetPickerOptions = {
   connect?: (uri: string) => Promise<VmClient>
-  onSelected?: (widget: SelectedWidget) => void
+  onSelected?: (widget: SelectedWidget) => void | Promise<void>
+  onError?: (error: Error) => void
 }
 
 export class WidgetPickerAdapter {
@@ -151,18 +152,26 @@ export class WidgetPickerAdapter {
   private lastEvent = ''
   private lastRequestAt = 0
   private navigation: WidgetSourcePosition | null = null
+  private ownsInspector = false
   private readonly connect: (uri: string) => Promise<VmClient>
-  private readonly onSelected?: (widget: SelectedWidget) => void
+  private readonly onSelected?: (widget: SelectedWidget) => void | Promise<void>
+  private readonly onError?: (error: Error) => void
 
   constructor(options: WidgetPickerOptions = {}) {
     this.connect = options.connect ?? createVmClient
     this.onSelected = options.onSelected
+    this.onError = options.onError
   }
 
   async start(uri: string): Promise<void> {
     await this.cancel(false)
     const client = await this.connect(uri)
     this.client = client
+    if (client.onClose) this.unlisten.push(client.onClose(() => {
+      if (!this.active) return
+      this.onError?.(new Error('VM service connection closed. Try selecting again.'))
+      void this.cancel(false)
+    }))
     try {
       const isolate = await isolateFor(client, INSPECTOR_SHOW)
       const vmIsolate = await client.call('getIsolate', { isolateId: isolate }) as AnyRecord | undefined
@@ -171,11 +180,15 @@ export class WidgetPickerAdapter {
         throw new Error('Flutter Inspector widget selection is not available in this app.')
       }
       this.isolate = isolate
+      const current = await client.call(INSPECTOR_SHOW, { isolateId: isolate })
+      const currentData = isRecord(current) && isRecord(current.data) ? current.data : current
+      this.ownsInspector = !(isRecord(currentData) && (currentData.enabled === true || currentData.enabled === 'true'))
       this.active = true
       // Subscribe before enabling selection: the first Inspect event may be emitted immediately.
       this.unlisten.push(await client.listen('Debug', (event) => this.handleEvent(event)))
       this.unlisten.push(await client.listen('ToolEvent', (event) => this.handleEvent(event), { optional: true }))
-      await client.call(INSPECTOR_SHOW, { isolateId: isolate, enabled: true })
+      this.unlisten.push(await client.listen('Isolate', (event) => { if (event.eventKind === 'IsolateStart') void this.refreshIsolate() }, { optional: true }))
+      if (this.ownsInspector) await client.call(INSPECTOR_SHOW, { isolateId: isolate, enabled: true })
     } catch (error) {
       await this.cancel(false)
       throw error
@@ -191,10 +204,29 @@ export class WidgetPickerAdapter {
     this.client = null
     this.isolate = null
     this.navigation = null
-    if (client && disable && isolate) {
+    const shouldDisable = disable && this.ownsInspector
+    this.ownsInspector = false
+    if (client && shouldDisable && isolate) {
       try { await client.call(INSPECTOR_SHOW, { isolateId: isolate, enabled: false }) } catch { /* best effort */ }
     }
     client?.close()
+  }
+
+  private async refreshIsolate(): Promise<void> {
+    const client = this.client
+    if (!client || !this.active) return
+    try {
+      const isolate = await Promise.race([
+        isolateFor(client, INSPECTOR_SHOW),
+        new Promise<string>((_, reject) => setTimeout(() => reject(new Error('VM isolate refresh timed out')), 3_000))
+      ])
+      if (!this.active) return
+      this.isolate = isolate
+      if (this.ownsInspector) await client.call(INSPECTOR_SHOW, { isolateId: isolate, enabled: true })
+    } catch {
+      this.onError?.(new Error('Flutter Inspector isolate is unavailable after restart. Try selecting again.'))
+      await this.cancel(true)
+    }
   }
 
   private handleEvent(event: VmEvent): void {
@@ -230,6 +262,7 @@ export class WidgetPickerAdapter {
     let summary: unknown
     let detail: unknown
     let parents: unknown
+    let selectedSuccessfully = false
     try {
       summary = await client.call(SELECTED_SUMMARY, { isolateId: isolate, objectGroup: groups[0] })
       if (!this.isCurrent(generation)) return
@@ -246,13 +279,15 @@ export class WidgetPickerAdapter {
       const selected = normalizeSelectedWidget(summary, detail, parents)
       if (!selected) return
       if (!selected.source && this.navigation) selected.source = this.navigation
-      if (this.onSelected) this.onSelected(selected)
+      if (this.onSelected) await this.onSelected(selected)
+      selectedSuccessfully = true
     } catch {
       // A disappearing selection or an internal Flutter node must not terminate picker mode.
     } finally {
       for (const group of groups) {
         try { await client.call(DISPOSE_GROUP, { isolateId: isolate, objectGroup: group }) } catch { /* best effort */ }
       }
+      if (selectedSuccessfully && this.isCurrent(generation)) await this.cancel(true)
     }
   }
 

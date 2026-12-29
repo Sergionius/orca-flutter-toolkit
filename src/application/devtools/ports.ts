@@ -57,6 +57,10 @@ export type DevToolsRun = {
   readonly deviceId: string | null
   readonly links: { readonly vmService?: string; readonly vmServiceSource?: string }
   readonly executable?: string
+  readonly runId?: string
+  readonly historyId?: string
+  readonly done?: boolean
+  readonly closed?: Promise<void>
   readonly log?: (text: string) => void
 }
 
@@ -73,6 +77,12 @@ export type DevToolsPorts = {
     toggle: (uri: string, name: string) => Promise<string>
     cancelInspect: (uri: string) => Promise<unknown>
   }
+  widgetPicker?: (onSelected: (widget: import('../../contracts/devtools.ts').SelectedWidget) => void, onError?: (error: Error) => void) => {
+    start: (uri: string) => Promise<void>
+    cancel: () => Promise<void>
+  }
+  packageName?: () => string | null
+  relativePath?: (root: string, file: string) => string
   widgetTree: (uri: string) => Promise<WidgetTreeSnapshot>
   isInside: (root: string, file: string) => boolean
   preview: (input: { workspace: { id: string; path: string; workspaceRoot: string | null; flutter: string }; tooling: Tooling; cancellation: StartCancellation }) => Promise<PreviewSession>

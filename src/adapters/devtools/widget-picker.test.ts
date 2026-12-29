@@ -67,7 +67,7 @@ test('picker subscribes before enabling inspector, reads selection and disposes 
   const selected: any[] = []
   const picker = new WidgetPickerAdapter({ connect: async () => client as any, onSelected: (widget) => selected.push(widget) })
   await picker.start('http://127.0.0.1:1234/token=/')
-  const showIndex = client.calls.findIndex((call) => call.method === INSPECTOR_SHOW)
+  const showIndex = client.calls.findIndex((call) => call.method === INSPECTOR_SHOW && call.params.enabled === true)
   assert.ok(showIndex > 0)
   assert.equal(client.calls.slice(0, showIndex).some((call) => call.method === 'streamListen'), true)
   client.emit('Debug', 'Inspect', { isolateId: 'ui', objectId: 'value-1' })
@@ -78,6 +78,16 @@ test('picker subscribes before enabling inspector, reads selection and disposes 
   assert.equal(new Set(groups).size, 3)
   const disposed = client.calls.filter((call) => call.method === DISPOSE_GROUP).map((call) => call.params.objectGroup)
   assert.deepEqual(new Set(disposed), new Set(groups))
+  await picker.cancel()
+})
+
+test('an externally enabled Inspector remains enabled after selection completes', async () => {
+  const client = fakeClient({ [INSPECTOR_SHOW]: (params) => params.enabled === undefined ? { enabled: true } : {} })
+  const picker = new WidgetPickerAdapter({ connect: async () => client as any })
+  await picker.start('http://127.0.0.1:1234/token=/')
+  client.emit('Debug', 'Inspect', { isolateId: 'ui' })
+  await wait()
+  assert.equal(client.calls.some((call) => call.method === INSPECTOR_SHOW && call.params.enabled === false), false)
   await picker.cancel()
 })
 

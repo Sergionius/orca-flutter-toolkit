@@ -1,10 +1,12 @@
 import { execFile, spawn } from 'node:child_process'
+import { relative } from 'node:path'
 import { promisify } from 'node:util'
 import type { OrcaAPI } from './orca-ambient.ts'
 import { isInside } from './domain/projects/analysis.ts'
 import { projectInfo, findProjectFolders, isFlutterProject, projectDirectories, hasPubspec, filePathFromUri, pathExists } from './adapters/node/project-files.ts'
 import { killStale, killTree, pageUrl, type StartTooling } from './adapters/devtools/dtd.ts'
 import { vmWsUrl, callExtension, cancelInspect, toggle as toggleVm } from './adapters/devtools/vm.ts'
+import { WidgetPickerAdapter } from './adapters/devtools/widget-picker.ts'
 import { openOrcaTab, TabUnavailable } from './adapters/orca/tabs.ts'
 export { openOrcaTab, TabUnavailable } from './adapters/orca/tabs.ts'
 import { launchPlan } from './adapters/flutter/launch-plan.ts'
@@ -496,7 +498,32 @@ export function createApplication(
     startTooling: (ws, cancellation) => toolingAdapter.start(ws, cancellation),
     openTab: options.devtools?.openTab ?? openOrcaTab,
     pageUrl,
-    currentRun: (id) => activeRun(id),
+    currentRun: (id) => {
+      const run = activeRun(id)
+      return run ? {
+        root: run.root,
+        mode: run.mode,
+        state: run.state,
+        deviceId: run.deviceId,
+        links: run.links,
+        executable: run.executable,
+        done: run.done,
+        closed: run.closed,
+        runId: run.history.id,
+        historyId: run.history.id,
+        log: run.log
+      } : null
+    },
+    packageName,
+    relativePath: (root, file) => relative(root, file).split('\\\\').join('/'),
+    widgetPicker: (onSelected, onError) => {
+      const adapter = new WidgetPickerAdapter({
+        connect: widgetConnection,
+        onSelected,
+        onError
+      })
+      return { start: (uri) => adapter.start(uri), cancel: () => adapter.cancel() }
+    },
     vm: { callExtension, toggle: async (uri, name) => String(await toggleVm(uri, name)), cancelInspect },
     widgetTree: async (uri) => {
       const tree = await fetchWidgetTree(uri, widgetConnection ? { connect: widgetConnection } : {})
@@ -535,6 +562,11 @@ export function createApplication(
     setGps,
     deviceLogs,
     widgetTree: devtoolsService.widgetTree,
+    widgetPicker: devtoolsService.widgetPicker.snapshot,
+    startWidgetPicker: devtoolsService.startWidgetPicker,
+    cancelWidgetPicker: devtoolsService.cancelWidgetPicker,
+    inspectWidget: devtoolsService.startWidgetPicker,
+    cancelInspectWidget: devtoolsService.cancelWidgetPicker,
     startLogStream,
     stopLogStream,
     sdkInfo: sdkService.info,

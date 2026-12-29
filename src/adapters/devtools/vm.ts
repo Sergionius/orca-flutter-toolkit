@@ -44,6 +44,7 @@ export type VmListenOptions = {
 export type VmClient = {
   call: (method: string, params?: Record<string, unknown>, options?: VmCallOptions) => Promise<unknown>
   listen: (streamId: string, handler: (event: VmEvent) => void, options?: VmListenOptions) => Promise<() => void>
+  onClose?: (handler: () => void) => () => void
   close: () => void
 }
 
@@ -68,6 +69,7 @@ export function createVmClient(uri: string): Promise<VmClient> {
     const pending = new Map<number, PendingEntry>()
     const listeners = new Map<string, Set<(event: VmEvent) => void>>()
     const listening = new Set<string>()
+    const closeListeners = new Set<() => void>()
 
     const failPending = (error: Error) => {
       for (const entry of pending.values()) {
@@ -79,7 +81,12 @@ export function createVmClient(uri: string): Promise<VmClient> {
     }
     const failConnection = (error: Error) => {
       if (!settled) { settled = true; reject(error) }
-      if (!closed) { closed = true; failPending(error) }
+      if (!closed) {
+        closed = true
+        failPending(error)
+        for (const listener of closeListeners) { try { listener() } catch {} }
+        closeListeners.clear()
+      }
     }
 
     socket.addEventListener('error', () => failConnection(new Error('Could not connect to the VM service.')))
@@ -164,7 +171,12 @@ export function createVmClient(uri: string): Promise<VmClient> {
           }
         }
       }
-      resolve({ call, listen, close: () => { if (!closed) { closed = true; failPending(new Error('VM service connection closed')); socket.close() } } })
+      resolve({
+        call,
+        listen,
+        onClose: (handler) => { closeListeners.add(handler); return () => closeListeners.delete(handler) },
+        close: () => { if (!closed) { closed = true; failPending(new Error('VM service connection closed')); for (const listener of closeListeners) { try { listener() } catch {} }; closeListeners.clear(); socket.close() } }
+      })
     })
   })
 }
