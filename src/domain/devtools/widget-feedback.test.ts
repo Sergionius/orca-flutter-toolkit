@@ -14,3 +14,7 @@ test('omits unavailable source and rejects empty or control-only comments', () =
   assert.doesNotMatch(markdown, /File:/)
   assert.equal(validateComment(' \u0000\n '), null)
 })
+test('exports the widget path from the root element down to the selected widget', () => {
+  const markdown = formatWidgetFeedbackMarkdown([{ id: '1', intent: 'change', widgetName: 'ElevatedButton', source: null, widgetPath: ['LoginScreen', 'Column', 'ElevatedButton'], comment: 'Follow the path' }])
+  assert.match(markdown, /Widget path: LoginScreen > Column > ElevatedButton/)
+})

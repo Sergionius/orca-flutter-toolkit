@@ -12,7 +12,8 @@ function currentAnnotation(picker: WidgetPickerSnapshot | null, parentIndex: num
   const widget = picker?.widget; if (!widget) return null
   const candidates = [{ name: widget.name, source: widget.source }, ...widget.parents]
   const selected = candidates[Math.min(parentIndex, candidates.length - 1)] ?? candidates[0]
-  return selected ? { widgetName: selected.name, source: selected.source, widgetPath: candidates.slice(Math.min(parentIndex, candidates.length - 1)).map((item) => item.name) } : null
+  // The exported path reads from the root available element down to the selected candidate.
+  return selected ? { widgetName: selected.name, source: selected.source, widgetPath: candidates.slice(Math.min(parentIndex, candidates.length - 1)).map((item) => item.name).reverse() } : null
 }
 export function createWidgetFeedbackActions(rpc: Rpc, workspaceId: () => string | null, packageName: () => string | null, runId: () => string | null, picker: () => WidgetPickerSnapshot | null, parentIndex: () => number, generation: () => number, guarded: (work: () => Promise<string | void | null>) => Promise<void>) {
   const context = () => contextOf(workspaceId, packageName, runId)

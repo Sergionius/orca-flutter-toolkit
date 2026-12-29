@@ -970,7 +970,8 @@ test('widget picker is hidden at rest, switches to Run, selects a parent, opens 
     'flutter.widgetPicker.start': () => waiting,
     'flutter.widgetPicker.state': () => waiting,
     'flutter.widgetPicker.cancel': () => ({ ...waiting, status: 'idle', widget: null }),
-    'flutter.openFile': () => ({ message: 'Opened lib/screens/login.dart' })
+    'flutter.openFile': () => ({ message: 'Opened lib/screens/login.dart' }),
+    'flutter.widgetFeedback.copy': () => ({ message: 'Feedback copied.' })
   })
   const ui = await mount(panel, { host })
   try {
@@ -985,12 +986,42 @@ test('widget picker is hidden at rest, switches to Run, selects a parent, opens 
     await ui.post('flutter.widgetPicker', selected)
     assert.ok(ui.find({ text: 'ElevatedButton' }))
     assert.ok(ui.find({ text: /lib\/screens\/login\.dart:142:12/ }))
+    // The path reads from the root element down to the selected widget.
+    assert.ok(ui.find({ text: 'LoginScreen › Padding › ElevatedButton' }))
     await ui.select({ label: 'Widget parent' }, '2')
     assert.equal(ui.find({ type: 'Button', text: 'Open source' }), null, 'the selected parent has no source position')
     assert.ok(ui.find({ text: /LoginScreen/ }))
     await ui.select({ label: 'Widget parent' }, '0')
     await ui.press({ type: 'Button', text: 'Open source' })
     assert.deepEqual(calls.find((call) => call.name === 'flutter.openFile')?.input, { path: 'lib/screens/login.dart' })
+    // Switching the parent keeps name, coordinates, the opened file and the exported annotation
+    // pointing at one and the same candidate.
+    await ui.select({ label: 'Widget parent' }, '1')
+    assert.ok(ui.find({ text: /lib\/screens\/login\.dart:140:3/ }), 'the Padding candidate shows its own coordinates')
+    await ui.type({ type: 'Textarea', label: 'Comment' }, 'Check this parent', { replace: true })
+    await ui.press({ type: 'Button', text: 'Add annotation' })
+    await ui.press({ type: 'Button', text: 'Copy Markdown' })
+    const paddingCopy = calls.filter((call) => call.name === 'flutter.widgetFeedback.copy').at(-1)
+    assert.deepEqual(paddingCopy?.input.annotations[0], {
+      id: paddingCopy?.input.annotations[0].id,
+      intent: 'change',
+      widgetName: 'Padding',
+      source: { file: 'lib/screens/login.dart', line: 140, column: 3 },
+      widgetPath: ['LoginScreen', 'Padding'],
+      comment: 'Check this parent'
+    })
+    await ui.select({ label: 'Widget parent' }, '2')
+    await ui.press({ type: 'Button', text: 'Add annotation' })
+    await ui.press({ type: 'Button', text: 'Copy Markdown' })
+    const screenCopy = calls.filter((call) => call.name === 'flutter.widgetFeedback.copy').at(-1)
+    assert.deepEqual(screenCopy?.input.annotations[1], {
+      id: screenCopy?.input.annotations[1].id,
+      intent: 'change',
+      widgetName: 'LoginScreen',
+      source: null,
+      widgetPath: ['LoginScreen'],
+      comment: 'Check this parent'
+    })
     await ui.press({ type: 'Button', text: 'Cancel' })
     assert.equal(ui.find({ text: '⌖ Pick widget' }), null)
     assert.ok(calls.some((call) => call.name === 'flutter.widgetPicker.cancel'))

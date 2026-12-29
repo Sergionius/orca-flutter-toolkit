@@ -35,7 +35,8 @@ export function WidgetPicker({ t, snapshot, selectedParent, onPick, onCancel, on
   const selectedIndex = Math.min(selectedParent, Math.max(0, candidates.length - 1))
   const selectedSource = selected?.source ?? null
   const sourceLabel = displayText(position(selectedSource, t('Source position unavailable')), 180)
-  const parentPath = displayText(candidates.slice(selectedIndex).map((candidate) => displayText(candidate.name, 64)).join(' › '), 240)
+  // The path reads from the root element down to the currently viewed candidate.
+  const parentPath = displayText(candidates.slice(selectedIndex).map((candidate) => displayText(candidate.name, 64)).reverse().join(' › '), 240)
   return <Box maxWidth="100%"><Stack gap="xs">
     <Text weight="semibold" truncate>⌖ {t('Pick widget')}</Text>
     <Text muted size="xs" truncate>{status}</Text>

@@ -61,6 +61,75 @@ test('parent normalization handles inspector elements, bounds depth, and never i
   assert.ok(normalizeParentChain(Array.from({ length: 40 }, (_, index) => ({ description: `P${index}` }))).length <= 32)
 })
 
+test('Flutter 3.50.1 getParentChain: parents come from node fields, siblings never leak', () => {
+  // The regression answer of _getParentChain: path steps wrap the diagnostic node in `node` and
+  // list the step's own subwidgets (siblings of the selection) in `children`.
+  const chain = {
+    result: [
+      { node: { description: 'LoginScreen', valueId: 'root' }, children: [], childIndex: 0 },
+      { node: { description: 'Column', valueId: 'column', creationLocation: { ...source, line: 30 } }, children: [
+        { description: 'Text', valueId: 'sibling' },
+        { description: 'ElevatedButton', valueId: 'button' }
+      ], childIndex: 1 },
+      { node: { description: 'ElevatedButton', valueId: 'button' }, children: [], childIndex: -1 }
+    ]
+  }
+  const summary = { result: { description: 'ElevatedButton', valueId: 'button' } }
+  const result = normalizeSelectedWidget(summary, undefined, chain)
+  // Nearest parent first, the selected widget is not its own parent, and the sibling Text of the
+  // Column step is nowhere in the chain.
+  assert.deepEqual(result?.parents, [
+    { name: 'Column', source: { file: '/workspace/lib/main.dart', line: 30, column: 7 } },
+    { name: 'LoginScreen', source: null }
+  ])
+  const json = JSON.stringify(result)
+  assert.equal(json.includes('sibling'), false)
+  assert.equal(json.includes('"valueId"'), false)
+  assert.equal(json.includes('"objectId"'), false)
+  assert.equal(json.includes('"childIndex"'), false)
+})
+
+test('repeated parent names sharing one creation location stay distinct widgets', () => {
+  // Two Padding rows built by the same call site: equal names and coordinates never merge them.
+  const row = { file: 'file:///workspace/lib/list.dart', line: 9, column: 5 }
+  const chain = {
+    result: [
+      { node: { description: 'Padding', valueId: 'pad-1', creationLocation: row }, children: [], childIndex: 0 },
+      { node: { description: 'Padding', valueId: 'pad-2', creationLocation: row }, children: [], childIndex: 1 },
+      { node: { description: 'ListItem', valueId: 'item' }, children: [], childIndex: -1 }
+    ]
+  }
+  const result = normalizeSelectedWidget({ result: { description: 'Text', valueId: 'text' } }, undefined, chain)
+  assert.deepEqual(result?.parents, [
+    { name: 'ListItem', source: null },
+    { name: 'Padding', source: { file: '/workspace/lib/list.dart', line: 9, column: 5 } },
+    { name: 'Padding', source: { file: '/workspace/lib/list.dart', line: 9, column: 5 } }
+  ])
+})
+
+test('depth limiting keeps the parents nearest to the selected widget, not the root start', () => {
+  const steps = Array.from({ length: 40 }, (_, index) => ({ node: { description: `L${index}`, valueId: `id-${index}` }, children: [], childIndex: index }))
+  steps.push({ node: { description: 'Leaf', valueId: 'leaf' }, children: [], childIndex: -1 })
+  const result = normalizeSelectedWidget({ result: { description: 'Leaf', valueId: 'leaf' } }, undefined, { result: steps })
+  assert.ok(result)
+  assert.equal(result.parents.length, 32)
+  assert.equal(result.parents[0].name, 'L39')
+  assert.equal(result.parents[31].name, 'L8')
+  assert.equal(result.parents.some((parent) => parent.name === 'L0'), false)
+})
+
+test('the selected widget is excluded from its own parents by the detailed node identity too', () => {
+  // The summary carries no widget object id, so the chain was queried by the detailed node's one.
+  const chain = {
+    result: [
+      { node: { description: 'Column', valueId: 'column' }, children: [], childIndex: 0 },
+      { node: { description: 'Text', valueId: 'text-obj' }, children: [], childIndex: -1 }
+    ]
+  }
+  const result = normalizeSelectedWidget({ result: { description: 'Text' } }, { result: { description: 'Text', valueId: 'text-obj' } }, chain)
+  assert.deepEqual(result?.parents, [{ name: 'Column', source: null }])
+})
+
 test('navigation source only accepts flutter inspector events and normalizes coordinates', () => {
   assert.deepEqual(navigationSource({ source: 'flutter.inspector', data: { uri: 'file:///workspace/lib/main.dart', line: 8, column: 3 } }), { file: '/workspace/lib/main.dart', line: 8, column: 3 })
   // The real ToolEvent/navigate payload: fileUri wins over legacy keys and decodes escaped characters.

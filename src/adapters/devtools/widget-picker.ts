@@ -76,38 +76,60 @@ const candidateOf = (node: InspectorNode): WidgetParentCandidate => ({
   source: toSafeSource(source(node))
 })
 
-export function normalizeParentChain(raw: unknown): WidgetParentCandidate[] {
+// Fallback wrappers that may hold a parent chain; the diagnostic path step's own `node` field is
+// handled before this list.
+const CHAIN_KEYS = ['parents', 'parentChain', 'children', 'elements', 'result', 'value', 'element', 'parent']
+
+const isChainNode = (value: unknown): value is InspectorNode =>
+  isRecord(value) && Boolean(value.creationLocation || value.description || value.type || value.widgetRuntimeType || value.valueId)
+
+export function normalizeParentChain(raw: unknown, selectedIds?: ReadonlySet<string>): WidgetParentCandidate[] {
   const value = unwrap(raw)
-  const candidates: InspectorNode[] = []
+  const found: Array<{ node: InspectorNode; wrapped: boolean }> = []
   const visit = (item: unknown, depth: number) => {
-    if (depth > MAX_PARENT_DEPTH || candidates.length >= MAX_PARENT_CANDIDATES) return
+    if (depth > MAX_PARENT_DEPTH) return
     if (Array.isArray(item)) {
       for (const child of item) visit(child, depth + 1)
       return
     }
     if (!isRecord(item)) return
-    const node = asNode(item)
-    if (node && (node.creationLocation || node.description || node.type || node.widgetRuntimeType || node.valueId)) {
-      candidates.push(node)
+    // A Flutter 3.50.1 _getParentChain step: the step's diagnostic node lives in `node`, while its
+    // `children` are that step's own subwidgets (siblings of the selection) — never parents.
+    const inner = asNode(item.node)
+    if (inner && isChainNode(inner)) {
+      found.push({ node: inner, wrapped: true })
       return
     }
-    for (const key of ['parents', 'parentChain', 'children', 'elements', 'result', 'value', 'element', 'parent']) visit(item[key], depth + 1)
+    if ('node' in item) return
+    if (isChainNode(item)) {
+      found.push({ node: item, wrapped: false })
+      return
+    }
+    for (const key of CHAIN_KEYS) visit(item[key], depth + 1)
   }
   if (isRecord(value)) {
-    for (const key of ['parents', 'parentChain', 'children', 'elements', 'result', 'value', 'element', 'parent']) visit(value[key], 0)
-    if (!candidates.length) visit(value, 0)
+    for (const key of CHAIN_KEYS) visit(value[key], 0)
+    if (!found.length) visit(value, 0)
   } else visit(value, 0)
 
+  // Flutter returns the path from the root to the selected widget, while the card and the exported
+  // annotation consume parents nearest-first. Legacy flat lists already arrive in that order and
+  // keep their document order.
+  const nodes = found.map((entry) => entry.node)
+  const ordered = found.length > 0 && found.every((entry) => entry.wrapped) ? nodes.reverse() : nodes
+  // Only the serialized widget object identity merges repeats — equal class names or equal creation
+  // locations never merge different nested widgets, and the selected widget is not its own parent.
   const unique: WidgetParentCandidate[] = []
   const seen = new Set<string>()
-  for (const node of candidates) {
-    const candidate = candidateOf(node)
-    const key = `${candidate.name}|${candidate.source?.file ?? ''}|${candidate.source?.line ?? ''}|${candidate.source?.column ?? ''}`
-    if (!seen.has(key)) {
-      seen.add(key)
-      unique.push(candidate)
+  for (const node of ordered) {
+    const id = valueIdOf(node)
+    if (id !== null) {
+      if (seen.has(id) || selectedIds?.has(id)) continue
+      seen.add(id)
     }
+    unique.push(candidateOf(node))
   }
+  // The cap keeps the entries nearest to the selected widget: nearest-first order means the head.
   return unique.slice(0, MAX_PARENT_CANDIDATES)
 }
 
@@ -116,7 +138,14 @@ export function normalizeSelectedWidget(summary: unknown, detail?: unknown, pare
   const detailNode = asNode(unwrap(detail))
   const preferred = source(summaryNode) ? summaryNode : source(detailNode) ? detailNode : findNodeWithSource(detailNode) ?? findNodeWithSource(summaryNode) ?? detailNode ?? summaryNode
   if (!preferred) return null
-  const normalizedParents = normalizeParentChain(parents)
+  // The chain is queried by the selected object's valueId; that identity never reappears among the
+  // widget's own parents (summary and detailed ids are both excluded to match the RPC fallback).
+  const selectedIds = new Set<string>()
+  for (const node of [summaryNode, detailNode]) {
+    const id = valueIdOf(node)
+    if (id) selectedIds.add(id)
+  }
+  const normalizedParents = normalizeParentChain(parents, selectedIds)
   const result: SelectedWidget = {
     name: widgetName(preferred),
     source: toSafeSource(source(preferred) ?? source(summaryNode) ?? source(detailNode)),
