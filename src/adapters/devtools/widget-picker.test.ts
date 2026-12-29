@@ -8,6 +8,7 @@ const extensionRPCs = [INSPECTOR_SHOW, SELECTED_SUMMARY, SELECTED_WIDGET, PARENT
 function fakeClient(overrides: Record<string, (params: Record<string, unknown>) => unknown> = {}) {
   const calls: Array<{ method: string, params: Record<string, unknown> }> = []
   const handlers = new Map<string, (event: any) => void>()
+  let closeCount = 0
   const client = {
     calls,
     call(method: string, params: Record<string, unknown> = {}) {
@@ -22,12 +23,12 @@ function fakeClient(overrides: Record<string, (params: Record<string, unknown>) 
       handlers.set(stream, handler)
       return Promise.resolve(() => handlers.delete(stream))
     },
-    close() {},
+    close() { closeCount++ },
     emit(stream: string, eventKind: string, eventData: unknown) {
       handlers.get(stream)?.({ streamId: stream, eventKind, eventData })
     }
   }
-  return client
+  return { ...client, get closeCount() { return closeCount }, listenerCount: () => handlers.size }
 }
 
 const wait = (ms = 10) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -79,6 +80,19 @@ test('picker subscribes before enabling inspector, reads selection and disposes 
   const disposed = client.calls.filter((call) => call.method === DISPOSE_GROUP).map((call) => call.params.objectGroup)
   assert.deepEqual(new Set(disposed), new Set(groups))
   await picker.cancel()
+})
+
+test('repeated starts leave one active subscription set and cancel removes every listener', async () => {
+  const clients: any[] = []
+  const picker = new WidgetPickerAdapter({ connect: async () => { const client = fakeClient(); clients.push(client); return client as any } })
+  await picker.start('ws://first')
+  await picker.start('ws://second')
+  assert.equal(clients[0].listenerCount(), 0)
+  assert.equal(clients[0].closeCount, 1)
+  assert.equal(clients[1].listenerCount(), 3)
+  await picker.cancel()
+  assert.equal(clients[1].listenerCount(), 0)
+  assert.equal(clients[1].closeCount, 1)
 })
 
 test('an externally enabled Inspector remains enabled after selection completes', async () => {

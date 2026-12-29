@@ -147,6 +147,23 @@ test('createApplication keeps the public Run lifecycle wired to its fake process
   assert.equal(session.snapshot().state, 'idle')
 })
 
+test('widget feedback additions do not alter the ordinary Run control lifecycle', async (t) => {
+  const { session, children } = await fixture(t)
+  await session.startRun()
+  const run = children[0]
+  run.ready('app-A')
+  assert.equal(session.snapshot().state, 'running')
+  const reload = session.control('reload')
+  await flush(); run.reply({ code: 0 }); await reload
+  const restart = session.control('restart')
+  await flush(); run.reply({ code: 0 }); await restart
+  const stop = session.control('stop')
+  await flush(); run.reply(true); run.event('app.stop', { appId: 'app-A' }); run.close()
+  await stop
+  assert.equal(session.snapshot().state, 'idle')
+  assert.equal(session.snapshot().logs.length, 0)
+})
+
 test('simultaneous Run refresh requests are serialized through one machine channel', async (t) => {
   const { session, children } = await fixture(t)
   await session.startRun()

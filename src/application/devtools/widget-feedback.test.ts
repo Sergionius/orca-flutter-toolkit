@@ -21,6 +21,16 @@ test('keeps unavailable workspace results safe and does not expose terminal ids'
   assert.equal(snapshot.agents.length, 0)
 })
 
+test('keeps recipient lists isolated for two independent workspaces', async () => {
+  const source = adapter(async (workspaceId) => ({ workspaceVerified: true, agents: [{ id: `${workspaceId}:agent`, terminalId: `${workspaceId}:terminal`, label: workspaceId, agent: 'Pi', state: 'done', sessionId: workspaceId, canSend: true }] }))
+  const first = createWidgetFeedbackAgents({ adapter: source, currentWorkspace: () => 'workspace-a' })
+  const second = createWidgetFeedbackAgents({ adapter: source, currentWorkspace: () => 'workspace-b' })
+  assert.deepEqual((await first.list('workspace-a')).agents.map((agent) => agent.label), ['workspace-a'])
+  assert.deepEqual((await second.list('workspace-b')).agents.map((agent) => agent.label), ['workspace-b'])
+  assert.equal(first.snapshot('workspace-b').agents.length, 0)
+  assert.equal(second.snapshot('workspace-a').agents.length, 0)
+})
+
 test('drops stale agent responses and exposes only the panel recipient contract', async () => {
   let resolveFirst!: (value: any) => void
   const first = new Promise((resolve) => { resolveFirst = resolve })

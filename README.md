@@ -70,6 +70,16 @@ Expand **Run → DevTools** to open Flutter Inspector, Performance, CPU Profiler
 - **Flutter: Open Sidebar** opens the Flutter DevTools sidebar beside your work. **Flutter: Start Widget Preview** opens a preview in its own tab.
 - DevTools and Preview use embedded browser tabs, not the Flutter Logs editor. The plugin starts the local Dart Tooling Daemon and DevTools server and connects the app’s VM service. These processes stop with the worker.
 
+## Widget feedback for AI agents
+
+In a running **Debug** Flutter app, press **Pick widget** next to Reload and Restart, then tap a widget in the app. The Run panel shows the widget name, available source location and parent chain. Choose a parent when needed and use **Open source** to open a verified project-relative file. The Inspector mode is cancelled when the selection is complete, while the card remains available for another selection.
+
+The card keeps a draft in memory for the current workspace, package and Run. Choose **Change** or **Question**, enter a multiline comment and press **Add annotation** to build a list. Existing annotations can be edited or deleted. **Markdown preview** shows the exact content used by **Copy Markdown** and by sending the list to an agent; copying remains available without an agent and does not clear the list.
+
+**Refresh agents** lists supported Pi, Codex and Claude Code sessions in the focused workspace. Select a recipient to review the workspace, recipient and Markdown preview, then press **Send to Agent** twice to confirm. The worker rechecks the workspace, Run and agent session immediately before sending one intact Markdown message. A busy, missing or unverified session is rejected without losing the prepared annotations. Acceptance by the terminal does not claim that the agent completed the change; the existing Smart Reload integration handles a later agent completion.
+
+Widget picking requires an active Debug session with Flutter Inspector extensions. Profile and Release runs are not supported. The feature uses Orca `agents.list` and `terminal.sendText`; older Host API versions require the focused workspace to remain unchanged during the request. Terminal contents, VM Service identifiers, screenshots and absolute paths are never included in the feedback. Physical-device, emulator/simulator and live Pi/Codex/Claude Code delivery checks depend on the sessions available in the current Orca installation and must not be inferred from automated test doubles.
+
 ## Local build
 
 Stop the running app, select the launch configuration you want and open **Build**. Choose an artifact and press **Start build**. The available targets depend on the host and project: APK, Android App Bundle, IPA, iOS app, Web, macOS, Linux and Windows.

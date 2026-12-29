@@ -1001,6 +1001,73 @@ test('widget picker is hidden at rest, switches to Run, selects a parent, opens 
   } finally { ui.unmount() }
 })
 
+test('widget feedback crosses picker, annotation and copy flows', async () => {
+  const runHistory = { historyId: 'run-id', count: 0, firstId: null, lastId: null, evicted: 0, clearRevision: 0, records: [] }
+  const waiting = { status: 'waiting', context: { workspaceId: 'app', packageName: '.', runId: 'run-id' }, generation: 1, widget: null, error: null }
+  const selected = { status: 'selected', context: waiting.context, generation: 1, widget: { name: 'Button', source: { file: 'lib/main.dart', line: 12, column: 3 }, parents: [] }, error: null }
+  const { host, calls } = hostWith({
+    'flutter.widgetPicker.start': () => waiting,
+    'flutter.widgetPicker.state': () => waiting,
+    'flutter.widgetFeedback.copy': () => ({ message: 'Feedback copied.' })
+  })
+  const ui = await mount(panel, { host })
+  try {
+    await ui.emit('workspace.changed', { context })
+    await ui.post('flutter.state', { ...snapshot, state: 'running', session: { title: 'Run', device: 'iPhone', mode: 'debug', canReload: true }, logHistory: runHistory })
+    await ui.press({ type: 'IconButton', label: 'Pick widget' })
+    await ui.post('flutter.widgetPicker', selected)
+    await ui.type({ type: 'Textarea', label: 'Comment' }, 'Make the button wide', { replace: true })
+    await ui.press({ type: 'Button', text: 'Add annotation' })
+    assert.ok(ui.find({ text: 'Make the button wide' }))
+    await ui.press({ type: 'Button', text: 'Copy Markdown' })
+    assert.equal(calls.filter((call) => call.name === 'flutter.widgetFeedback.copy').length, 1)
+    assert.deepEqual(ui.errors, [])
+  } finally { ui.unmount() }
+})
+
+test('widget feedback draft survives tab changes and reopening the picker in one Run', async () => {
+  const runHistory = { historyId: 'run-id', count: 0, firstId: null, lastId: null, evicted: 0, clearRevision: 0, records: [] }
+  const contextWithRun = { ...snapshot, state: 'running', session: { title: 'Run', device: 'iPhone', mode: 'debug', canReload: true }, logHistory: runHistory }
+  const waiting = { status: 'waiting', context: { workspaceId: 'app', packageName: '.', runId: 'run-id' }, generation: 1, widget: null, error: null }
+  const selected = { status: 'selected', context: waiting.context, generation: 1, widget: { name: 'Text', source: { file: 'lib/main.dart', line: 8, column: 2 }, parents: [] }, error: null }
+  const { host } = hostWith({ 'flutter.widgetPicker.start': () => waiting, 'flutter.widgetPicker.state': () => selected, 'flutter.widgetPicker.cancel': () => waiting })
+  const ui = await mount(panel, { host })
+  try {
+    await ui.emit('workspace.changed', { context })
+    await ui.post('flutter.state', contextWithRun)
+    await ui.press({ type: 'IconButton', label: 'Pick widget' })
+    await ui.post('flutter.widgetPicker', selected)
+    await ui.type({ type: 'Textarea', label: 'Comment' }, 'Keep this draft', { replace: true })
+    await ui.select({ type: 'Tabs', label: 'Flutter areas' }, 'logs')
+    await ui.select({ type: 'Tabs', label: 'Flutter areas' }, 'run')
+    assert.equal(ui.find({ type: 'Textarea', label: 'Comment' })?.props.value, 'Keep this draft')
+    await ui.press({ type: 'IconButton', label: 'Pick widget' })
+    await ui.post('flutter.widgetPicker', selected)
+    assert.equal(ui.find({ type: 'Textarea', label: 'Comment' })?.props.value, 'Keep this draft')
+    assert.deepEqual(ui.errors, [])
+  } finally { ui.unmount() }
+})
+
+test('widget feedback remains bounded with long widget paths and multiline annotations', async () => {
+  const long = 'VeryLongWidgetName'.repeat(20)
+  const waiting = { status: 'waiting', context: { workspaceId: 'app', packageName: '.', runId: 'run-id' }, generation: 1, widget: null, error: null }
+  const selected = { status: 'selected', context: waiting.context, generation: 1, widget: { name: long, source: { file: `lib/${'deep/'.repeat(20)}main.dart`, line: 12, column: 3 }, parents: Array.from({ length: 32 }, (_, index) => ({ name: `${long}-${index}`, source: null })) }, error: null }
+  const { host } = hostWith({ 'flutter.widgetPicker.start': () => waiting, 'flutter.widgetPicker.state': () => waiting })
+  const ui = await mount(panel, { host })
+  try {
+    await ui.emit('workspace.changed', { context })
+    await ui.post('flutter.state', { ...snapshot, state: 'running', session: { title: 'Run', device: 'iPhone', mode: 'debug', canReload: true }, logHistory: { historyId: 'run-id', count: 0, firstId: null, lastId: null, evicted: 0, clearRevision: 0, records: [] } })
+    await ui.press({ type: 'IconButton', label: 'Pick widget' })
+    await ui.post('flutter.widgetPicker', selected)
+    await ui.type({ type: 'Textarea', label: 'Comment' }, 'first line\nsecond line', { replace: true })
+    await ui.press({ type: 'Button', text: 'Add annotation' })
+    await ui.type({ type: 'Textarea', label: 'Comment' }, 'another annotation', { replace: true })
+    await ui.press({ type: 'Button', text: 'Add annotation' })
+    assert.ok(ui.find({ type: 'CodeView' }))
+    assert.deepEqual(ui.errors, [])
+  } finally { ui.unmount() }
+})
+
 test('the native log stream shows bounded live lines and stops on demand', async () => {
   const { host, calls } = hostWith({
     'flutter.devices': { ...snapshot, devices: [{ id: 'emulator-5554', name: 'Android Emulator', platformType: 'android' }] },
