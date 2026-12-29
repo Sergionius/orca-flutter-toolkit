@@ -13,14 +13,22 @@ import { dartCommand } from './src/adapters/flutter/sdk.ts'
 import { createOrcaAgentEvents } from './src/adapters/orca/agent-events.ts'
 
 export default async function activate(orca: OrcaAPI) {
-  const session = createApplication(orca, changed, { onLaunch: async (run) => {
-    try {
-      if (await orca.settings.get('agentBridge') === false || run.done) return
-      await serveAgent(run)
-    } catch (error) {
-      orca.log(`Agent bridge: ${(error as Error).message}`)
+  const session = createApplication(orca, changed, {
+    onWidgetPickerChange: (snapshot) => {
+      orca.panels.post('flutter.widgetPicker', snapshot as unknown as Parameters<typeof orca.panels.post>[1])
+    },
+    onWidgetFeedbackAgentsChange: (snapshot) => {
+      orca.panels.post('flutter.widgetFeedback.agents', snapshot as unknown as Parameters<typeof orca.panels.post>[1])
+    },
+    onLaunch: async (run) => {
+      try {
+        if (await orca.settings.get('agentBridge') === false || run.done) return
+        await serveAgent(run)
+      } catch (error) {
+        orca.log(`Agent bridge: ${(error as Error).message}`)
+      }
     }
-  } })
+  })
 
   const agentEvents = createOrcaAgentEvents(orca)
   const unsubscribeAgentEvents = agentEvents.subscribe((event) => {

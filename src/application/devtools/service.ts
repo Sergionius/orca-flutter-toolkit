@@ -2,7 +2,8 @@ import { DEVTOOLS_PAGES, STATIC_DEVTOOLS_PAGES, pageTitle } from '../../domain/d
 import type { WidgetTreeSnapshot, WidgetTreeNode } from '../../contracts/devtools.ts'
 import { validDeviceId } from '../../domain/devices/devices.ts'
 import type { DebugSession } from '../../domain/devtools/debug-session.ts'
-import type { DevToolsPorts, Tooling } from './ports.ts'
+import { sameRun, type DevToolsPorts, type Tooling } from './ports.ts'
+import { createWidgetPickerService, type WidgetPickerService } from './widget-picker.ts'
 
 export type DevToolsService = {
   ensureTooling: () => Promise<Tooling>
@@ -14,6 +15,9 @@ export type DevToolsService = {
   screenshot: () => Promise<string>
   vm: (name: string) => Promise<string>
   copyUri: (what: string) => Promise<string>
+  widgetPicker: WidgetPickerService
+  startWidgetPicker: () => Promise<import('./widget-picker.ts').WidgetPickerSnapshot>
+  cancelWidgetPicker: () => Promise<void>
   invalidateContext: () => void
   dispose: () => void
 }
@@ -65,6 +69,23 @@ export function createDevToolsService(ports: DevToolsPorts): DevToolsService {
   let preview: PreviewRequest | null = null
   let contextGeneration = 0
   let disposed = false
+  const widgetPicker = createWidgetPickerService({
+    workspace: async () => {
+      const ws = await ports.workspace()
+      return { id: ws.id, path: ws.path }
+    },
+    packageName: () => ports.packageName?.() ?? null,
+    activeRun: (workspaceId) => ports.currentRun(workspaceId),
+    // Both callbacks must reach the adapter: a picker created without onError would swallow
+    // connection failures before the service could publish them to the panel.
+    picker: (onSelected, onError) => ports.widgetPicker?.(onSelected, onError) ?? {
+      start: async () => { throw new Error('Flutter Inspector widget selection is unavailable.') },
+      cancel: async () => {}
+    },
+    isInside: ports.isInside,
+    relativePath: ports.relativePath ?? ((root, file) => file.startsWith(`${root}/`) ? file.slice(root.length + 1) : file),
+    onChange: ports.onWidgetPickerChange
+  })
 
   const releaseTooling = (entry: ToolingRequest | null): Promise<void> => {
     if (!entry || entry.released) return entry?.stopping ?? Promise.resolve()
@@ -239,6 +260,7 @@ export function createDevToolsService(ports: DevToolsPorts): DevToolsService {
 
   const invalidateContext = () => {
     if (disposed) return
+    widgetPicker.invalidate()
     contextGeneration++
     ensureInFlight = null
     if (tooling) {
@@ -252,6 +274,9 @@ export function createDevToolsService(ports: DevToolsPorts): DevToolsService {
   return {
     ensureTooling,
     syncTooling,
+    widgetPicker,
+    startWidgetPicker: widgetPicker.start,
+    cancelWidgetPicker: widgetPicker.cancel,
     widgetPreview,
     async openSidebar() {
       const t = await ensureTooling()
@@ -288,7 +313,7 @@ export function createDevToolsService(ports: DevToolsPorts): DevToolsService {
       if (run.mode === 'release') throw new Error('The widget tree needs a debug or profile run.')
       const tree = await ports.widgetTree(uri)
       const current = await ports.workspace()
-      if (current.id !== ws.id || ports.currentRun(ws.id) !== run) throw new Error('Flutter session changed. Try again.')
+      if (current.id !== ws.id || !sameRun(ports.currentRun(ws.id)!, run)) throw new Error('Flutter session changed. Try again.')
       const mark = (node: WidgetTreeNode) => {
         if (node.file) node.inside = typeof ws.path === 'string' && ports.isInside(ws.path, node.file)
         for (const child of node.children) mark(child)
@@ -310,12 +335,16 @@ export function createDevToolsService(ports: DevToolsPorts): DevToolsService {
       if (name === 'dumpWidgets' || name === 'dumpRenderTree') {
         const method = name === 'dumpWidgets' ? 'ext.flutter.debugDumpApp' : 'ext.flutter.debugDumpRenderTree'
         const result = await ports.vm.callExtension(uri, method, {}) as { data?: unknown } | undefined
-        if (ports.currentRun(ws.id) !== run) throw new Error('Flutter session changed.')
+        if (!sameRun(ports.currentRun(ws.id)!, run)) throw new Error('Flutter session changed.')
         for (const line of String(result?.data ?? '').split(/\r?\n/)) run.log?.(line)
         return 'See Run output'
       }
+      if (name === 'inspectWidget') {
+        await widgetPicker.start()
+        return 'Widget inspection on'
+      }
       if (name === 'cancelInspectWidget') {
-        await ports.vm.cancelInspect(uri)
+        await widgetPicker.cancel()
         return 'Widget inspection off'
       }
       return `${name}: ${await ports.vm.toggle(uri, name)}`
@@ -335,7 +364,7 @@ export function createDevToolsService(ports: DevToolsPorts): DevToolsService {
       const value = run?.links.vmService
       if (!run || !value) throw new Error('No VM service. Run the app first.')
       const current = await ports.workspace()
-      if (current.id !== ws.id || ports.currentRun(ws.id) !== run) throw new Error('Flutter session changed.')
+      if (current.id !== ws.id || !sameRun(ports.currentRun(ws.id)!, run)) throw new Error('Flutter session changed.')
       await ports.copyUri(value)
       return 'URI copied'
     },
@@ -343,6 +372,7 @@ export function createDevToolsService(ports: DevToolsPorts): DevToolsService {
     dispose() {
       if (disposed) return
       disposed = true
+      widgetPicker.dispose()
       toolingGeneration++
       releasePreview(preview)
       void releaseTooling(tooling)

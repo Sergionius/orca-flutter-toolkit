@@ -39,6 +39,13 @@ test('creation locations become workspace-openable absolute paths', () => {
   // Fractional or negative "lines" from a malformed app are dropped, not trusted.
   assert.equal(sourceOf({ file: uri, line: 1.5, column: -2 }).line, null)
   assert.equal(sourceOf({ file: uri, line: 1.5, column: -2 }).column, null)
+  // Percent-escaped file URIs (non-ASCII project paths arrive this way from Flutter) decode to
+  // openable paths.
+  const escaped = sourceOf({ file: 'file:///proj/lib/%D0%B1%D0%BB%D0%BE%D0%BA/main.dart', line: 4, column: 2 })
+  assert.equal(escaped.file, '/proj/lib/блок/main.dart')
+  assert.equal(escaped.line, 4)
+  // Undecodable escape sequences are refused instead of inventing a path.
+  assert.equal(sourceOf({ file: 'file:///proj/%ZZbroken.dart', line: 1 }), null)
 })
 
 test('widget names prefer the creation location, then the runtime type', () => {

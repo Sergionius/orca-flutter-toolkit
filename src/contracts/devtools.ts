@@ -14,3 +14,36 @@ export type WidgetTreeSnapshot = {
   nodes: number
   root: WidgetTreeNode | null
 }
+
+export type WidgetSourcePosition = {
+  file: string
+  line: number | null
+  column: number | null
+}
+
+export type WidgetParentCandidate = {
+  name: string
+  source: WidgetSourcePosition | null
+}
+
+export type SelectedWidget = {
+  name: string
+  source: WidgetSourcePosition | null
+  parents: WidgetParentCandidate[]
+}
+
+export type WidgetPickerStatus = 'idle' | 'connecting' | 'waiting' | 'loading' | 'selected' | 'error'
+
+export type WidgetPickerContext = {
+  workspaceId: string
+  packageName: string | null
+  runId: string
+}
+
+export type WidgetPickerSnapshot = {
+  status: WidgetPickerStatus
+  context: WidgetPickerContext | null
+  generation: number
+  widget: SelectedWidget | null
+  error: string | null
+}

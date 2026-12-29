@@ -17,6 +17,22 @@ function run() {
   return { result: result as any, calls, finish: (message = 'Hot reload complete') => resolve(message) }
 }
 
+test('source positions are invalidated only after a confirmed refresh, never a skipped one', async () => {
+  const fixture = run()
+  let count = 0
+  const coordinator = createRefreshCoordinator(fixture.result, () => { count++ })
+  await coordinator.request({ mode: 'reload', source: 'agent', automatic: true, automation: 'off' })
+  for (const mode of ['reload', 'restart'] as const) {
+    const before = count
+    const pending = coordinator.request({ mode, source: 'panel' })
+    assert.equal(count, before)
+    fixture.finish()
+    await pending
+    assert.equal(count, before + 1)
+  }
+  assert.equal(count, 2)
+})
+
 test('confirmed CLI package snapshot suppresses queued duplicate, not a later revert or stronger request', async () => {
   const fixture = run()
   fixture.result.captureRefreshVersion = async () => 'whole-package-A'

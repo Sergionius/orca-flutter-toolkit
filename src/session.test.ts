@@ -9,6 +9,9 @@ import test from 'node:test'
 import { createApplication } from './composition.ts'
 import { createDevToolsTestSupport } from './devtools.test-support.ts'
 import { FlutterMachine } from './adapters/flutter/machine.ts'
+import { createVmClient } from './adapters/devtools/vm.ts'
+import { DISPOSE_GROUP, INSPECTOR_SHOW, PARENT_CHAIN, SELECTED_SUMMARY, SELECTED_WIDGET } from './adapters/devtools/widget-picker.ts'
+import { formatWidgetFeedbackMarkdown } from './domain/devtools/widget-feedback.ts'
 import { installTestSdk } from './test-sdk-fixture.ts'
 
 installTestSdk()
@@ -52,7 +55,8 @@ async function fixture(t, options = {}) {
     },
     deviceCommands: options.deviceCommands,
     widgetConnect: options.widgetConnect ?? null,
-    devtools: options.devtools
+    devtools: options.devtools,
+    onWidgetPickerChange: options.onWidgetPickerChange
   })
   await session.init()
   t.after(() => children.forEach((c) => c.close()))
@@ -60,11 +64,378 @@ async function fixture(t, options = {}) {
 }
 
 const flush = () => new Promise((resolve) => setImmediate(resolve))
+const settle = (ms = 25) => new Promise((resolve) => setTimeout(resolve, ms))
+
+// A scripted Dart VM Service connection: JSON-RPC requests are answered by a Flutter-shaped brain,
+// and notifications carry the real `params.event` envelopes. Driving the real `createVmClient`
+// through the session composition exercises the actual wire decoding, not adapter callbacks.
+class FakeVmSocket {
+  static instances: FakeVmSocket[] = []
+  static brain: ((frame: { id: number; method: string; params: Record<string, unknown> }) => unknown) | null = null
+  static OPEN = 1
+  static reset() { FakeVmSocket.instances = []; FakeVmSocket.brain = null }
+  readyState = 0
+  sent: string[] = []
+  private handlers = new Map<string, Set<(event?: unknown) => void>>()
+  readonly url: string
+  constructor(url: string) {
+    this.url = url
+    FakeVmSocket.instances.push(this)
+    // A real WebSocket starts connecting on construction; the fake opens itself the same way.
+    queueMicrotask(() => { if (this.readyState === 0) this.open() })
+  }
+  addEventListener(kind: string, handler: (event?: unknown) => void) {
+    const handlers = this.handlers.get(kind) ?? new Set()
+    handlers.add(handler)
+    this.handlers.set(kind, handlers)
+  }
+  send(value: string) {
+    this.sent.push(value)
+    const frame = JSON.parse(value) as { id?: number; method: string; params?: Record<string, unknown> }
+    if (typeof frame.id !== 'number' || !FakeVmSocket.brain) return
+    const result = FakeVmSocket.brain({ id: frame.id, method: frame.method, params: frame.params ?? {} })
+    if (result !== undefined) this.message({ jsonrpc: '2.0', id: frame.id, result })
+  }
+  close() { this.readyState = 3; this.emit('close') }
+  // A remote disconnect: the picker never closed the connection itself.
+  drop() { this.readyState = 3; this.emit('close') }
+  emit(kind: string, event: unknown = {}) { for (const handler of this.handlers.get(kind) ?? []) handler(event) }
+  open() { this.readyState = FakeVmSocket.OPEN; this.emit('open') }
+  message(value: unknown) { this.emit('message', { data: JSON.stringify(value) }) }
+  notify(streamId: string, event: Record<string, unknown>) { this.message({ jsonrpc: '2.0', method: 'streamNotify', params: { streamId, event } }) }
+  requests(method: string) {
+    return this.sent.map((raw) => JSON.parse(raw) as { method: string; params?: Record<string, unknown> }).filter((frame) => frame.method === method)
+  }
+}
+
+// The Flutter Inspector answers in the shapes recorded against Flutter SDK 3.50.1: the selected
+// nodes carry the widget object `valueId`, and _getParentChain returns diagnostic path steps that
+// wrap the node in `node` while keeping the step's own subwidgets (the selection's siblings) in
+// `children`.
+function flutterInspectorBrain(root: string) {
+  const fileUri = pathToFileURL(join(root, 'lib/main.dart')).href
+  const buttonLocation = { file: fileUri, line: 42, column: 12, name: 'ElevatedButton' }
+  const columnLocation = { file: fileUri, line: 30, column: 7, name: 'Column' }
+  const extensions = [INSPECTOR_SHOW, SELECTED_SUMMARY, SELECTED_WIDGET, PARENT_CHAIN, 'ext.flutter.inspector.isWidgetTreeReady']
+  const parentChain = [
+    { node: { type: '_DiagnosticsNode', description: 'LoginScreen', valueId: 'root' }, children: [], childIndex: 0 },
+    { node: { type: '_DiagnosticsNode', description: 'Column', valueId: 'column', creationLocation: columnLocation }, children: [
+      { type: '_DiagnosticsNode', description: 'Text', valueId: 'sibling' },
+      { type: '_DiagnosticsNode', description: 'ElevatedButton', valueId: 'button' }
+    ], childIndex: 1 },
+    { node: { type: '_DiagnosticsNode', description: 'ElevatedButton', valueId: 'button' }, children: [], childIndex: -1 }
+  ]
+  const state = {
+    isolate: 'isolates/1',
+    selectionOn: false,
+    chainArgs: [] as string[],
+    disposed: [] as string[],
+    deferred: [] as Array<{ socket: FakeVmSocket; id: number }>,
+    deferNextSummary: 0
+  }
+  const respond = (frame: { id: number; method: string; params: Record<string, unknown> }): unknown => {
+    const { method, params } = frame
+    if (method === 'getVM') return { type: 'VM', isolates: [{ id: state.isolate }] }
+    if (method === 'getIsolate') return { type: 'Isolate', id: params.isolateId, extensionRPCs: extensions }
+    if (method === 'streamListen' || method === 'streamCancel') return {}
+    if (method === INSPECTOR_SHOW) {
+      if (params.enabled === undefined) return { enabled: state.selectionOn }
+      state.selectionOn = params.enabled === true || params.enabled === 'true'
+      return { enabled: state.selectionOn }
+    }
+    if (method === SELECTED_SUMMARY) {
+      if (state.deferNextSummary > 0) {
+        state.deferNextSummary--
+        state.deferred.push({ socket: FakeVmSocket.instances.at(-1)!, id: frame.id })
+        return undefined
+      }
+      return { result: { type: '_DiagnosticsNode', description: 'ElevatedButton', valueId: 'button' } }
+    }
+    if (method === SELECTED_WIDGET) return { result: { type: '_DiagnosticsNode', description: 'ElevatedButton', valueId: 'button', creationLocation: buttonLocation } }
+    if (method === PARENT_CHAIN) {
+      state.chainArgs.push(String(params.arg))
+      return { result: parentChain }
+    }
+    if (method === DISPOSE_GROUP) { state.disposed.push(String(params.objectGroup)); return {} }
+    return {}
+  }
+  // One tap of the user: the navigate coordinates and the Debug/Inspect event of the same touch.
+  const tap = (socket: FakeVmSocket, isolate = state.isolate) => {
+    socket.notify('ToolEvent', { type: 'Event', kind: 'Extension', extensionKind: 'navigate', extensionData: { source: 'flutter.inspector', fileUri, line: 42, column: 12 }, isolate: { id: isolate } })
+    socket.notify('Debug', { type: 'Event', kind: 'Inspect', timestamp: 1735512000000, inspectObject: 'button', isolate: { id: isolate } })
+  }
+  return { state, respond, tap, fileUri }
+}
+
+async function pickerSession(t: { after: (callback: () => void) => unknown }, published: unknown[] = []) {
+  FakeVmSocket.reset()
+  const originalWebSocket = globalThis.WebSocket
+  globalThis.WebSocket = FakeVmSocket as unknown as typeof WebSocket
+  t.after(() => { globalThis.WebSocket = originalWebSocket })
+  const { session, children, root } = await fixture(t, {
+    widgetConnect: (uri: string) => createVmClient(uri),
+    onWidgetPickerChange: (snapshot: unknown) => published.push(snapshot)
+  })
+  const brain = flutterInspectorBrain(root)
+  FakeVmSocket.brain = brain.respond
+  await session.startRun()
+  children[0].ready('app-A')
+  children[0].event('app.debugPort', { appId: 'app-A', wsUri: 'http://127.0.0.1:8123/token=abc/' })
+  await flush()
+  const runId = session.snapshot().logHistory?.historyId
+  assert.ok(runId)
+  const request = { workspaceId: 'A', packageName: '.', runId }
+  return { session, children, brain, request, runId }
+}
 
 test('public VM dump actions reject when no Run is active', async (t) => {
   const { session } = await fixture(t)
   await assert.rejects(session.vm('dumpWidgets'), /Nothing is running/)
   await assert.rejects(session.vm('dumpRenderTree'), /Nothing is running/)
+})
+
+test('widget picker commands reject stale or absent run context', async (t) => {
+  const { session, focus } = await fixture(t)
+  const request = { workspaceId: 'A', packageName: '.', runId: 'missing-run' }
+  await assert.rejects(session.startWidgetPicker(request), /Flutter session changed/)
+  await assert.rejects(session.cancelWidgetPicker(request), /Flutter session changed/)
+  assert.throws(() => session.widgetPickerState(request), /Flutter session changed/)
+  focus('B'); await flush()
+  await assert.rejects(session.startWidgetPicker({ ...request, workspaceId: 'A' }), /Flutter session changed/)
+})
+
+test('widget picker starts against a recreated run object from the real composition and waits for a tap', async (t) => {
+  const calls: Array<{ method: string; params?: Record<string, unknown> }> = []
+  const extensions = ['ext.flutter.inspector.show', 'ext.flutter.inspector.getSelectedSummaryWidget', 'ext.flutter.inspector.getSelectedWidget']
+  const client = {
+    call: (method: string, params?: Record<string, unknown>) => {
+      calls.push({ method, params })
+      if (method === 'getVM') return Promise.resolve({ isolates: [{ id: 'isolates/1' }] })
+      if (method === 'getIsolate') return Promise.resolve({ extensionRPCs: extensions })
+      if (method === 'ext.flutter.inspector.show') return Promise.resolve({ data: { enabled: true } })
+      return Promise.resolve({})
+    },
+    listen: async () => () => {},
+    onClose: () => () => {},
+    close: () => {}
+  }
+  const { session, children } = await fixture(t, { widgetConnect: async () => client })
+  await session.startRun()
+  children[0].ready('app-A')
+  children[0].event('app.debugPort', { appId: 'app-A', wsUri: 'ws://127.0.0.1:1234/private/ws' })
+  await flush()
+  const runId = session.snapshot().logHistory?.historyId
+  assert.ok(runId)
+  // The real composition rebuilds the run object on every currentRun call; the picker
+  // must still reach waiting instead of reporting a false session change.
+  const snapshot = await session.startWidgetPicker({ workspaceId: 'A', packageName: '.', runId })
+  assert.equal(snapshot.status, 'waiting')
+  assert.deepEqual(snapshot.context, { workspaceId: 'A', packageName: '.', runId })
+  assert.equal(session.widgetPickerState({ workspaceId: 'A', packageName: '.', runId }).status, 'waiting')
+  await session.cancelWidgetPicker({ workspaceId: 'A', packageName: '.', runId })
+  assert.equal(session.widgetPickerState({ workspaceId: 'A', packageName: '.', runId }).status, 'idle')
+  assert.ok(calls.some(({ method }) => method === 'ext.flutter.inspector.show'))
+})
+
+test('a real Flutter tap completes end to end through the session composition and exports clean markdown', async (t) => {
+  const published: any[] = []
+  const { session, brain, request } = await pickerSession(t, published)
+  const waiting = await session.startWidgetPicker(request)
+  assert.equal(waiting.status, 'waiting')
+  assert.equal(session.widgetPickerState(request).status, 'waiting')
+
+  const socket = FakeVmSocket.instances[0]
+  assert.equal(socket.url, 'ws://127.0.0.1:8123/token=abc/ws')
+  // The mode start follows the real protocol: streams are registered before selection is enabled.
+  assert.deepEqual(socket.requests('streamListen').map((frame) => frame.params?.streamId), ['Debug', 'ToolEvent', 'Isolate'])
+  for (const raw of socket.sent) assert.equal((JSON.parse(raw) as { jsonrpc?: string }).jsonrpc, '2.0')
+  assert.equal(brain.state.selectionOn, true)
+
+  brain.tap(socket)
+  await settle()
+  const card = session.widgetPickerState(request)
+  assert.equal(card.status, 'selected')
+  assert.deepEqual(card.context, { workspaceId: 'A', packageName: '.', runId: request.runId })
+  assert.equal(card.widget?.name, 'ElevatedButton')
+  assert.deepEqual(card.widget?.source, { file: 'lib/main.dart', line: 42, column: 12 })
+  assert.deepEqual(card.widget?.parents, [
+    { name: 'Column', source: { file: 'lib/main.dart', line: 30, column: 7 } },
+    { name: 'LoginScreen', source: null }
+  ])
+  const serialized = JSON.stringify(card)
+  assert.equal(serialized.includes('sibling'), false, 'the sibling of the parent step is not a candidate')
+  assert.equal(serialized.includes('valueId'), false)
+  assert.equal(serialized.includes('objectId'), false)
+  assert.equal(serialized.includes('childIndex'), false)
+
+  // The published snapshots carry the same card the panel will render.
+  assert.ok(published.some((snapshot) => snapshot.status === 'waiting'))
+  assert.equal(published.at(-1)?.status, 'selected')
+  assert.equal(published.at(-1)?.widget?.name, 'ElevatedButton')
+
+  // Wire-level arguments: no previousSelectionId, the selected object's valueId for the chain.
+  const summaryFrame = socket.requests(SELECTED_SUMMARY).at(-1)
+  const widgetFrame = socket.requests(SELECTED_WIDGET).at(-1)
+  const chainFrame = socket.requests(PARENT_CHAIN).at(-1)
+  assert.deepEqual(summaryFrame?.params, { isolateId: 'isolates/1', objectGroup: summaryFrame?.params?.objectGroup })
+  assert.equal('arg' in (widgetFrame?.params ?? {}), false)
+  assert.equal(chainFrame?.params?.arg, 'button')
+  const readGroups = [summaryFrame, widgetFrame, chainFrame].map((frame) => frame?.params?.objectGroup)
+  assert.equal(new Set(readGroups).size, 3)
+  assert.deepEqual([...brain.state.disposed].sort(), [...readGroups].sort())
+  assert.ok(socket.requests(INSPECTOR_SHOW).some((frame) => frame.params?.enabled === false))
+  // A successful selection ends the mode: the connection is closed and streams unsubscribed.
+  assert.equal(socket.readyState, 3)
+  assert.equal(socket.requests('streamCancel').length, 3)
+
+  // The annotation the panel prepares for the selected widget and for a parent candidate carries
+  // exactly one element's data, and the exported markdown keeps the root-to-selection path clean.
+  const markdown = formatWidgetFeedbackMarkdown([
+    { intent: 'change', widgetName: card.widget!.name, source: card.widget!.source, widgetPath: ['LoginScreen', 'Column', 'ElevatedButton'], comment: 'The label is clipped' },
+    { intent: 'question', widgetName: 'Column', source: card.widget!.parents[0].source, widgetPath: ['LoginScreen', 'Column'], comment: 'Why is this column full width?' }
+  ])
+  assert.ok(markdown.includes('### 1. ElevatedButton'))
+  assert.ok(markdown.includes('- File: lib/main.dart:42:12'))
+  assert.ok(markdown.includes('- Widget path: LoginScreen > Column > ElevatedButton'))
+  assert.ok(markdown.includes('### 2. Column'))
+  assert.equal(markdown.includes('sibling'), false)
+  assert.equal(markdown.includes('valueId'), false)
+
+  // Selecting again in the same Run opens a fresh connection with its own three subscriptions.
+  const again = await session.startWidgetPicker(request)
+  assert.equal(again.status, 'waiting')
+  assert.equal(again.widget, null)
+  assert.equal(again.error, null)
+  const second = FakeVmSocket.instances[1]
+  assert.notEqual(second, socket)
+  assert.equal(socket.requests('streamListen').length, 3, 'the finished mode never re-subscribes')
+  assert.deepEqual(second.requests('streamListen').map((frame) => frame.params?.streamId), ['Debug', 'ToolEvent', 'Isolate'])
+  brain.tap(second)
+  await settle()
+  assert.equal(session.widgetPickerState(request).status, 'selected')
+  assert.equal(second.readyState, 3)
+  assert.equal(second.requests('streamCancel').length, 3)
+})
+
+test('a dropped VM connection reports one retryable error and a fresh selection recovers', async (t) => {
+  const published: any[] = []
+  const { session, brain, request } = await pickerSession(t, published)
+  await session.startWidgetPicker(request)
+  const socket = FakeVmSocket.instances[0]
+  // The app (or the device) drops the connection while the mode is waiting.
+  socket.drop()
+  await settle()
+  const failed = session.widgetPickerState(request)
+  assert.equal(failed.status, 'error')
+  assert.match(failed.error ?? '', /VM service connection closed/)
+  assert.equal(failed.error?.includes('token=abc'), false, 'the service uri never reaches the panel')
+  assert.equal(published.filter((snapshot) => snapshot.status === 'error').length, 1)
+  assert.equal(socket.readyState, 3)
+  // The dead connection reads nothing: the disable frame cannot be delivered and later taps of a
+  // half-broken socket never reach the Inspector.
+  const summariesBefore = brain.state.summaries
+  socket.notify('Debug', { type: 'Event', kind: 'Inspect', timestamp: 2, isolate: { id: 'isolates/1' } })
+  await settle()
+  assert.equal(brain.state.summaries, summariesBefore)
+
+  // A retry opens a fresh connection and a new tap completes normally.
+  const retry = await session.startWidgetPicker(request)
+  assert.equal(retry.status, 'waiting')
+  assert.equal(retry.error, null)
+  const second = FakeVmSocket.instances[1]
+  brain.tap(second)
+  await settle()
+  assert.equal(session.widgetPickerState(request).status, 'selected')
+  assert.equal(published.at(-1)?.status, 'selected')
+})
+
+test('a run switch between selection start and the async result keeps stale events off the new card', async (t) => {
+  const published: any[] = []
+  const { session, children, brain, request, runId } = await pickerSession(t, published)
+  await session.startWidgetPicker(request)
+  const first = FakeVmSocket.instances[0]
+  // The tap happens, but the summary answer of the old run is still in flight.
+  brain.state.deferNextSummary = 1
+  brain.tap(first)
+  await flush()
+  assert.equal(first.requests(SELECTED_SUMMARY).length, 1)
+
+  // Run 1 stops while the read is pending; the picker must release its adapter with the run.
+  const stop = session.control('stop')
+  await flush()
+  children[0].reply(true)
+  children[0].event('app.stop', { appId: 'app-A' })
+  children[0].close()
+  await stop
+  await settle()
+  assert.equal(first.readyState, 3)
+
+  // Run 2 starts and a new selection mode binds to it.
+  await session.startRun()
+  children[1].ready('app-B')
+  children[1].event('app.debugPort', { appId: 'app-B', wsUri: 'http://127.0.0.1:8123/token=abc/' })
+  await flush()
+  const runId2 = session.snapshot().logHistory?.historyId
+  assert.ok(runId2 && runId2 !== runId)
+  const request2 = { workspaceId: 'A', packageName: '.', runId: runId2 }
+  const waiting = await session.startWidgetPicker(request2)
+  assert.equal(waiting.status, 'waiting')
+  const second = FakeVmSocket.instances[1]
+  assert.equal(second.requests(SELECTED_SUMMARY).length, 0)
+
+  // The old run's late answer and its events cannot touch the new run's card.
+  const deferred = brain.state.deferred[0]
+  deferred.socket.message({ jsonrpc: '2.0', id: deferred.id, result: { result: { type: '_DiagnosticsNode', description: 'StaleWidget', valueId: 'stale', creationLocation: { file: brain.fileUri, line: 1, column: 1 } } } })
+  first.notify('Debug', { type: 'Event', kind: 'Inspect', timestamp: 9, isolate: { id: 'isolates/1' } })
+  await settle()
+  const card = session.widgetPickerState(request2)
+  assert.equal(card.status, 'waiting')
+  assert.equal(card.widget, null)
+  assert.equal(JSON.stringify(published).includes('StaleWidget'), false)
+
+  // The new run's own tap completes normally with the new context.
+  brain.tap(second)
+  await settle()
+  const selected = session.widgetPickerState(request2)
+  assert.equal(selected.status, 'selected')
+  assert.equal(selected.context?.runId, runId2)
+  assert.equal(second.requests(SELECTED_SUMMARY).at(-1)?.params?.isolateId, 'isolates/1')
+})
+
+test('hot reload keeps the picker waiting and hot restart rebinds selection to the fresh isolate', async (t) => {
+  const { session, children, brain, request } = await pickerSession(t)
+  await session.startWidgetPicker(request)
+  const socket = FakeVmSocket.instances[0]
+  const searchesBefore = socket.requests('getVM').length
+
+  // Hot Reload keeps the same isolate alive: the selection mode just keeps waiting.
+  const reload = session.control('reload')
+  await flush()
+  children[0].reply({ code: 0 })
+  await reload
+  await settle()
+  assert.equal(session.widgetPickerState(request).status, 'waiting')
+  assert.equal(socket.requests('getVM').length, searchesBefore)
+
+  // Hot Restart: the UI isolate is replaced and announces itself over the Isolate stream.
+  const restart = session.control('restart')
+  await flush()
+  assert.equal(children[0].sent.at(-1).params.fullRestart, true)
+  children[0].reply({ code: 0 })
+  await restart
+  brain.state.isolate = 'isolates/2'
+  socket.notify('Isolate', { type: 'Event', kind: 'IsolateStart', timestamp: 7, isolate: { id: 'isolates/2' } })
+  await settle()
+  const enables = socket.requests(INSPECTOR_SHOW).filter((frame) => frame.params?.enabled === true)
+  assert.equal(enables.at(-1)?.params?.isolateId, 'isolates/2')
+
+  // The tap after the restart is answered on the fresh isolate.
+  brain.tap(socket, 'isolates/2')
+  await settle()
+  const card = session.widgetPickerState(request)
+  assert.equal(card.status, 'selected')
+  assert.equal(card.widget?.name, 'ElevatedButton')
+  assert.equal(socket.requests(SELECTED_SUMMARY).at(-1)?.params?.isolateId, 'isolates/2')
 })
 
 test('session snapshot has one stable transport shape across workspace changes', async (t) => {
@@ -135,6 +506,23 @@ test('createApplication keeps the public Run lifecycle wired to its fake process
   run.close()
   await stop
   assert.equal(session.snapshot().state, 'idle')
+})
+
+test('widget feedback additions do not alter the ordinary Run control lifecycle', async (t) => {
+  const { session, children } = await fixture(t)
+  await session.startRun()
+  const run = children[0]
+  run.ready('app-A')
+  assert.equal(session.snapshot().state, 'running')
+  const reload = session.control('reload')
+  await flush(); run.reply({ code: 0 }); await reload
+  const restart = session.control('restart')
+  await flush(); run.reply({ code: 0 }); await restart
+  const stop = session.control('stop')
+  await flush(); run.reply(true); run.event('app.stop', { appId: 'app-A' }); run.close()
+  await stop
+  assert.equal(session.snapshot().state, 'idle')
+  assert.equal(session.snapshot().logs.length, 0)
 })
 
 test('simultaneous Run refresh requests are serialized through one machine channel', async (t) => {
