@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { createVmClient, VM_STREAMS, vmWsUrl } from './vm.ts'
+import { createVmClient, VM_STREAMS, vmWsUrl, type VmEvent } from './vm.ts'
 
 class FakeWebSocket {
   static instances: FakeWebSocket[] = []
@@ -21,6 +21,11 @@ class FakeWebSocket {
   emit(kind: string, event: unknown = {}) { for (const handler of this.handlers.get(kind) ?? []) handler(event) }
   open() { this.readyState = FakeWebSocket.OPEN; this.emit('open') }
   message(value: unknown) { this.emit('message', { data: JSON.stringify(value) }) }
+  raw(value: string) { this.emit('message', { data: value }) }
+  // Dart VM Service notifications wrap the event in `params.event`.
+  notify(streamId: string, event: Record<string, unknown>) {
+    this.message({ jsonrpc: '2.0', method: 'streamNotify', params: { streamId, event } })
+  }
   request(method: string) {
     const sent = JSON.parse(this.sent.at(-1)!) as { id: number; method: string }
     assert.equal(sent.method, method)
@@ -30,34 +35,123 @@ class FakeWebSocket {
 
 const originalWebSocket = globalThis.WebSocket
 
-test('vm client keeps RPC replies and stream notifications on one connection', async () => {
+const subscribe = async (
+  client: Awaited<ReturnType<typeof createVmClient>>,
+  socket: FakeWebSocket,
+  streamId: string,
+  handler: (event: VmEvent) => void
+): Promise<() => void> => {
+  const listening = client.listen(streamId, handler)
+  const listenId = socket.request('streamListen')
+  socket.message({ jsonrpc: '2.0', id: listenId, result: {} })
+  return await listening
+}
+
+const openClient = async (): Promise<{ client: Awaited<ReturnType<typeof createVmClient>>; socket: FakeWebSocket }> => {
   FakeWebSocket.instances = []
   globalThis.WebSocket = FakeWebSocket as unknown as typeof WebSocket
+  const connecting = createVmClient('http://127.0.0.1:1234/TOKEN=/')
+  const socket = FakeWebSocket.instances[0]
+  socket.open()
+  return { client: await connecting, socket }
+}
+
+test('vm client keeps concurrent RPC replies and decoded stream notifications on one connection', async () => {
+  const { client, socket } = await openClient()
   try {
-    const connecting = createVmClient('http://127.0.0.1:1234/TOKEN=/')
-    const socket = FakeWebSocket.instances[0]
-    socket.open()
-    const client = await connecting
     assert.deepEqual(VM_STREAMS, ['Debug', 'ToolEvent', 'Isolate', 'Extension'])
 
-    const events: unknown[] = []
-    const listening = client.listen('Debug', (event) => events.push(event))
-    const listenId = socket.request('streamListen')
-    socket.message({ jsonrpc: '2.0', id: listenId, result: { success: true } })
-    const remove = await listening
-    socket.message({ jsonrpc: '2.0', method: 'streamNotify', params: { streamId: 'Debug', eventKind: 'Inspect', eventData: { isolateId: 'i1' } } })
+    const debug: VmEvent[] = []
+    const remove = await subscribe(client, socket, 'Debug', (event) => debug.push(event))
+    // Real Dart VM Service notification: the event is wrapped in `params.event`.
+    socket.notify('Debug', { type: 'Event', kind: 'Inspect', timestamp: 1, isolate: { id: 'isolates/123' } })
+    assert.deepEqual(debug, [{
+      streamId: 'Debug',
+      eventKind: 'Inspect',
+      eventData: { type: 'Event', kind: 'Inspect', timestamp: 1, isolate: { id: 'isolates/123' } }
+    }])
 
-    const rpc = client.call('getVM')
-    const rpcId = socket.request('getVM')
-    socket.message({ jsonrpc: '2.0', method: 'streamNotify', params: { streamId: 'Unknown', eventKind: 'Ignored', eventData: {} } })
-    socket.message({ jsonrpc: '2.0', id: rpcId, result: { isolates: [] } })
-    assert.deepEqual(await rpc, { isolates: [] })
-    assert.deepEqual(events, [{ streamId: 'Debug', eventKind: 'Inspect', eventData: { isolateId: 'i1' } }])
+    // Notifications arriving between a request and its reply must not break `id` routing.
+    const first = client.call('getVM')
+    const second = client.call('getIsolate', { isolateId: 'isolates/123' })
+    const lastTwo = socket.sent.slice(-2).map((raw) => JSON.parse(raw) as { id: number; method: string })
+    assert.deepEqual(lastTwo.map((item) => item.method), ['getVM', 'getIsolate'])
+    const firstId = lastTwo[0].id
+    const secondId = lastTwo[1].id
+    socket.notify('Debug', { type: 'Event', kind: 'Inspect', timestamp: 2, isolate: { id: 'isolates/123' } })
+    socket.notify('NoSuchStream', { type: 'Event', kind: 'Inspect', isolate: { id: 'isolates/123' } })
+    socket.message({ jsonrpc: '2.0', id: secondId, result: { extensionRPCs: [] } })
+    socket.notify('Debug', { type: 'Event', kind: 'Inspect', timestamp: 3, isolate: { id: 'isolates/123' } })
+    socket.message({ jsonrpc: '2.0', id: firstId, result: { isolates: [{ id: 'isolates/123' }] } })
+    assert.deepEqual(await first, { isolates: [{ id: 'isolates/123' }] })
+    assert.deepEqual(await second, { extensionRPCs: [] })
+    assert.equal(debug.length, 3)
+    assert.deepEqual(debug.map((event) => (event.eventData as { timestamp: number }).timestamp), [1, 2, 3])
 
     remove()
     const cancelId = socket.request('streamCancel')
     socket.message({ jsonrpc: '2.0', id: cancelId, result: {} })
-    client.close()
+  } finally {
+    globalThis.WebSocket = originalWebSocket
+  }
+})
+
+test('vm client decodes extension, isolate lifecycle and legacy events, dropping incomplete ones', async () => {
+  const { client, socket } = await openClient()
+  try {
+    const toolEvents: VmEvent[] = []
+    const isolates: VmEvent[] = []
+    await subscribe(client, socket, 'ToolEvent', (event) => toolEvents.push(event))
+    await subscribe(client, socket, 'Isolate', (event) => isolates.push(event))
+
+    // Flutter posts navigation as a protocol Extension event: extensionKind becomes the
+    // effective kind, extensionData the payload, and the isolate stays available for filtering.
+    socket.notify('ToolEvent', {
+      type: 'Event',
+      kind: 'Extension',
+      extensionKind: 'navigate',
+      extensionData: { source: 'flutter.inspector', fileUri: 'file:///workspace/lib/main.dart', line: 42, column: 12 },
+      isolate: { id: 'isolates/123' }
+    })
+    assert.deepEqual(toolEvents, [{
+      streamId: 'ToolEvent',
+      eventKind: 'navigate',
+      eventData: {
+        source: 'flutter.inspector',
+        fileUri: 'file:///workspace/lib/main.dart',
+        line: 42,
+        column: 12,
+        isolate: { id: 'isolates/123' }
+      }
+    }])
+
+    // Isolate lifecycle events (Hot Restart spawns a new isolate) keep their standard kind.
+    socket.notify('Isolate', { type: 'Event', kind: 'IsolateStart', timestamp: 2, isolate: { id: 'isolates/124' } })
+    socket.notify('Isolate', { type: 'Event', kind: 'IsolateReload', timestamp: 3, isolate: { id: 'isolates/124' } })
+    socket.notify('Isolate', { type: 'Event', kind: 'IsolateExit', timestamp: 4, isolate: { id: 'isolates/123' } })
+    assert.deepEqual(isolates.map((event) => event.eventKind), ['IsolateStart', 'IsolateReload', 'IsolateExit'])
+    assert.deepEqual(isolates[0]?.eventData, { type: 'Event', kind: 'IsolateStart', timestamp: 2, isolate: { id: 'isolates/124' } })
+
+    // The legacy flat notification shape stays supported as a fallback.
+    const debug: VmEvent[] = []
+    await subscribe(client, socket, 'Debug', (event) => debug.push(event))
+    socket.message({ jsonrpc: '2.0', method: 'streamNotify', params: { streamId: 'Debug', eventKind: 'Inspect', eventData: { isolateId: 'i1' } } })
+    assert.deepEqual(debug, [{ streamId: 'Debug', eventKind: 'Inspect', eventData: { isolateId: 'i1' } }])
+
+    // Incomplete real events, empty kinds, missing data and invalid JSON are never dispatched.
+    socket.notify('Debug', { type: 'Event', timestamp: 5, isolate: { id: 'isolates/123' } })
+    socket.notify('Debug', { type: 'Event', kind: 'Extension', extensionData: {}, isolate: { id: 'isolates/123' } })
+    socket.message({ jsonrpc: '2.0', method: 'streamNotify', params: { streamId: 'Debug', eventKind: '', eventData: {} } })
+    socket.message({ jsonrpc: '2.0', method: 'streamNotify', params: { streamId: 'Debug', eventKind: 'Inspect' } })
+    socket.message({ jsonrpc: '2.0', method: 'streamNotify', params: { event: { type: 'Event', kind: 'Inspect' } } })
+    socket.message({ jsonrpc: '2.0', method: 'streamNotify' })
+    socket.raw('this is not json')
+    // Well-formed notifications still pass: a minimal standard event and a full one.
+    socket.notify('Debug', { type: 'Event', kind: 'Inspect' })
+    socket.notify('Debug', { type: 'Event', kind: 'Inspect', timestamp: 6, isolate: { id: 'isolates/123' } })
+    assert.deepEqual(debug.map((event) => event.eventKind), ['Inspect', 'Inspect', 'Inspect'])
+    assert.deepEqual(debug[1], { streamId: 'Debug', eventKind: 'Inspect', eventData: { type: 'Event', kind: 'Inspect' } })
+    assert.deepEqual(debug[2], { streamId: 'Debug', eventKind: 'Inspect', eventData: { type: 'Event', kind: 'Inspect', timestamp: 6, isolate: { id: 'isolates/123' } } })
   } finally {
     globalThis.WebSocket = originalWebSocket
   }

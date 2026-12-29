@@ -50,6 +50,39 @@ export type VmClient = {
 
 type PendingEntry = { resolve: (value: unknown) => void; reject: (error: Error) => void; timer?: ReturnType<typeof setTimeout>; abort?: () => void }
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+
+// The Dart VM Service wraps notifications in `params.event` (`{ type, kind, isolate, ... }`); Flutter
+// posts tool events as protocol Extension events carrying `extensionKind` and `extensionData`. The
+// flat legacy shape (`params.eventKind` / `params.eventData`) stays as a fallback, but it never masks
+// an incomplete real event, and empty kinds without data are not dispatched at all.
+const decodeStreamNotify = (params: unknown): VmEvent | null => {
+  if (!isRecord(params)) return null
+  const streamId = typeof params.streamId === 'string' ? params.streamId : ''
+  if (!streamId) return null
+  const event = params.event
+  if (isRecord(event)) {
+    const kind = typeof event.kind === 'string' ? event.kind : ''
+    const extensionKind = typeof event.extensionKind === 'string' ? event.extensionKind : ''
+    if (kind === 'Extension' || extensionKind) {
+      if (!extensionKind) return null
+      const extensionData = event.extensionData
+      const isolate = isRecord(event.isolate) ? event.isolate : null
+      return {
+        streamId,
+        eventKind: extensionKind,
+        eventData: isRecord(extensionData) ? (isolate ? { ...extensionData, isolate } : { ...extensionData }) : extensionData
+      }
+    }
+    if (!kind) return null
+    return { streamId, eventKind: kind, eventData: event }
+  }
+  const eventKind = typeof params.eventKind === 'string' ? params.eventKind : ''
+  if (!eventKind || params.eventData === undefined) return null
+  return { streamId, eventKind, eventData: params.eventData }
+}
+
 const vmError = (message: unknown, fallback: string): Error => {
   const text = typeof message === 'string' && message ? message : fallback
   // VM errors can echo request parameters. Never let a service URI or its token reach the panel.
@@ -101,11 +134,11 @@ export function createVmClient(uri: string): Promise<VmClient> {
       let message: Record<string, unknown>
       try { message = JSON.parse(String((event as MessageEvent).data)) as Record<string, unknown> } catch { return }
       if (message.method === 'streamNotify') {
-        const params = message.params as Record<string, unknown> | undefined
-        const streamId = typeof params?.streamId === 'string' ? params.streamId : ''
-        const eventKind = typeof params?.eventKind === 'string' ? params.eventKind : ''
-        for (const handler of listeners.get(streamId) ?? []) {
-          try { handler({ streamId, eventKind, eventData: params?.eventData }) } catch { /* listener failures do not break the socket */ }
+        const event = decodeStreamNotify(message.params)
+        if (event) {
+          for (const handler of listeners.get(event.streamId) ?? []) {
+            try { handler(event) } catch { /* listener failures do not break the socket */ }
+          }
         }
         return
       }

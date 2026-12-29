@@ -147,3 +147,93 @@ test('a stale response cannot replace a newer selection and missing parent suppo
   assert.equal(selected[0].name, 'New')
   await picker.cancel()
 })
+
+test('real protocol envelopes: foreign isolates are ignored, nested and string isolate forms match', async () => {
+  const client = fakeClient({
+    [SELECTED_SUMMARY]: () => ({ result: { valueId: 'value-1', description: 'ElevatedButton' } }),
+    [SELECTED_WIDGET]: () => ({ result: { valueId: 'value-1', description: 'ElevatedButton', creationLocation: source } }),
+    [PARENT_CHAIN]: () => ({ result: [] })
+  })
+  const selected: any[] = []
+  const picker = new WidgetPickerAdapter({ connect: async () => client as any, onSelected: (widget) => selected.push(widget) })
+  await picker.start('http://127.0.0.1:1234/token=/')
+  // Real Debug/Inspect envelope with a nested isolate reference from another isolate: ignored.
+  client.emit('Debug', 'Inspect', { type: 'Event', kind: 'Inspect', timestamp: 1, isolate: { id: 'other' } })
+  await wait(80)
+  assert.equal(selected.length, 0)
+  assert.equal(client.calls.some((call) => call.method === SELECTED_SUMMARY), false)
+  // The matching nested `event.isolate.id` from the real protocol starts the selection.
+  client.emit('Debug', 'Inspect', { type: 'Event', kind: 'Inspect', timestamp: 2, isolate: { id: 'ui' } })
+  await wait()
+  assert.equal(selected.length, 1)
+  assert.equal(client.calls.some((call) => call.method === SELECTED_SUMMARY && call.params.isolateId === 'ui'), true)
+  await picker.cancel()
+})
+
+test('normalized navigate events reach the picker, foreign sources and isolates do not', async () => {
+  const client = fakeClient({
+    [SELECTED_SUMMARY]: () => ({ result: { valueId: 'value-1', description: 'ElevatedButton' } }),
+    [SELECTED_WIDGET]: () => ({ valueId: 'value-1', description: 'ElevatedButton', creationLocation: source })
+  })
+  const selected: any[] = []
+  const picker = new WidgetPickerAdapter({ connect: async () => client as any, onSelected: (widget) => selected.push(widget) })
+  await picker.start('http://127.0.0.1:1234/token=/')
+  // The normalized ToolEvent/navigate representation: extensionData spread on top of eventData
+  // with the original isolate kept, as produced by the VM client decoder.
+  client.emit('ToolEvent', 'navigate', {
+    source: 'other.tool',
+    fileUri: 'file:///workspace/lib/other.dart',
+    line: 1,
+    column: 1,
+    isolate: { id: 'ui' }
+  })
+  await wait(80)
+  assert.equal(selected.length, 0)
+  assert.equal(client.calls.some((call) => call.method === SELECTED_SUMMARY), false)
+  client.emit('ToolEvent', 'navigate', {
+    source: 'flutter.inspector',
+    fileUri: 'file:///workspace/lib/main.dart',
+    line: 42,
+    column: 12,
+    isolate: { id: 'ui' }
+  })
+  await wait()
+  assert.equal(client.calls.some((call) => call.method === SELECTED_SUMMARY && call.params.isolateId === 'ui'), true)
+  // Legacy string isolate representations keep matching too.
+  await picker.cancel()
+  const second = new WidgetPickerAdapter({ connect: async () => client as any, onSelected: (widget) => selected.push(widget) })
+  await second.start('http://127.0.0.1:1234/token=/')
+  client.emit('Debug', 'Inspect', { isolateId: 'ui', objectId: 'legacy' })
+  await wait()
+  assert.equal(selected.length, 2)
+  await second.cancel()
+})
+
+test('an IsolateStart event rebinds only to an isolate providing Flutter Inspector extensions', async () => {
+  const client = fakeClient({
+    getVM: () => ({ isolates: [{ id: 'bg' }, { id: 'ui' }] }),
+    getIsolate: (params) => params.isolateId === 'bg'
+      ? { extensionRPCs: ['ext.some.background.service'] }
+      : { extensionRPCs },
+    [SELECTED_SUMMARY]: () => ({ result: { valueId: 'value-1', description: 'ElevatedButton' } }),
+    [SELECTED_WIDGET]: () => ({ result: { valueId: 'value-1', description: 'ElevatedButton', creationLocation: source } }),
+    [PARENT_CHAIN]: () => ({ result: [] })
+  })
+  const picker = new WidgetPickerAdapter({ connect: async () => client as any })
+  await picker.start('http://127.0.0.1:1234/token=/')
+  // A background isolate starts (real envelope): the picker must not bind to it.
+  client.emit('Isolate', 'IsolateStart', { type: 'Event', kind: 'IsolateStart', timestamp: 5, isolate: { id: 'bg' } })
+  await wait()
+  // After a Hot Restart the UI isolate provides the Inspector extensions again and stays bound.
+  client.emit('Isolate', 'IsolateStart', { type: 'Event', kind: 'IsolateStart', timestamp: 6, isolate: { id: 'ui' } })
+  await wait()
+  client.emit('Debug', 'Inspect', { type: 'Event', kind: 'Inspect', isolate: { id: 'ui' } })
+  await wait()
+  const summaries = client.calls.filter((call) => call.method === SELECTED_SUMMARY)
+  assert.equal(summaries.length, 1)
+  assert.equal(summaries[0].params.isolateId, 'ui')
+  assert.equal(client.calls.some((call) => call.method === SELECTED_SUMMARY && call.params.isolateId === 'bg'), false)
+  const enables = client.calls.filter((call) => call.method === INSPECTOR_SHOW && call.params.enabled === true)
+  assert.equal(enables.every((call) => call.params.isolateId === 'ui'), true)
+  await picker.cancel()
+})

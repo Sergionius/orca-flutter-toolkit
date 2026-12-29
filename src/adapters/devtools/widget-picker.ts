@@ -300,7 +300,11 @@ export class WidgetPickerAdapter {
 
 const eventMatchesIsolate = (value: unknown, isolate: string): boolean => {
   if (!isRecord(value)) return true
-  for (const key of ['isolateId', 'isolate']) if (typeof value[key] === 'string') return value[key] === isolate
+  for (const key of ['isolateId', 'isolate']) {
+    const candidate = value[key]
+    if (typeof candidate === 'string') return candidate === isolate
+    if (isRecord(candidate) && typeof candidate.id === 'string') return candidate.id === isolate
+  }
   return true
 }
 
