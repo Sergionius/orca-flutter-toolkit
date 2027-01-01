@@ -30,6 +30,8 @@ export type SelectedWidget = {
   name: string
   source: WidgetSourcePosition | null
   parents: WidgetParentCandidate[]
+  visualId?: string
+  size?: { width: number; height: number }
 }
 
 export type WidgetPickerStatus = 'idle' | 'connecting' | 'waiting' | 'loading' | 'selected' | 'error'

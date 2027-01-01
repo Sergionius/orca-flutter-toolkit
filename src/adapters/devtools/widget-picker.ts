@@ -175,6 +175,7 @@ export function navigationSource(eventData: unknown): WidgetSourcePosition | nul
 
 export type WidgetPickerOptions = {
   connect?: (uri: string) => Promise<VmClient>
+  visual?: { enabled(): Promise<boolean>; save(image: Uint8Array): Promise<string> }
   onSelected?: (widget: SelectedWidget) => void | Promise<void>
   onError?: (error: Error) => void
   timeout?: number
@@ -200,7 +201,9 @@ export class WidgetPickerAdapter {
   private readonly onSelected?: (widget: SelectedWidget) => void | Promise<void>
   private readonly onError?: (error: Error) => void
 
+  private readonly visual?: WidgetPickerOptions['visual']
   constructor(options: WidgetPickerOptions = {}) {
+    this.visual = options.visual
     this.connect = options.connect ?? createVmClient
     this.onSelected = options.onSelected
     this.onError = options.onError
@@ -383,6 +386,26 @@ export class WidgetPickerAdapter {
       // Navigate coordinates of this same tap are the only fallback for a node without its own
       // creationLocation; navigation of an older tap or mode run never attaches here.
       if (!selected.source && this.navigation && this.navigationGeneration === generation) selected.source = this.navigation
+      if (this.visual && objectId && await this.visual.enabled().catch(() => false)) {
+        try {
+          const layout = unwrap(await client.call('ext.flutter.inspector.getLayoutExplorerNode', {
+            isolateId: isolate, id: objectId, subtreeDepth: '0', groupName: groups[2]
+          }, { timeout: 1500 }))
+          const size = isRecord(layout) && isRecord(layout.size) ? layout.size : null
+          const width = Number(size?.width), height = Number(size?.height)
+          if (width > 0 && height > 0 && Number.isFinite(width + height)) selected.size = { width, height }
+        } catch { /* geometry is optional */ }
+        if (!this.isCurrent(generation)) return
+        try {
+          const image = await client.call('ext.flutter.inspector.screenshot', {
+            isolateId: isolate, id: objectId, width: '1200', height: '1200', maxPixelRatio: '2', margin: '4', debugPaint: 'true'
+          }, { timeout: 3000 })
+          if (this.isCurrent(generation) && isRecord(image) && typeof image.result === 'string' && image.result.length <= 8_000_000) {
+            selected.visualId = await this.visual.save(Buffer.from(image.result, 'base64'))
+          }
+        } catch { /* keep the original text-only feedback */ }
+        if (!this.isCurrent(generation)) return
+      }
       if (this.onSelected) await this.onSelected(selected)
       selectedSuccessfully = true
     } catch (error) {

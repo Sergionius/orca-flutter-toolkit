@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.11.0
+
+- **Agent verification**: after an agent refresh, the toolkit observes the app and reports waiting, no data, observed state or errors. `flutter-toolkit verify`, `errors`, `screenshot` and `network` are available to agents through the local CLI.
+- **Six independent Agent Integration switches**, all on by default: verification after agent refresh, agent screenshots, new error detection, automatic error feedback, Network Inspector for agents and visual Widget Picker feedback. The worker enforces each one.
+- **Automatic error feedback**: after a confirmed agent refresh, a short summary of new errors goes to the one terminal and session that initiated it, at most twice per Run. When several participants or no session id is known, errors wait for manual selection in Run output or Logs.
+- **Network Inspector for agents**: `flutter-toolkit network` reads the Dart VM HTTP profile as bounded metadata only: up to 50 records and JSON type summaries for up to five small responses. No raw headers, cookies, query values or bodies are returned.
+- **Visual Widget Picker feedback**: an Inspector crop with debug outlines and the measured logical size can be sent with the widget request. Parent, stale or unsupported selections fall back to text.
+- **Figma Compare** (Run → Tools): compare the running app with a Figma frame side by side, as an overlay or as a pixel difference. The Figma token is stored in Orca's OS-protected store, entered directly below the button. No MCP is required. Updating grants the new `secrets:own` permission.
+- Fixed Tools and Agent Integration spacing, and the Agent Integration status now explains what to do next instead of referring to a tab that does not exist.
+
 ## 1.10.0
 
 - Pick a widget in a running Flutter Debug app, inspect its parents and open its source file from the Run panel.

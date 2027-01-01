@@ -14,15 +14,29 @@ export type RefreshRequest = {
   paths?: readonly string[]
 }
 
+export type RefreshConfirmation = {
+  operationId: string
+  generation: number
+  mode: RefreshMode
+  historyId: string
+  boundaryId: number | null
+  /** When Flutter confirmed the refresh. */
+  at: number
+  version?: string
+  sources: RefreshSource[]
+}
+
 export type RefreshResult = {
   message: string
   mode?: RefreshMode
   skipped?: boolean
   reason?: 'disabled' | 'manual_action_required' | 'already_applied' | 'stopped'
+  confirmation?: RefreshConfirmation
 }
 
 export type RefreshCoordinator = {
   request(request: RefreshRequest): Promise<RefreshResult>
+  lastConfirmation(): RefreshConfirmation | null
   markApplied(version: string): void
   cancel(): void
   dispose(): void
@@ -33,11 +47,13 @@ type Pending = { mode: RefreshMode; requests: RefreshRequest[]; waiters: Waiter[
 
 const skipped = (reason: RefreshResult['reason'], message: string): RefreshResult => ({ skipped: true, reason, message })
 
-export function createRefreshCoordinator(run: ManagedRun, onRefreshed?: () => void): RefreshCoordinator {
+export function createRefreshCoordinator(run: ManagedRun, onRefreshed?: (confirmation: RefreshConfirmation) => void): RefreshCoordinator {
   let current: Pending | null = null
   let pending: Pending | null = null
   let disposed = false
+  let generation = 0
   let applied: { version: string; mode: RefreshMode } | undefined
+  let confirmation: RefreshConfirmation | null = null
 
   const compatible = (request: RefreshRequest): RefreshResult | null => {
     if (disposed || run.done || request.isCurrent?.() === false) return skipped('stopped', 'Flutter session ended.')
@@ -58,6 +74,8 @@ export function createRefreshCoordinator(run: ManagedRun, onRefreshed?: () => vo
   }
 
   const execute = async (batch: Pending): Promise<RefreshResult> => {
+    const bounds = typeof run.history.bounds === 'function' ? run.history.bounds() : null
+    const boundaryId = bounds?.lastId ?? null
     const capture = batch.requests.some(item => !item.automatic) ? run.captureRefreshVersion?.() : undefined
     const captured = capture ? await capture : undefined
     // Revalidate after an earlier operation finishes: its confirmation may cover this batch.
@@ -72,8 +90,19 @@ export function createRefreshCoordinator(run: ManagedRun, onRefreshed?: () => vo
     const version = captured ?? requests.at(-1)?.version
     const message = await run.restart(mode === 'restart', reason)
     applied = version ? { version, mode } : undefined
-    if (!disposed && !run.done) onRefreshed?.()
-    return { message, mode }
+    const next: RefreshConfirmation = {
+      operationId: `refresh-${++generation}`,
+      generation,
+      mode,
+      historyId: run.history.id,
+      boundaryId,
+      at: Date.now(),
+      ...(version ? { version } : {}),
+      sources: [...new Set(requests.map(item => item.source))]
+    }
+    confirmation = next
+    if (!disposed && !run.done) onRefreshed?.(next)
+    return { message, mode, confirmation: next }
   }
 
   const drain = async () => {
@@ -114,6 +143,7 @@ export function createRefreshCoordinator(run: ManagedRun, onRefreshed?: () => vo
 
   return {
     request,
+    lastConfirmation: () => confirmation,
     markApplied,
     cancel,
     dispose() {

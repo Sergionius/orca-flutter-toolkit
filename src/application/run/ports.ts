@@ -1,9 +1,13 @@
 import type { RunLogHistory } from '../../domain/run/logs.ts'
 import type { MachineState } from '../../domain/run/machine-state.ts'
 import type { AgentIntegrationState } from '../../contracts/agent.ts'
-import type { RefreshRequest, RefreshResult } from './refresh-coordinator.ts'
+import type { DiagnosticsSnapshot } from '../../contracts/diagnostics.ts'
+import type { RefreshConfirmation, RefreshRequest, RefreshResult } from './refresh-coordinator.ts'
 
 export type RunMode = 'debug' | 'profile' | 'release' | string
+
+/** A Run-owned temporary image that an agent may read until the Run ends. */
+export type ScreenshotArtifact = { path: string; bytes: number; workspaceId: string | null; packageName: string | null }
 
 /** Narrow capability surface shared by application orchestration and agent bridges. */
 export type ManagedRun = {
@@ -31,7 +35,17 @@ export type ManagedRun = {
   stop(): Promise<void>
   restart(fullRestart: boolean, reason?: string): Promise<string>
   refresh?(request: RefreshRequest): Promise<RefreshResult>
+  lastRefresh?(): RefreshConfirmation | null
+  /** Captures the device screen into a Run-owned, private file. */
+  captureScreenshot?(): Promise<ScreenshotArtifact>
+  /** Stores an image (PNG bytes) as a Run-owned, private file. */
+  writeArtifact?(name: string, bytes: Uint8Array): Promise<ScreenshotArtifact>
+  /** Returns already-sanitized VM network metadata, or an explicit capability state. */
+  networkInspector?(): Promise<Record<string, unknown>>
   agentIntegration?(): Promise<AgentIntegrationState>
+  /** New errors of this Run for the panel; bounded, no stack traces. */
+  diagnostics?(): DiagnosticsSnapshot | null
+  verificationImage?(): ScreenshotArtifact | undefined
   captureRefreshVersion?(): Promise<string | undefined> | undefined
   signal(signal: string): void
 }

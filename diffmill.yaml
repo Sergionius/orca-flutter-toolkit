@@ -1,0 +1,37 @@
+# Diffmill project configuration (MVP)
+version: 1
+
+agents:
+  planner:
+    engine: pi
+    model: openai-codex/gpt-6.3-astra
+    effort: medium
+  developer:
+    engine: pi
+    model: openai-codex/gpt-5.6-luna
+    effort: medium
+  reviewer:
+    engine: pi
+    model: zai-coding-cn/glm-5.3-flash
+    effort: high
+
+workflows:
+  feature:
+    steps:
+      - agent: planner
+      - agent: developer
+      - run: [npm, run, typecheck]
+      - run: [npm, run, check:architecture]
+      - run: [npm, test]
+      - run: [npm, run, test:architecture]
+      - run: [orca, plugin, check, .]
+      - run: [orca, plugin, validate, .]
+      - run: [orca, plugin, test, .]
+      - run: [git, diff, --check]
+      - agent: reviewer
+
+    auto_save_plan: true
+    auto_commit: true
+    auto_push: false
+    max_fixes: 2
+    step_timeout: 15m

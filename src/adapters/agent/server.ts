@@ -7,6 +7,8 @@ import { hideLogLinks } from '../../domain/run/machine-state.ts'
 import type { ManagedRun } from '../../application/run/ports.ts'
 import type { AgentIntegrationState, AgentRefreshRequest } from '../../contracts/agent.ts'
 import type { AgentLogReadRequest, AgentLogReadResponse, RunLogLevel } from '../../contracts/run-logs.ts'
+import { collectDiagnostics, diagnosticsSnapshot } from '../../domain/run/observation.ts'
+import { agentFeatureEnabled, requireAgentFeature, type AgentFeature } from '../../domain/agent/features.ts'
 
 export type AgentRun = ManagedRun
 const LEGACY_COMMAND_LIMIT = 32
@@ -43,6 +45,8 @@ function errorCode(error: unknown): string {
   if (message === 'Refresh is unavailable for this session.') return 'refresh_unavailable'
   if (message.startsWith('Unsupported Flutter action.')) return 'unsupported_action'
   if (message.startsWith('Invalid ') || message.startsWith('Unsupported Agent Bridge')) return 'invalid_request'
+  if (/^Agent feature "[a-zA-Z]+" is disabled\.$/.test(message)) return 'feature_disabled'
+  if (message.startsWith('Screenshot is unavailable') || message.startsWith('Screenshots are unsupported')) return 'unsupported'
   return 'operation_failed'
 }
 
@@ -79,6 +83,14 @@ function validateLogRequest(value: unknown): AgentLogReadRequest {
     until: integer(value.until, 'log end time'),
     text: text as string | undefined
   }
+}
+
+async function requireFeature(run: AgentRun, feature: AgentFeature) {
+  const state = await run.agentIntegration?.()
+  if (run.done) throw new Error('Flutter session ended.')
+  if (!state?.features) throw new Error('Agent settings unavailable.')
+  requireAgentFeature(state.features, feature)
+  return state.features
 }
 
 function readLogs(run: AgentRun, request: AgentLogReadRequest): AgentLogReadResponse {
@@ -126,10 +138,45 @@ export async function agentCommand(run: AgentRun, action: string | AgentLogReadR
     return readLogs(run, validateLogRequest(action))
   }
   if (action === 'status') {
-    const automation = await run.agentIntegration?.() ?? ({ mode: 'smart', refreshAvailable: false, refreshExpected: false, currentOperation: null, status: 'unavailable', reason: 'Agent refresh is unavailable.', reasonCode: 'no_debug_session' } satisfies Partial<AgentIntegrationState>)
-    return { state: run.state, device: run.device, mode: run.mode, progress: run.progress, error: run.error, automation }
+    const integration = await run.agentIntegration?.()
+    const automation = integration ?? ({ mode: 'smart', refreshAvailable: false, refreshExpected: false, currentOperation: null, status: 'unavailable', reason: 'Agent refresh is unavailable.', reasonCode: 'no_debug_session' } satisfies Partial<AgentIntegrationState>)
+    const diagnostics = integration?.features?.agentErrorDetection ? diagnosticsSnapshot(run) : null
+    return {
+      state: run.state, device: run.device, mode: run.mode, progress: run.progress, error: run.error, automation,
+      // The count is a number; error texts stay behind the diagnostics switch.
+      newErrors: diagnostics && agentFeatureEnabled(integration?.features, 'agentErrorDetection') ? diagnostics.count : undefined
+    }
   }
   if (action === 'logs') return { logs: run.logs.slice(-60).map(hideLogLinks) }
+  if (action === 'errors' || action === 'verify') {
+    const features = await requireFeature(run, action === 'verify' ? 'agentAutoVerification' : 'agentErrorDetection')
+    const visual = action === 'verify' && features.agentScreenshots ? run.verificationImage?.() : undefined
+    if (!features.agentErrorDetection) return { status: 'no_data', errorsHidden: true, errors: [], artifact: visual }
+    const collected = collectDiagnostics(run)
+    if (action === 'verify' && collected.since === 'run') return { historyId: run.history.id, status: 'waiting', since: 'run', reason: 'No refresh was confirmed in this Run yet.', errors: [] }
+    const confirmation = run.lastRefresh?.()
+    const base = { historyId: run.history.id, since: collected.since, operation: collected.operation, operationId: confirmation?.historyId === run.history.id ? confirmation.operationId : undefined, observed: collected.observed, artifact: visual }
+    if (collected.observed === 0) return { ...base, status: 'no_data', errors: [] }
+    return {
+      ...base,
+      status: collected.items.length ? 'errors' : action === 'verify' ? 'observed' : 'clean',
+      errors: collected.items
+    }
+  }
+  if (action === 'screenshot') {
+    await requireFeature(run, 'agentScreenshots')
+    if (!run.captureScreenshot) throw new Error('Screenshots are unsupported for this Run.')
+    const artifact = await run.captureScreenshot()
+    await requireFeature(run, 'agentScreenshots')
+    return { artifact, note: 'Read the PNG file before the Run ends; it is deleted with the Run.' }
+  }
+  if (action === 'network') {
+    await requireFeature(run, 'agentNetworkInspector')
+    if (!run.networkInspector) return { status: 'unsupported', reason: 'Network Inspector needs a Debug Run with a VM Service session.', records: [] }
+    const result = await run.networkInspector()
+    await requireFeature(run, 'agentNetworkInspector')
+    return result
+  }
   if (action !== 'reload' && action !== 'restart') throw new Error('Unsupported Flutter action.')
   const result = run.refresh
     ? await run.refresh({ mode: action, source: 'cli' })

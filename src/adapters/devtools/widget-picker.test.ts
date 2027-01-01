@@ -55,6 +55,24 @@ function fakeClient(overrides: Record<string, (params: Record<string, unknown>) 
 
 const wait = (ms = 10) => new Promise((resolve) => setTimeout(resolve, ms))
 
+test('widget visual uses the live selection before disposal, with text fallback when disabled', async () => {
+  for (const enabled of [true, false]) {
+    const client = fakeClient({
+      [SELECTED_SUMMARY]: () => ({result: {valueId: 'v', description:'Button', creationLocation:source}}),
+      'ext.flutter.inspector.getLayoutExplorerNode': () => ({result:{size:{width:'80',height:'42'}}}),
+      'ext.flutter.inspector.screenshot': () => ({result:'aW1hZ2U='})
+    })
+    const selected = []
+    const adapter = new WidgetPickerAdapter({connect:async()=>client,onSelected:widget=>{selected.push(widget)},visual:{enabled:async()=>enabled,save:async bytes=>Buffer.from(bytes).toString()}})
+    await adapter.start('mock'); client.emit('Debug','Inspect',{}); await wait()
+    assert.equal(selected.length,1)
+    assert.equal(selected[0].visualId,enabled?'image':undefined)
+    assert.deepEqual(selected[0].size,enabled?{width:80,height:42}:undefined)
+    assert.equal(client.calls.filter(c=>c.method.endsWith('.screenshot')).length,enabled?1:0)
+    await adapter.cancel()
+  }
+})
+
 test('missing selection extensions reject startup instead of leaving a disconnected picker waiting', async () => {
   const client = fakeClient({ getIsolate: () => ({ extensionRPCs: [INSPECTOR_SHOW] }) })
   const picker = new WidgetPickerAdapter({ connect: async () => client })
