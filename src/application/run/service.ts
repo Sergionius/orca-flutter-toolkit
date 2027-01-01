@@ -102,6 +102,7 @@ export function createRunService(ports: RunServicePorts): RunService {
     })
     coordinators.set(run, coordinator)
     run.refresh = (request) => coordinator.request(request)
+    run.lastRefresh = () => coordinator.lastConfirmation()
     run.closed.then(() => { coordinator.dispose(); coordinators.delete(run) })
     runs.set(ws.id, run)
     last.set(ws.id, kindId)

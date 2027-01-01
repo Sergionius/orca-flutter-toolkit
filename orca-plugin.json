@@ -4,7 +4,7 @@
   "execution": "trusted-worker",
   "id": "flutter-toolkit",
   "name": "Flutter Toolkit",
-  "version": "1.10.0",
+  "version": "1.11.0",
   "description": "Run and hot reload Flutter apps, search live logs, inspect widgets, test, build and connect local AI agents in Orca.",
   "author": {
     "name": "Sergio Malkin (Sergionius)"
@@ -66,6 +66,9 @@
       "kind": "terminal:send"
     },
     {
+      "kind": "secrets:own"
+    },
+    {
       "kind": "storage:own"
     },
     {
@@ -91,6 +94,13 @@
       }
     ],
     "customEditors": [
+      {
+        "id": "figma-compare",
+        "title": "Figma Compare",
+        "extensions": [".fluttercompare"],
+        "entry": "src/presentation/panel/figma-editor.ts",
+        "frame": "isolated"
+      },
       {
         "id": "flutter-logs",
         "title": "Flutter Logs",
@@ -405,6 +415,48 @@
         "key": "agentBridge",
         "title": "Local Flutter agent bridge",
         "description": "Allow local clients running as your user to read status and recent logs and request reload or restart. Applies on next launch.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "agentAutoVerification",
+        "title": "Verify the app after agent refresh",
+        "description": "Give the initiating agent the result of the confirmed refresh and live-app observation.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "agentScreenshots",
+        "title": "Allow agent screenshots",
+        "description": "Allow screenshots from the current Run to be shared with the initiating agent.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "agentErrorDetection",
+        "title": "Detect new app errors",
+        "description": "Group new Flutter errors, exceptions and overflow diagnostics after a refresh.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "agentAutomaticErrorFeedback",
+        "title": "Automatically return new errors",
+        "description": "Return only newly detected errors to the verified initiating agent, with loop protection.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "agentNetworkInspector",
+        "title": "Network Inspector for agents",
+        "description": "Share bounded, anonymized network metadata without raw bodies or credentials.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "agentWidgetVisualFeedback",
+        "title": "Visual Widget Picker feedback",
+        "description": "Attach a verified widget selection image when available; text feedback remains available when disabled.",
         "type": "boolean",
         "default": true
       },

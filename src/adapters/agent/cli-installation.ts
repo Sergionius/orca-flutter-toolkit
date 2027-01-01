@@ -14,10 +14,15 @@ export const CLI_RUNTIME_FILES = [
   'src/adapters/agent/client.ts',
   'src/adapters/agent/logs.ts',
   'src/adapters/agent/refresh.ts',
+  'src/adapters/agent/format.ts',
   'src/adapters/agent/server.ts',
+  'src/domain/run/observation.ts',
+  'src/domain/devices/logs.ts',
   'src/contracts/run-logs.ts',
   'src/domain/run/machine-state.ts',
   'src/domain/run/refresh-policy.ts',
+  'src/domain/run/diagnostics.ts',
+  'src/domain/agent/features.ts',
 ] as const
 const PLUGIN_ID = 'flutter-toolkit'
 const commandName = 'flutter-toolkit'
@@ -182,7 +187,7 @@ export function createCliInstallation(
   const platform = options.platform ?? process.platform
   const runtimePath = options.workerRuntime ?? process.execPath
   const standardPaths = options.standardNodePaths ?? standardNodePaths(platform)
-  const version = '1.10.0'
+  const version = '1.11.0'
 
   async function inspect(): Promise<CliInstallationStatus> {
     return inspectWithNode(await selectNode(env, runtimePath, standardPaths))

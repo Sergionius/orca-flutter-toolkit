@@ -86,6 +86,13 @@ import type { WidgetPickerContextInput } from './contracts/commands.ts'
 import type { WidgetPickerSnapshot } from './contracts/devtools.ts'
 import type { WidgetFeedbackCopyInput, WidgetFeedbackSendInput } from './contracts/widget-feedback.ts'
 import { formatWidgetFeedbackMarkdown, MAX_MARKDOWN_LENGTH } from './domain/devtools/widget-feedback.ts'
+import { AGENT_FEATURE_KEYS, agentFeaturePolicy } from './domain/agent/features.ts'
+import { diagnosticsSnapshot, collectDiagnostics } from './domain/run/observation.ts'
+import { formatDiagnosticsMarkdown } from './domain/run/diagnostics.ts'
+import { createVerification } from './application/agent/verification.ts'
+import { createNetworkInspector } from './adapters/devtools/network.ts'
+import { createCompare } from './adapters/orca/figma.ts'
+import { randomUUID as visualId } from 'node:crypto'
 export type { SessionSnapshot } from './contracts/session.ts'
 
 const execFileAsync = promisify(execFile) as (
@@ -150,6 +157,9 @@ export function createApplication(
     onChange,
     onContextChange: () => {
       devtoolsService?.invalidateContext()
+      compare?.reset()
+      visual = undefined
+      for (const [run, network] of networks) { verification.cancel(run); void network.stop() }
     }
   })
   const packageName = () => workspaceManager.packageName() ?? null
@@ -208,6 +218,7 @@ export function createApplication(
       () => buildService?.dispose(),
       () => testingService?.dispose(),
       () => logsService?.dispose(),
+      () => { verification.dispose(); compare.reset(); for (const network of networks.values()) void network.dispose() },
       () => runService?.dispose(),
       () => agentAutoRefresh?.dispose(),
       () => devtoolsService?.dispose(),
@@ -393,6 +404,28 @@ export function createApplication(
   const startBuild = (input: { workspaceId: string; packageName: string; target: string; mode: string; configuration: string | null }) => buildService.start(input)
 
   let agentAutoRefresh: ReturnType<typeof createAgentAutoRefresh> | undefined
+  // Every Agent Integration switch is re-read per request; a missing value keeps the feature on.
+  let detectionEnabled = false
+  const agentFeatures = async () => {
+    const entries = await Promise.all(AGENT_FEATURE_KEYS.map(async key => [key, await orca.settings.get(key)] as const))
+    const flags = agentFeaturePolicy(Object.fromEntries(entries))
+    detectionEnabled = flags.agentErrorDetection
+    return flags
+  }
+  const networks = new Map<ManagedRun, ReturnType<typeof createNetworkInspector>>()
+  const current = (run: ManagedRun) => activeRun() === run && run.packageName === packageName() && !run.done
+  const verification = createVerification({ features: agentFeatures, current, agents: feedbackAgents, changed: onChange })
+  let visual: { run: ManagedRun; id: string; path: string } | undefined
+  const compare = createCompare(orca, {
+    marker: () => workspaceManager.id && packageName() ? logEditorMarker(workspaceManager.id, `compare:${packageName()}`) : null,
+    workspace: () => workspaceManager.focusedWorkspace(),
+    run: () => { const run = activeRun(); return run && current(run) ? run : null },
+    allowed: async () => (await agentFeatures()).agentScreenshots,
+    widget: () => {
+      const widget = devtoolsService.widgetPicker.snapshot().widget
+      return widget?.size && visual && widget.visualId === visual.id && current(visual.run) ? {name: widget.name, ...widget.size} : undefined
+    }, send: feedbackAgents.send
+  })
   const runPorts: RunServicePorts = {
     workspace: {
       id: () => workspaceManager.id,
@@ -410,16 +443,39 @@ export function createApplication(
     createRun: (plan, notify) => new FlutterMachine(plan as MachinePlan, notify, spawnFlutter),
     activities: activityCoordinator,
     onRefreshed: (workspaceId, runId) => {
+      if (visual?.run.history.id === runId) visual = undefined
+      const run = activeRun(workspaceId)
+      if (run) {
+        verification.cancel(run)
+        void agentFeatures().then(() => { if (current(run)) onChange() }).catch(() => { detectionEnabled = false })
+      }
       // A detached panel must not turn a successful Flutter refresh into a failed one.
       try { orca.panels?.post?.('flutter.sourcesRefreshed', { workspaceId, runId }) } catch { /* panel unavailable */ }
     },
     onLaunch: async (run) => {
-      await launchCallback?.(run)
+      const network = createNetworkInspector(() => run.links.vmService, async () => current(run) && (await agentFeatures()).agentNetworkInspector, widgetConnection)
+      networks.set(run, network)
+      run.networkInspector = network.read
+      run.verificationImage = () => verification.image(run)
+      void run.closed.then(() => {
+        verification.cancel(run); networks.delete(run); void network.dispose()
+        if (visual?.run === run) visual = undefined
+      })
       agentAutoRefresh?.attach(run)
-      const metadata = run as ManagedRun & { agentIntegration?: () => Promise<import('./contracts/agent.ts').AgentIntegrationState> }
-      metadata.agentIntegration = () => agentAutoRefresh!.state(run.workspaceId ?? null, run.packageName ?? null)
+      // The Bridge must use the same worker-side policy as the panel. Do not expose
+      // the refresh state directly: settings are re-read for every request so a
+      // disabled data channel cannot be reached through a stale Run object.
+      run.agentIntegration = () => agentIntegration(run.workspaceId ?? null, run.packageName ?? null)
+      run.diagnostics = () => detectionEnabled && run.lastRefresh?.() && current(run) ? diagnosticsSnapshot(run) : null
+      await launchCallback?.(run)
     },
     onChange: () => {
+      const run = activeRun()
+      if (run?.lastRefresh?.()) {
+        void orca.settings.get('agentErrorDetection').then(value => {
+          if (current(run) && detectionEnabled !== (value !== false)) { detectionEnabled = value !== false; onChange() }
+        }).catch(() => { detectionEnabled = false })
+      }
       onChange()
       void devtoolsService?.syncTooling().catch(() => {})
     },
@@ -434,11 +490,15 @@ export function createApplication(
     onChange: () => { orca.panels?.post?.('agent.changed', {}) },
     log: (message) => orca.log(message),
     agentEventsAvailable: typeof orca.host.has === 'function' && orca.host.has('agents.list'),
-    agentBridgeEnabled: async () => await orca.settings.get('agentBridge') !== false
+    agentBridgeEnabled: async () => await orca.settings.get('agentBridge') !== false,
+    verifiedRefresh: verification.schedule
   })
 
   const startRun = (kindId = 'run') => runService.startRun(kindId)
-  const agentIntegration = (workspaceId: string | null, packageNameValue: string | null) => agentAutoRefresh?.state(workspaceId, packageNameValue) ?? Promise.resolve({ workspaceId, packageName: packageNameValue, mode: 'smart' as const, status: 'unavailable' as const, reason: 'Agent refresh is not initialized.', reasonCode: 'no_debug_session' as const, refreshAvailable: false, refreshExpected: false, currentOperation: null, lastOperation: null, lastMessage: null, agentEvents: 'unavailable' as const, agentBridge: 'unavailable' as const })
+  const agentIntegration = async (workspaceId: string | null, packageNameValue: string | null) => {
+    const state = await (agentAutoRefresh?.state(workspaceId, packageNameValue) ?? Promise.resolve({ workspaceId, packageName: packageNameValue, mode: 'smart' as const, status: 'unavailable' as const, reason: 'Agent refresh is not initialized.', reasonCode: 'no_debug_session' as const, refreshAvailable: false, refreshExpected: false, currentOperation: null, lastOperation: null, lastMessage: null, agentEvents: 'unavailable' as const, agentBridge: 'unavailable' as const }))
+    return { ...state, features: await agentFeatures() }
+  }
   const setAgentRefreshMode = async (value: 'off' | 'reload' | 'smart', workspaceId: string | null) => { agentAutoRefresh?.setMode(value); return agentIntegration(workspaceId, packageName()) }
   const checkWidgetPickerContext = (input: WidgetPickerContextInput) => {
     const current = snapshot()
@@ -471,7 +531,15 @@ export function createApplication(
     checkWidgetPickerContext(input)
     const markdown = formatWidgetFeedbackMarkdown(input.annotations)
     if (!markdown || markdown.length > MAX_MARKDOWN_LENGTH) throw new Error('Feedback is empty or too large.')
-    return feedbackAgents.send(input.workspaceId, input.agentId, markdown)
+    const run = activeRun()
+    const flags = await agentFeatures()
+    const picked = devtoolsService.widgetPicker.snapshot().widget
+    const image = visual
+    const attach = flags.agentScreenshots && flags.agentWidgetVisualFeedback && image && image.run === run && picked?.visualId === image.id && input.annotations.some(a => a.visualId === image.id)
+    const size = picked?.size ? ` (${picked.size.width} × ${picked.size.height} logical px)` : ''
+    const note = attach ? `\n\nInspector crop${size}: ${image.path}` : ''
+    checkWidgetPickerContext(input)
+    return feedbackAgents.send(input.workspaceId, input.agentId, markdown + note, () => !!run && current(run) && (!attach || visual === image))
   }
   const control = (action: string, id = workspaceManager.id) => runService.control(action, id)
   const reloadForSave = (input: { workspaceId: string | null; path: string }) => runService.reloadForSave(input)
@@ -569,8 +637,22 @@ export function createApplication(
     onWidgetPickerChange: options.onWidgetPickerChange,
     relativePath: (root, file) => relative(root, file).split('\\\\').join('/'),
     widgetPicker: (onSelected, onError) => {
+      const run = activeRun()
+      visual = undefined
+      const enabled = async () => {
+        const flags = await agentFeatures()
+        return !!run && current(run) && flags.agentScreenshots && flags.agentWidgetVisualFeedback
+      }
       const adapter = new WidgetPickerAdapter({
         connect: widgetConnection,
+        visual: { enabled, async save(bytes) {
+          if (!run?.writeArtifact || !await enabled()) throw new Error('Screenshot unavailable.')
+          const { path } = await run.writeArtifact('widget.png', bytes)
+          if (!await enabled()) throw new Error('Selection expired.')
+          const id = visualId()
+          visual = { run, id, path }
+          return id
+        } },
         onSelected,
         onError
       })
@@ -619,6 +701,15 @@ export function createApplication(
     startWidgetPicker,
     cancelWidgetPicker,
     copyWidgetFeedback,
+    compare,
+    async sendDiagnostic(input: WidgetPickerContextInput & { firstId: number; agentId: string }) {
+      checkWidgetPickerContext(input)
+      const run = activeRun()
+      if (!run || !(await agentFeatures()).agentErrorDetection) throw new Error('Diagnostics unavailable.')
+      const item = collectDiagnostics(run).items.find(d => d.firstId === input.firstId)
+      if (!item) throw new Error('Error no longer available.')
+      return feedbackAgents.send(input.workspaceId, input.agentId, formatDiagnosticsMarkdown([item], {operation:'manual'}), () => current(run) && collectDiagnostics(run).items.some(d => d.firstId === item.firstId))
+    },
     sendWidgetFeedback,
     widgetFeedbackAgents,
     inspectWidget: devtoolsService.startWidgetPicker,

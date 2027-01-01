@@ -1,4 +1,5 @@
 import { Box, Button, CodeView, Collapsible, IconButton, Row, Stack } from 'orca'
+import { Diagnostics } from './Diagnostics.tsx'
 import { ClearRunLogs } from './ClearRunLogs.tsx'
 import { read } from 'orca'
 import { logLines } from '../state/session.ts'
@@ -48,6 +49,7 @@ export function RunOutput({ t, openLogs, openLogEditor, clearLogs }: RunOutputPr
         <Button size="sm" variant="outline" icon="file-text" onPress={openLogs}>{t('Open Logs')}</Button>
         <LogButtons t={t} openLogEditor={openLogEditor} clearLogs={clearLogs} />
       </Row>
+      <Diagnostics t={t} />
       <LogText code={lines.map(compact).join('\n')} />
     </Stack>
   </Collapsible>

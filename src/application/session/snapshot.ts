@@ -2,6 +2,7 @@ import type { BuildSnapshot } from '../../contracts/build.ts'
 import type { RunLogHistorySnapshot } from '../../contracts/run-logs.ts'
 import type { SelectedDevice } from '../../contracts/devices.ts'
 import type { LogStreamSnapshot, SessionRunSnapshot, SessionSnapshot } from '../../contracts/session.ts'
+import type { DiagnosticsSnapshot } from '../../contracts/diagnostics.ts'
 import type { TestSnapshot } from '../../contracts/testing.ts'
 import type { ManagedRun } from '../run/ports.ts'
 import type { WorkspaceProjection } from './ports.ts'
@@ -17,6 +18,7 @@ export type SnapshotRun = {
   done: boolean
   logs: string[]
   logHistory: RunLogHistorySnapshot | null
+  diagnostics: DiagnosticsSnapshot | null
 }
 
 const RUN_OUTPUT_LIMIT = 200
@@ -37,7 +39,8 @@ export function projectManagedRun(run: ManagedRun | null): SnapshotRun | null {
       historyId: run.history.id,
       ...run.history.bounds(),
       records: run.history.latest(5).map((record) => ({ ...record, message: record.message.slice(0, 400) }))
-    }
+    },
+    diagnostics: run.diagnostics?.() ?? null
   }
 }
 
@@ -95,6 +98,7 @@ export function projectSessionSnapshot(sources: SnapshotSources): SessionSnapsho
     logStream: sources.logStream,
     logs: output?.logs.slice(-RUN_OUTPUT_LIMIT).map(line => line.length > 400 ? `${line.slice(0, 399)}…` : line) ?? [],
     logHistory: output?.logHistory ?? null,
+    diagnostics: output?.diagnostics ?? null,
     session: active ? {
       title: active.title,
       device: active.device,

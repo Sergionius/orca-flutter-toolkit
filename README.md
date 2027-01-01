@@ -107,6 +107,22 @@ When `integration_test/` files are present, choose **Run host tests** or select 
 
 ## AI agent integration
 
+**Run → Tools → Agent Integration** has six switches, all on by default: verification after agent refresh, screenshots, error detection, automatic error feedback, network inspection and visual Widget Picker feedback. Turn off screenshots to prevent capture through these features, including comparison. Images may include personal information. The worker keeps at most 12 temporary PNGs per Run and removes the directory on normal Run exit. Agents receive local paths, not binary terminal input. Disabling detection does not disable the existing `logs` command.
+
+Update the local CLI from Agent Integration, then use these commands inside the package (add `--json` for automation):
+
+- `flutter-toolkit verify` checks the last confirmed refresh. `waiting` means no refresh yet, `no_data` means no usable observations, and `observed` is not proof of correct UI. After Smart refresh, wait for the optional screenshot to finish or request one with `flutter-toolkit screenshot`.
+- `flutter-toolkit errors` groups application log errors since refresh, or Run start. In Run output or Logs, select an error and a recipient to send details. After an agent refresh, the worker can send a short alert to the one confirmed initiating terminal/session, at most twice per Run. It does not automatically type raw logs into the terminal. Multiple participants or missing session IDs require manual selection.
+- `flutter-toolkit network` reads the Dart VM HTTP profile. Call once, reproduce the request, then call again within 30 seconds. Only supported `dart:io` traffic is visible. Results include up to 50 records and JSON type summaries for up to five small responses with known length. No raw headers, body values or query strings are returned. The VM itself may retain sensitive profiling data. Toolkit restores profiling if it enabled it and does not clear another debugger’s history.
+
+Widget Picker can send an Inspector crop with debug outlines and measured logical size for the latest selection. Parent selections, stale selections or unsupported extensions fall back to text.
+
+### Figma Compare
+
+Open **Run → Tools → Figma Compare**. Grant `secrets:own` when approving the plugin. If no token is saved, paste a Figma personal access token with file content read access directly below the button and click **Save and open comparison**. Orca stores it in the OS-protected store. The comparison opens alongside your files in the main editor. Start a local Run, paste a frame URL and click **Compare**. Save replaces the token; Delete removes it. No MCP or plaintext fallback is used. Only the Figma API receives the token. The `.dart_tool` editor marker contains no credentials or images.
+
+Switch between side-by-side, adjustable overlay and pixel difference. The device image scales to the exported width without stretching; height differences are padded. Text rendering, status bars and animation can affect the exact pixel count. The editor recaptures after a confirmed refresh while open. Send shares local paths and the difference count with a chosen agent. Inspector size is shown when available; the editor does not infer a matching Figma layer, font or corner radius.
+
 Flutter Toolkit observes Orca agent status events and can refresh the matching **debug** Run after an agent finishes. This works without the CLI, instruction files or Agent Bridge. Enable `agent:read` when Orca asks for permission, start Run, then ask Pi, Codex or Claude Code to edit the app. In **Run → Tools → Agent Integration**, use **Set up agent integration** to preview and explicitly apply the optional CLI and `AGENTS.md`/`CLAUDE.md` changes.
 
 ### Automatic refresh modes

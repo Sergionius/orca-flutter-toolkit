@@ -1,4 +1,5 @@
 import { Box, Button, Callout, Input, Row, Select, Stack, Table, Text, read, set } from 'orca'
+import { Diagnostics } from '../components/Diagnostics.tsx'
 import { LogButtons, LogText } from '../components/RunOutput.tsx'
 import { logHistory } from '../state/session.ts'
 import { copyMessage, error, level, loading, matches, search, selectedRecord } from '../state/run-logs.ts'
@@ -34,6 +35,7 @@ export function LogsTab({ t, actions, openLogEditor }: Props) {
   const selected = read(selectedRecord)
   const detail = compact && found.find(row => String(row.id) === selected)
   return <Stack gap="xs">
+    <Diagnostics t={t} />
     <Input label={t('Search logs')} labelHidden placeholder={t('Search logs')} value={read(search)} onChange={value => set(search, value)} />
     <Select label={t('Log level')} labelHidden value={read(level)} options={[{ value: 'all', label: t('All') }, ...Object.entries(labels).map(([value, label]) => ({ value, label }))]} onChange={value => set(level, value as keyof typeof labels | 'all')} />
     <Row justify="between" align="center" gap="xs" wrap>

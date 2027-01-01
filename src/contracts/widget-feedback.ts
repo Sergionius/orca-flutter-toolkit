@@ -5,6 +5,7 @@ export type WidgetFeedbackAnnotation = {
   id: string
   intent: WidgetFeedbackIntent
   widgetName: string
+  visualId?: string
   source: WidgetSourcePosition | null
   widgetPath: string[]
   comment: string

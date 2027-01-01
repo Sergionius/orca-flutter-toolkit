@@ -1,6 +1,19 @@
-import { spawn, type ChildProcessWithoutNullStreams, type SpawnOptions } from 'node:child_process'
+import { execFile, spawn, type ChildProcessWithoutNullStreams, type SpawnOptions } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { createInterface } from 'node:readline'
+import type { ScreenshotArtifact } from '../../application/run/ports.ts'
+import { validDeviceId } from '../../domain/devices/devices.ts'
+import { pngSize, verifiedImageSize } from '../node/image-file.ts'
+
+export type ExecFn = (file: string, args: string[], options: { cwd: string; timeout: number }) => Promise<unknown>
+const defaultExec: ExecFn = (file, args, options) => new Promise((resolve, reject) => {
+  execFile(file, args, options, (error, stdout) => error ? reject(new Error(`Screenshot failed: ${String(error.message).split('\n')[0].slice(0, 200)}`)) : resolve(stdout))
+})
+// Screenshots the agent may still read, widget images of one selection, and a Figma compare: bounded.
+export const MAX_ARTIFACTS = 12
 import { vmWsUrl } from '../devtools/vm.ts'
 import { cleanApplicationLog, cleanMachineText, completedRestartState, interpretMachineMessage, restartState, type MachineMessage, type MachineState } from '../../domain/run/machine-state.ts'
 import { machineRequest, restartSucceeded, type RestartResult } from '../../domain/run/requests.ts'
@@ -66,11 +79,67 @@ export class FlutterMachine implements ManagedRun {
   killTimer: NodeJS.Timeout | null = null
   logTimer: NodeJS.Timeout | null = null
   done = false
+  // Run-scoped, private (0700) temporary files shared with agents: screenshots and widget images.
+  // They live as long as the Run and are removed when it ends.
+  private artifactDir?: Promise<string>
+  private readonly artifactFiles = new Set<string>()
+  private readonly exec: ExecFn
 
-  constructor(plan: MachinePlan, notify: NotifyFn, start: SpawnFn = spawn, timeout = 90000, preTimeout = 10 * 60_000) {
+  private async artifacts(): Promise<string> {
+    this.artifactDir ??= mkdtemp(join(tmpdir(), 'flutter-toolkit-'))
+    const dir = await this.artifactDir
+    if (this.done) throw new Error('Flutter session ended.')
+    return dir
+  }
+
+  /** Keeps the newest files only, so a long session cannot fill the temp directory. */
+  private async track(path: string): Promise<void> {
+    if (this.done) { await rm(path, { force: true }); throw new Error('Flutter session ended.') }
+    this.artifactFiles.add(path)
+    while (this.artifactFiles.size > MAX_ARTIFACTS) {
+      const oldest = this.artifactFiles.values().next().value as string
+      this.artifactFiles.delete(oldest)
+      await rm(oldest, { force: true }).catch(() => {})
+    }
+  }
+
+  async captureScreenshot(): Promise<ScreenshotArtifact> {
+    if (this.done || !this.started || !validDeviceId(this.deviceId)) throw new Error('Screenshot is unavailable: the Run has no device.')
+    const path = join(await this.artifacts(), `screen-${randomUUID()}.png`)
+    const commandArgs = [...(this.executable === 'fvm' ? ['flutter'] : []), 'screenshot', '--out', path, '-d', this.deviceId]
+    try {
+      await this.exec(this.executable, commandArgs, { cwd: this.root, timeout: 30_000 })
+      const size = await verifiedImageSize(path, 10 * 1024 * 1024)
+      await this.track(path)
+      return { path, bytes: size, workspaceId: this.workspaceId ?? null, packageName: this.packageName ?? null }
+    } catch {
+      await rm(path, { force: true }).catch(() => {})
+      throw new Error('Screenshot is unavailable for this device.')
+    }
+  }
+
+  async writeArtifact(name: string, bytes: Uint8Array): Promise<ScreenshotArtifact> {
+    if (this.done) throw new Error('The Run has ended.')
+    if (!/^[a-z0-9][a-z0-9-]{0,40}\.png$/.test(name) || bytes.length < 8 || bytes.length > 10 * 1024 * 1024) throw new Error('Invalid image artifact.')
+    pngSize(bytes)
+    const path = join(await this.artifacts(), `${randomUUID()}-${name}`)
+    await writeFile(path, bytes, { mode: 0o600, flag: 'wx' })
+    await this.track(path)
+    return { path, bytes: bytes.length, workspaceId: this.workspaceId ?? null, packageName: this.packageName ?? null }
+  }
+
+  private async releaseArtifacts(): Promise<void> {
+    const dir = this.artifactDir
+    this.artifactDir = undefined
+    this.artifactFiles.clear()
+    if (dir) await dir.then(path => rm(path, { recursive: true, force: true })).catch(() => {})
+  }
+
+  constructor(plan: MachinePlan, notify: NotifyFn, start: SpawnFn = spawn, timeout = 90000, preTimeout = 10 * 60_000, exec: ExecFn = defaultExec) {
     this.plan = plan
     this.notify = notify
     this.spawn = start
+    this.exec = exec
     this.timeout = timeout
     this.preTimeout = preTimeout
     this.root = plan.cwd
@@ -289,6 +358,7 @@ export class FlutterMachine implements ManagedRun {
     // Only keep the small bounded output history for a completed run.
     this.plan = null
     this.child = null
+    void this.releaseArtifacts()
     clearTimeout(this.preTimer as NodeJS.Timeout)
     this.links = {}
     clearTimeout(this.killTimer as NodeJS.Timeout)
