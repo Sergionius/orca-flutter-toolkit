@@ -6,16 +6,23 @@ import type { AgentRefreshRequest } from '../src/contracts/agent.ts'
 import { projectRoot } from '../src/adapters/agent/server.ts'
 import { refreshMode } from '../src/adapters/agent/refresh.ts'
 import { requestAgent } from '../src/adapters/agent/client.ts'
+import { formatObservation } from '../src/adapters/agent/format.ts'
 import { formatRecord, followLogs, parseLogsArguments, readAllLogs } from '../src/adapters/agent/logs.ts'
 
-const CLI_VERSION = '1.10.0'
+const CLI_VERSION = '1.11.0'
 const input = process.argv.slice(2)
-const usage = `Usage: flutter-toolkit <status|logs|reload|restart|refresh> [files...] [--project <directory>] [--json]
+const usage = `Usage: flutter-toolkit <status|logs|reload|restart|refresh|verify|errors|screenshot|network> [files...] [--project <directory>] [--json]
 
 Logs diagnostics:
   flutter-toolkit logs [--tail N] [--level info|warning|error] [--since 5m]
   flutter-toolkit logs --follow [--json]
   flutter-toolkit logs --project /path/to/package --tail 200 --json
+
+Run observation (Debug Run started from Orca):
+  flutter-toolkit verify                 # after a refresh: observed | errors | no_data | waiting, with the new errors
+  flutter-toolkit errors                 # new errors since the last confirmed refresh, or since the Run started
+  flutter-toolkit screenshot             # prints the path of a PNG of the device; the file lives until the Run ends
+  flutter-toolkit network                # anonymized HTTP metadata the app exchanged since the previous call
 
 Run from the package or a subdirectory. refresh chooses a mode from changed files.`
 
@@ -93,14 +100,14 @@ async function main(): Promise<CliResult> {
   if (json) values.splice(values.indexOf('--json'), 1)
   const index = values.indexOf('--project')
   const dir = index < 0 ? process.cwd() : values.splice(index, 2)[1]
-  if (!dir || !['status', 'reload', 'restart', 'refresh'].includes(action) || (action === 'refresh') !== !!values.length) {
+  if (!dir || !['status', 'reload', 'restart', 'refresh', 'verify', 'screenshot', 'errors', 'network'].includes(action) || (action === 'refresh') !== !!values.length || (['verify', 'screenshot', 'errors', 'network'].includes(action) && values.length > 0)) {
     return { ok: false, code: 'usage', error: usage }
   }
   const root = projectRoot(dir)
   const absoluteFiles = values.map((file) => resolve(dir, file))
   const mode = action === 'refresh' ? refreshMode(root, absoluteFiles) : action
-  if (!mode) return { ok: true, skipped: true, message: 'No app changes.' }
-  if (action === 'refresh') return requestAgent(root, refreshRequest(root, mode, absoluteFiles)) as Promise<CliResult>
+  if (action === 'refresh' && !mode) return { ok: true, skipped: true, message: 'No app changes.' }
+  if (action === 'refresh') return requestAgent(root, refreshRequest(root, mode!, absoluteFiles)) as Promise<CliResult>
   return requestAgent(root, mode) as Promise<CliResult>
 }
 
@@ -120,5 +127,9 @@ if (input[0] !== 'logs' && jsonOutput) await writeLine(JSON.stringify(result))
 else if (result.ok && result.message) await writeLine(String(result.message))
 else if (!result.ok && result.error) await writeLine(result.error, true)
 else if (result.ok && result.logs && input[0] !== 'logs') await writeLine((result.logs as string[]).join('\n'))
+else if (result.ok && ['verify', 'errors', 'screenshot', 'network'].includes(input[0])) {
+  const observation = formatObservation(input[0], result)
+  if (observation) await writeLine(observation)
+}
 else if (result.ok && input[0] !== 'logs' && !result.skipped) await writeLine([result.state, result.mode, result.device, result.progress, result.error].filter(Boolean).join(' · '))
-if (!result.ok) process.exitCode = result.code === 'usage' ? 2 : result.code === 'no_session' ? 3 : 6
+if (!result.ok) process.exitCode = result.code === 'usage' ? 2 : result.code === 'no_session' ? 3 : result.code === 'feature_disabled' || result.code === 'unsupported' ? 4 : 6

@@ -3,7 +3,7 @@ import type { WidgetFeedbackAgent, WidgetFeedbackAgentsSnapshot } from '../../co
 type InternalAgent = WidgetFeedbackAgent & { terminalId: string }
 type FeedbackAgentsPort = {
   list(workspaceId: string): Promise<{ agents: InternalAgent[]; workspaceVerified: boolean }>
-  send(workspaceId: string, agentId: string, text: string): Promise<{ accepted: boolean }>
+  send(workspaceId: string, agentId: string, text: string, guard?: () => boolean): Promise<{ accepted: boolean }>
   subscribe(listener: (workspaceId: string | null) => void): () => void
   dispose(): void
 }
@@ -15,7 +15,7 @@ function errorMessage(error: unknown): string {
 
 export type WidgetFeedbackAgentsService = {
   list(workspaceId: string): Promise<WidgetFeedbackAgentsSnapshot>
-  send(workspaceId: string, agentId: string, text: string): Promise<{ accepted: boolean }>
+  send(workspaceId: string, agentId: string, text: string, guard?: () => boolean): Promise<{ accepted: boolean }>
   snapshot(workspaceId: string | null): WidgetFeedbackAgentsSnapshot
   subscribe(listener: (snapshot: WidgetFeedbackAgentsSnapshot) => void): () => void
   dispose(): void
@@ -55,9 +55,9 @@ export function createWidgetFeedbackAgents(options: Options): WidgetFeedbackAgen
     }
   }
 
-  const send = async (workspaceId: string, agentId: string, text: string) => {
+  const send = async (workspaceId: string, agentId: string, text: string, guard?: () => boolean) => {
     if (options.currentWorkspace() !== workspaceId) throw new Error('Workspace changed. Try again.')
-    const result = await options.adapter.send(workspaceId, agentId, text)
+    const result = await options.adapter.send(workspaceId, agentId, text, () => options.currentWorkspace() === workspaceId && (!guard || guard()))
     if (!result.accepted) throw new Error('The terminal did not accept the feedback.')
     if (options.currentWorkspace() !== workspaceId) throw new Error('Workspace changed. Try again.')
     return result

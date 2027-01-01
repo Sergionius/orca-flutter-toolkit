@@ -2,6 +2,7 @@ import type { BuildSnapshot } from './build.ts'
 import type { SelectedDevice } from './devices.ts'
 import type { TestSnapshot } from './testing.ts'
 import type { RunLogHistorySnapshot } from './run-logs.ts'
+import type { DiagnosticsSnapshot } from './diagnostics.ts'
 
 export type LogStreamSnapshot = {
   state: 'starting' | 'running' | 'stopping' | 'stopped'
@@ -34,5 +35,6 @@ export type SessionSnapshot = {
   logStream: LogStreamSnapshot | null
   logs: string[]
   logHistory: RunLogHistorySnapshot | null
+  diagnostics: DiagnosticsSnapshot | null
   session: SessionRunSnapshot | null
 }

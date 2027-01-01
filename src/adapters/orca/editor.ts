@@ -8,7 +8,7 @@ export function logEditorMarker(workspaceId: string, packageName: string | null)
 }
 
 // The document identifies a view, not a log export. Never overwrite an existing file.
-export async function prepareLogEditor(root: string, packagePath: string, marker: string) {
+export async function prepareLogEditor(root: string, packagePath: string, marker: string, view: 'logs' | 'compare' = 'logs') {
   const base = await realpath(root)
   const folder = await realpath(packagePath)
   const path = relative(base, folder)
@@ -16,7 +16,7 @@ export async function prepareLogEditor(root: string, packagePath: string, marker
   const dir = join(folder, '.dart_tool')
   await mkdir(dir, { recursive: true })
   if (!(await lstat(dir)).isDirectory()) throw new Error('Expected a local .dart_tool directory.')
-  const file = join(dir, `Flutter Logs-${marker.slice(0, 8)}.flutterlogs`)
+  const file = join(dir, view === 'compare' ? `Figma Compare-${marker.slice(0, 8)}.fluttercompare` : `Flutter Logs-${marker.slice(0, 8)}.flutterlogs`)
   try { await writeFile(file, marker, { flag: 'wx', mode: 0o600 }) }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error

@@ -10,7 +10,7 @@ import { createDeviceActions } from './presentation/panel/actions/devices.ts'
 const snapshot = { workspaceId: 'app', projects: ['.'], packageName: '.', state: 'idle', session: null, device: null, configuration: null }
 const context = { workspaceId: 'app', branch: 'main', displayName: 'App', terminals: [] }
 
-function hostWith(requests: Record<string, unknown>, settings?: Record<string, unknown>) {
+function hostWith(requests: Record<string, unknown>, settings?: Record<string, unknown>, results?: Record<string, unknown>) {
   const calls: { name: string; input: unknown }[] = []
   const defaults: Record<string, unknown> = {
     'flutter.context': snapshot,
@@ -31,15 +31,15 @@ function hostWith(requests: Record<string, unknown>, settings?: Record<string, u
     'flutter.project': { extensions: [], platforms: [] },
     'flutter.widgetFeedback.agents': { workspaceId: 'app', generation: 1, status: 'ready', agents: [] , error: null },
     'agent.integration': { workspaceId: 'app', packageName: '.', mode: 'smart', status: 'idle', reason: null, reasonCode: null, refreshAvailable: false, refreshExpected: false, currentOperation: null, lastOperation: null, lastMessage: null, agentEvents: 'available', agentBridge: 'enabled' },
-    'agent.setup': { workspaceId: 'app', packageName: '.', cli: { state: 'absent', version: null, expectedVersion: '1.10.0', pathReady: false, commandPath: '/tmp/flutter-toolkit', reason: null }, agents: { file: 'AGENTS.md', path: null, state: 'missing', revision: null, preview: null }, claude: { file: 'CLAUDE.md', path: null, state: 'missing', revision: null, preview: null }, location: 'workspace', partial: true },
-    'agent.setup.check': { workspaceId: 'app', packageName: '.', cli: { state: 'absent', version: null, expectedVersion: '1.10.0', pathReady: false, commandPath: '/tmp/flutter-toolkit', reason: null }, agents: { file: 'AGENTS.md', path: null, state: 'missing', revision: null, preview: null }, claude: { file: 'CLAUDE.md', path: null, state: 'missing', revision: null, preview: null }, location: 'workspace', partial: true }
+    'agent.setup': { workspaceId: 'app', packageName: '.', cli: { state: 'absent', version: null, expectedVersion: '1.11.0', pathReady: false, commandPath: '/tmp/flutter-toolkit', reason: null }, agents: { file: 'AGENTS.md', path: null, state: 'missing', revision: null, preview: null }, claude: { file: 'CLAUDE.md', path: null, state: 'missing', revision: null, preview: null }, location: 'workspace', partial: true },
+    'agent.setup.check': { workspaceId: 'app', packageName: '.', cli: { state: 'absent', version: null, expectedVersion: '1.11.0', pathReady: false, commandPath: '/tmp/flutter-toolkit', reason: null }, agents: { file: 'AGENTS.md', path: null, state: 'missing', revision: null, preview: null }, claude: { file: 'CLAUDE.md', path: null, state: 'missing', revision: null, preview: null }, location: 'workspace', partial: true }
   }
   // A function reply is recorded and answers with what it returns; any other reply is returned as is.
   const replies = Object.fromEntries(Object.entries({ ...defaults, ...requests }).map(([name, reply]) => [name, typeof reply !== 'function' ? reply : (input: unknown) => {
     calls.push({ name, input })
     return reply(input)
   }]))
-  return { host: mockHost({ settings, requests: replies }), calls }
+  return { host: mockHost({ settings, requests: replies, results }), calls }
 }
 
 test('panel remount keeps extracted reactive state and setup subscriptions without duplicating the root view', async () => {
@@ -454,9 +454,38 @@ test('settings tab shows and changes the plugin settings', async () => {
   } finally { ui.unmount() }
 })
 
+test('Tools opens Figma Compare and all six verification switches default to on independently', async () => {
+  let attempts = 0
+  const { host, calls } = hostWith({'flutter.compare.open': () => ({message:null, tokenState:attempts++ ? 'saved' : 'missing', running:false})}, {}, {'secrets.protection': {status:'os-keyring'}})
+  const ui = await mount(panel, {host})
+  try {
+    await ui.emit('workspace.changed', {context})
+    await ui.toggle({type:'Collapsible',label:'Tools'})
+    await ui.press({type:'Button',text:'Figma Compare'})
+    assert.deepEqual(calls.find(c=>c.name==='flutter.compare.open')?.input,{workspaceId:'app'})
+    const field = {type:'Input',label:'Figma token'}
+    assert.equal(ui.find(field)?.props.type, 'password')
+    await ui.type(field, 'test-fixture', {replace:true})
+    await ui.press({type:'Button',text:'Save and open comparison'})
+    assert.equal(host.data().secrets.figmaToken,'test-fixture')
+    assert.equal(ui.find(field),null)
+    assert.equal(attempts,2)
+    assert.ok(ui.find({text:/Token saved.*main editor/}))
+    assert.ok(!JSON.stringify(calls).includes('test-fixture'))
+    await ui.toggle({type:'Collapsible',label:'Agent Integration'})
+    for (const label of ['Verify the app after agent refresh','Allow agent screenshots','Detect new app errors','Automatically return new errors','Network Inspector for agents','Visual Widget Picker feedback']) {
+      assert.equal(ui.find({type:'Switch',label})?.props.checked,true,label)
+    }
+    await ui.toggle({type:'Switch',label:'Allow agent screenshots'})
+    assert.equal(host.data().settings.agentScreenshots,false)
+    assert.equal(ui.find({type:'Switch',label:'Detect new app errors'})?.props.checked,true)
+    assert.deepEqual(ui.errors,[])
+  } finally {ui.unmount()}
+})
+
 test('Agent Integration previews selected components and applies only after confirmation', async () => {
   const { host, calls } = hostWith({
-    'agent.setup.prepare': (input: { cli: boolean; agents: boolean; claude: boolean; location: string }) => ({ id: 'preview-1', workspaceId: 'app', packageName: '.', request: input, cli: input.cli ? { state: 'absent', version: null, expectedVersion: '1.10.0', commandPath: '/tmp/flutter-toolkit', pathReady: false } : null, instruction: input.agents ? { target: input.location, paths: ['/app/AGENTS.md'], files: [{ file: 'AGENTS.md', path: '/app/AGENTS.md', state: 'missing', revision: 'r', preview: 'managed' }] } : null }),
+    'agent.setup.prepare': (input: { cli: boolean; agents: boolean; claude: boolean; location: string }) => ({ id: 'preview-1', workspaceId: 'app', packageName: '.', request: input, cli: input.cli ? { state: 'absent', version: null, expectedVersion: '1.11.0', commandPath: '/tmp/flutter-toolkit', pathReady: false } : null, instruction: input.agents ? { target: input.location, paths: ['/app/AGENTS.md'], files: [{ file: 'AGENTS.md', path: '/app/AGENTS.md', state: 'missing', revision: 'r', preview: 'managed' }] } : null }),
     'agent.setup.apply': () => ({ workspaceId: 'app', packageName: '.', cli: { message: 'installed', installed: true, state: 'installed' }, instructions: { applied: ['/app/AGENTS.md'], rejected: [], refreshRequired: [] } })
   })
   const ui = await mount(panel, { host })
@@ -485,7 +514,7 @@ test('Agent Integration shows absent, partial, complete and conflicting states',
   ] as const
   for (const [cli, agents, claude] of states) {
     const { host } = hostWith({
-      'agent.setup': { workspaceId: 'app', packageName: '.', cli: { state: cli === 'Not installed' ? 'absent' : cli === 'conflict' ? 'conflict' : 'installed', version: null, expectedVersion: '1.10.0', pathReady: cli === 'Installed', commandPath: '/tmp/flutter-toolkit', reason: null }, agents: { file: 'AGENTS.md', path: '/app/AGENTS.md', state: agents, revision: 'r', preview: null }, claude: { file: 'CLAUDE.md', path: '/app/CLAUDE.md', state: claude, revision: 'r', preview: null }, location: 'workspace', partial: cli !== 'Installed' || agents !== 'current' || claude !== 'current' }
+      'agent.setup': { workspaceId: 'app', packageName: '.', cli: { state: cli === 'Not installed' ? 'absent' : cli === 'conflict' ? 'conflict' : 'installed', version: null, expectedVersion: '1.11.0', pathReady: cli === 'Installed', commandPath: '/tmp/flutter-toolkit', reason: null }, agents: { file: 'AGENTS.md', path: '/app/AGENTS.md', state: agents, revision: 'r', preview: null }, claude: { file: 'CLAUDE.md', path: '/app/CLAUDE.md', state: claude, revision: 'r', preview: null }, location: 'workspace', partial: cli !== 'Installed' || agents !== 'current' || claude !== 'current' }
     })
     const ui = await mount(panel, { host })
     try {

@@ -30,7 +30,7 @@ export function draftAnnotation(state: FeedbackState, picker: WidgetPickerSnapsh
   const candidates = [widget, ...widget.parents]
   const selected = candidates[parentIndex]
   if (!selected) return null
-  return { id: 'draft', intent: state.draft.intent, comment, widgetName: selected.name, source: selected.source, widgetPath: candidates.slice(parentIndex).map(item => item.name).reverse() }
+  return { id: 'draft', ...(parentIndex === 0 && widget.visualId ? { visualId: widget.visualId } : {}), intent: state.draft.intent, comment, widgetName: selected.name, source: selected.source, widgetPath: candidates.slice(parentIndex).map(item => item.name).reverse() }
 }
 
 // Preview, Copy and Send always operate on exactly one explicitly selected source.

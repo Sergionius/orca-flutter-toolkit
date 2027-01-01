@@ -110,6 +110,18 @@ const inputChecks: Record<CommandName, (value: unknown) => boolean> = {
   'flutter.enablePlatform': (v) => record(v) && optionalString(v.platform),
   'flutter.analyze': (v) => record(v),
   'flutter.openFile': (v) => record(v) && hasString(v, 'path'),
+  'flutter.compare.open': widgetFeedbackAgents,
+  'flutter.diagnostic.send': v => record(v) && widgetPickerContext(v) && Number.isSafeInteger(v.firstId) && typeof v.agentId === 'string' && v.agentId.length <= 512,
+  'flutter.compare': v => {
+    if (!record(v) || typeof v.marker !== 'string' || !/^[a-f0-9]{64}$/.test(v.marker)) return false
+    if (v.action === 'context') return true
+    if (v.action === 'capture' && (typeof v.runId !== 'string' || !v.runId || v.runId.length > 512)) return false
+    if (v.action === 'capture' && typeof v.url === 'string') return v.url.length > 0 && v.url.length <= 2048
+    if (typeof v.revision !== 'string' || v.revision.length !== 36) return false
+    if (v.action === 'capture') return v.url === undefined
+    if (v.action === 'read') return (v.side === 'screen' || v.side === 'design') && typeof v.offset === 'number' && Number.isSafeInteger(v.offset) && v.offset >= 0 && v.offset < 10485760
+    return v.action === 'send' && typeof v.agentId === 'string' && v.agentId.length <= 512 && typeof v.differing === 'number' && typeof v.total === 'number' && Number.isSafeInteger(v.differing) && Number.isSafeInteger(v.total) && v.differing >= 0 && v.total >= v.differing && v.total > 0
+  },
   'flutter.openLogEditor': (v) => runLogInput(v),
   'flutter.logEditorContext': (v) => record(v) && typeof v.marker === 'string' && /^[a-f0-9]{64}$/.test(v.marker),
   'flutter.runLogs': (v) => runLogInput(v),

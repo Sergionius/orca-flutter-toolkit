@@ -16,6 +16,7 @@ export type AgentIntegrationState = {
   lastMessage: string | null
   agentEvents: 'available' | 'unavailable'
   agentBridge: 'enabled' | 'disabled' | 'unavailable'
+  features?: Record<'agentAutoVerification' | 'agentScreenshots' | 'agentErrorDetection' | 'agentAutomaticErrorFeedback' | 'agentNetworkInspector' | 'agentWidgetVisualFeedback', boolean>
 }
 
 export type AgentRefreshRequest = {

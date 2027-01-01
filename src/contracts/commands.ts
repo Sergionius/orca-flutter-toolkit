@@ -1,3 +1,4 @@
+import type { CompareInput, CompareReply, TokenState } from './figma.ts'
 import type { BuildHistoryEntry, BuildOption } from './build.ts'
 import type { ConfigurationList, ConfigurationWriteResult, EditableConfiguration, LaunchConfiguration } from './configuration.ts'
 import type { AvailableDevice, AvailableEmulator } from './devices.ts'
@@ -30,6 +31,9 @@ export type EditableCommandConfiguration = Omit<EditableConfiguration, 'configur
 export type WidgetPickerContextInput = { workspaceId: string; packageName: string | null; runId: string }
 
 export type CommandMap = {
+  'flutter.compare.open': { input: {workspaceId: string}; output: MessageResult & {tokenState: TokenState; running: boolean} }
+  'flutter.compare': { input: CompareInput; output: CompareReply }
+  'flutter.diagnostic.send': { input: WidgetPickerContextInput & {firstId: number; agentId: string}; output: {accepted: boolean} }
   'flutter.do': { input: { id: string; workspaceId?: string | null }; output: PanelActionResult }
   'flutter.build': { input: { workspaceId: string | null; packageName: string | null; target: string; mode: string; configuration: string | null }; output: Record<string, unknown> }
   'flutter.cancelBuild': { input: { workspaceId?: string | null }; output: Record<string, unknown> }

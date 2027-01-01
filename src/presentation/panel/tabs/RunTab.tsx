@@ -41,8 +41,8 @@ export function RunTab({ t, act, feedback, selectConfiguration, selectDevice, op
         <Box border radius="sm" paddingX="sm" paddingY="xs">{devTools}</Box>
       </Collapsible>
       <Collapsible title={t('Tools')} open={read(toolsOpen)} onChange={(open) => set(toolsOpen, open)}>
-        <Box border radius="sm" paddingX="sm" paddingY="xs" gap="xs">
-          <Row gap="xs" wrap>
+        <Box border radius="sm" paddingX="sm" paddingY="sm" gap="sm">
+          <Row gap="sm" wrap>
             <Button size="sm" variant="outline" icon="download" onPress={() => act('pubGet')}>{t('Pub Get')}</Button>
             <Button size="sm" variant="outline" icon="delete" disabled={busy} onPress={() => act('clean')}>{t('Clean')}</Button>
           </Row>

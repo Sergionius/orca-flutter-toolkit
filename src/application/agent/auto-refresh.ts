@@ -15,11 +15,15 @@ export type AgentAutoRefreshOptions = {
   log?: (message: string) => void
   agentEventsAvailable?: boolean
   agentBridgeEnabled?: () => Promise<boolean>
+  verifiedRefresh?: (run: ManagedRun, initiator: AgentActivityEvent | null) => void
 }
 
 type Cycle = {
   baseline: Promise<AgentFileSnapshot | null>
   participants: Set<string>
+  owners: Set<string>
+  sessions: Set<string>
+  initiator?: AgentActivityEvent
   timer?: ReturnType<typeof setTimeout>
   abort: AbortController
   generation: number
@@ -120,6 +124,10 @@ export function createAgentAutoRefresh(options: AgentAutoRefreshOptions) {
         source: 'agent', automatic: true, automation, version: versionOf(after), isCurrent: current })
       if (!current()) return
       if (result.skipped) return finish('idle', result.reason === 'already_applied' ? 'already_applied' : null)
+      if (result.confirmation && result.confirmation === watch.run.lastRefresh?.()) {
+        const unique = cycle.owners.size === 1 && cycle.sessions.size === 1 && result.confirmation.sources.length === 1
+        options.verifiedRefresh?.(watch.run, unique ? cycle.initiator ?? null : null)
+      }
       watch.lastOperation = result.mode ?? category
       watch.lastMessage = result.message
       finish(watch.lastOperation === 'restart' ? 'restart complete' : 'reload complete')
@@ -143,10 +151,12 @@ export function createAgentAutoRefresh(options: AgentAutoRefreshOptions) {
       if (cycle?.submitted) { cancel(watch); cycle = undefined }
       if (!cycle) {
         const abort = new AbortController()
-        cycle = { abort, participants: new Set(), baseline: snapshot(watch.tracker, abort.signal), generation: 0, submitted: false }
+        cycle = { abort, participants: new Set(), owners: new Set(), sessions: new Set(), baseline: snapshot(watch.tracker, abort.signal), generation: 0, submitted: false }
         watch.cycle = cycle
       }
       cycle.participants.add(event.agentId)
+      cycle.owners.add(event.agentId)
+      if (event.sessionId) cycle.sessions.add(event.sessionId)
       clearTimeout(cycle.timer)
       cycle.generation++
       update(watch, 'tracking')
@@ -162,6 +172,8 @@ export function createAgentAutoRefresh(options: AgentAutoRefreshOptions) {
       const message = event.outcome === 'unknown' ? 'Agent completion was not confirmed.' : event.outcome === 'cancelled' ? 'The agent was cancelled.' : 'The agent did not finish successfully.'
       return update(watch, 'error', 'agent_failed', message)
     }
+    cycle.initiator = event
+    if (event.sessionId) cycle.sessions.add(event.sessionId)
     cycle.participants.delete(event.agentId)
     if (cycle.participants.size) return
     cycle.timer = setTimeout(() => { void inspect(watch, cycle, generation) }, options.stabilizationMs ?? 250)
